@@ -1,7 +1,9 @@
 import type { PostStatus } from '@posts-auto/core';
 import { type PostCard, type PublishedPost, hasConnectedProfile, listMyPosts, listMyPublishedPosts, listMyWorkspaces, pendingOnboardings } from '@posts-auto/services';
 import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import Link from 'next/link';
+import { AutoSubmitSelect } from '../../components/auto-submit-select.tsx';
 import { Flash } from '../../components/flash.tsx';
 import decision from '../../components/post-decision.module.css';
 import { PostPreview } from '../../components/post-preview.tsx';
@@ -22,15 +24,22 @@ const GROUPS: { title: string; statuses: readonly PostStatus[]; empty: string }[
   { title: 'En cours de reprise', statuses: ['modif', 'refuse'], empty: '' },
 ];
 
+/** Plusieurs clients dans la file : chaque post dit à qui il appartient. */
+function ClientName({ post, shown }: { post: PostCard; shown: boolean }) {
+  return shown ? <p className="muted">{post.workspaceName}</p> : null;
+}
+
 /** Un post qui attend une décision : l'aperçu et les trois décisions. */
-function Card({ post }: { post: PostCard }) {
+function Card({ post, showClient, clientFilter }: { post: PostCard; showClient: boolean; clientFilter: string | null }) {
   return (
     <li className={`card ${page.listCard}`}>
+      <ClientName post={post} shown={showClient} />
       <p className="departure">{post.departure}</p>
       <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} firstComment={post.firstComment} />
       <div className={decision.bar}>
         <form action={validateAction.bind(null, post.id)}>
           <input type="hidden" name="retour" value="liste" />
+          {clientFilter !== null && <input type="hidden" name="client" value={clientFilter} />}
           <input type="hidden" name="contenu" value={post.contentStamp} />
           <SubmitOnce className={`primary ${decision.action} ${decision.validate}`} disabled={post.hasBlockingMarkers}>
             Valider
@@ -49,11 +58,12 @@ function Card({ post }: { post: PostCard }) {
 }
 
 /** Un post qui ne demande rien pour l'instant : une ligne suffit. */
-function Row({ post }: { post: PostCard }) {
+function Row({ post, showClient }: { post: PostCard; showClient: boolean }) {
   return (
     <li className="card">
       <div className={page.row}>
         <div className={page.rowText}>
+          <ClientName post={post} shown={showClient} />
           <p>
             <strong>{post.accountName}</strong> <StatusBadge status={post.status} />
           </p>
@@ -98,21 +108,45 @@ function PublishedRow({ post }: { post: PublishedPost }) {
 /** VAL-01 : l'espace du titulaire, pensé pour le téléphone, trié par heure de départ. */
 export default async function MyPostsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const userId = await requireUserId();
-  const { message } = await searchParams;
-  const posts = await listMyPosts(database(), userId, new Date());
-  const [workspaces, connected, onboardings, published] = await Promise.all([
+  const { message, client } = await searchParams;
+  const allPosts = await listMyPosts(database(), userId, new Date());
+  const [workspaces, connected, onboardings, allPublished] = await Promise.all([
     listMyWorkspaces(database(), userId),
     hasConnectedProfile(database(), userId),
     pendingOnboardings(database(), userId),
     listMyPublishedPosts(database(), userId, new Date()),
   ]);
   // Matrice 3.3 : un lecteur ne connecte pas de compte, on ne le lui propose pas.
-  const firstWorkspace = workspaces.find((workspace) => workspace.role !== 'viewer');
+  const piloted = workspaces.filter((workspace) => workspace.role !== 'viewer');
+  const rememberedId = (await cookies()).get('rostra_espace')?.value;
+  const firstWorkspace = piloted.find((workspace) => workspace.id === rememberedId) ?? piloted[0];
+  // Plusieurs clients dans la file : leur nom sur chaque post, et un filtre. Un seul : rien ne change.
+  const clients = [...new Map(allPosts.map((post) => [post.workspaceId, post.workspaceName])).entries()].map(([id, name]) => ({ id, name, toValidate: allPosts.filter((post) => post.workspaceId === id && post.status === 'a_valider').length })).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  const severalClients = clients.length > 1;
+  const clientFilter = severalClients && typeof client === 'string' && clients.some((c) => c.id === client) ? client : null;
+  const posts = clientFilter === null ? allPosts : allPosts.filter((post) => post.workspaceId === clientFilter);
+  const published = clientFilter === null ? allPublished : allPublished.filter((post) => post.workspaceId === clientFilter);
 
   return (
     <>
       <h1>Mes posts</h1>
       <Flash code={message} />
+      {severalClients && (
+        <form method="get" className="inline">
+          <label htmlFor="client">Client affiché</label>{' '}
+          <AutoSubmitSelect id="client" name="client" defaultValue={clientFilter ?? ''}>
+            <option value="">Tous les clients ({allPosts.filter((post) => post.status === 'a_valider').length} à valider)</option>
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} ({c.toValidate} à valider)
+              </option>
+            ))}
+          </AutoSubmitSelect>
+          <noscript>
+            <button type="submit">Filtrer</button>
+          </noscript>
+        </form>
+      )}
       {/* ONB-08 : « prêt à publier » tant que l'assistant de démarrage n'est pas terminé. */}
       {onboardings.map((o) => (
         <p key={o.workspaceId} className="card onboarding-indicator">
@@ -129,8 +163,16 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
           {/* La com' pilote : son profil personnel reste une option, pas sa première tâche. */}
           {firstWorkspace.role === 'admin' || firstWorkspace.role === 'editor' ? (
             <>
-              Vous pilotez la communication de {firstWorkspace.name} depuis le <Link href={`/planning/${firstWorkspace.id}`}>planning</Link>. Pour publier aussi en votre nom,{' '}
-              <Link href={`/comptes/${firstWorkspace.id}/connecter`}>connectez votre profil LinkedIn</Link>.
+              {piloted.length > 1 ? (
+                <>
+                  Vous pilotez la communication de {piloted.length} espaces. <Link href={`/planning/${firstWorkspace.id}`}>Ouvrir le planning de {firstWorkspace.name}</Link>.
+                </>
+              ) : (
+                <>
+                  Vous pilotez la communication de {firstWorkspace.name} depuis le <Link href={`/planning/${firstWorkspace.id}`}>planning</Link>.
+                </>
+              )}{' '}
+              Pour publier aussi en votre nom, <Link href={`/comptes/${firstWorkspace.id}/connecter`}>connectez votre profil LinkedIn</Link>.
             </>
           ) : (
             <>
@@ -159,7 +201,13 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
               <p className="muted">{group.empty}</p>
             ) : (
               <ul className="cards">
-                {items.map((post) => (post.status === 'a_valider' ? <Card key={post.id} post={post} /> : <Row key={post.id} post={post} />))}
+                {items.map((post) =>
+                  post.status === 'a_valider' ? (
+                    <Card key={post.id} post={post} showClient={severalClients && clientFilter === null} clientFilter={clientFilter} />
+                  ) : (
+                    <Row key={post.id} post={post} showClient={severalClients && clientFilter === null} />
+                  ),
+                )}
               </ul>
             )}
           </section>

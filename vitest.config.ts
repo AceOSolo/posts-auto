@@ -20,6 +20,10 @@ export default defineConfig({
         test: { name: 'visuals', include: ['packages/visuals/src/**/*.test.ts'], env, testTimeout: 20_000 },
       },
       {
+        // Règles de l'application web sans serveur ni base : menu, droits des actions.
+        test: { name: 'web', include: ['apps/web/src/**/*.test.ts'], env },
+      },
+      {
         test: {
           name: 'db',
           include: ['packages/db/src/**/*.test.ts'],

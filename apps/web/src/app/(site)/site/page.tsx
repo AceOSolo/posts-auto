@@ -2,6 +2,8 @@ import { publicPlans, readSimulatorInput, simulatePrice, siteTestimonial } from 
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Flash } from '../../../components/flash.tsx';
+import { SubmitButton } from '../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../components/submit-token.tsx';
 import { appUrl, database } from '../../../server/context.ts';
 import { AvantApres, MiniVisuel, PlanningVivant, Tesselles } from '../scenes.tsx';
 import { FaqList, type FaqItem, FinalCta, Frise, JsonLd, OG_IMAGE, PlanCards, PriceSimulator, faqSchema } from '../vitrine.tsx';
@@ -373,6 +375,7 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
           <div>
             <Flash code={query['message']} />
             <form action={requestDemoAction} className="stack">
+              <SubmitToken />
               <label>
                 Nom
                 <input name="nom" required maxLength={120} autoComplete="name" />
@@ -405,9 +408,9 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
               <p className="hint">
                 Vos coordonnées servent uniquement à vous recontacter au sujet de cette démonstration (<Link href="/confidentialite">confidentialité</Link>).
               </p>
-              <button type="submit" className="primary">
+              <SubmitButton className="primary" pendingLabel="Envoi…">
                 Envoyer la demande
-              </button>
+              </SubmitButton>
             </form>
           </div>
         </div>

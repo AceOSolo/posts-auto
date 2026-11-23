@@ -4,7 +4,7 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 import { LinkedInError } from '@posts-auto/linkedin';
-import { ForbiddenError, NotFoundError, RefusedError, connectProfile, startPageConnection } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, connectProfile, connectionLimit, notifyConnectionLimit, startPageConnection } from '@posts-auto/services';
 import { cookies, headers } from 'next/headers';
 import { appUrl, database, linkedinOAuth, linkedinPages, tokenCipher } from '../../../../server/context.ts';
 import { OAUTH_COOKIE, decodeOAuthState } from '../../../../server/oauth-state.ts';
@@ -67,7 +67,12 @@ export async function GET(request: Request) {
   } catch (error) {
     if (error instanceof NotFoundError) return back('/', 'interdit');
     if (error instanceof ForbiddenError) return back(accounts, 'interdit');
-    if (error instanceof RefusedError) return back(accounts, error.code);
+    if (error instanceof RefusedError) {
+      // Limite atteinte entre-temps : un collaborateur ne peut rien y faire, son administrateur est prévenu.
+      const limit = ['essai_comptes', 'essai_termine', 'abonnement_termine'].includes(error.code) ? await connectionLimit(database(), userId, pending.workspaceId, new Date()) : null;
+      if (limit !== null && !limit.canSubscribe && (await notifyConnectionLimit(database(), userId, pending.workspaceId, new Date()))) return back(`${accounts}/connecter`, 'essai_comptes_prevenu');
+      return back(accounts, error.code);
+    }
     if (error instanceof LinkedInError) return back(accounts, 'linkedin-erreur');
     throw error;
   }

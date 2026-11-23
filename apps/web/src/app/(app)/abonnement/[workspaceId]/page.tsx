@@ -84,6 +84,42 @@ export default async function SubscriptionPage({
   const canBuy = (plan: (typeof overview.plans)[number]) => overview.canManage && paymentReady && saleOpen && (plan.monthly || plan.yearly) && fits(plan.maxWorkspaces);
   const description = ended && mode === 'trial_over' ? `Abonnement terminé le ${day.format(sub.periodEnd)} : la rédaction est arrêtée, les posts déjà validés partent toujours.` : MODE_LABELS[mode];
 
+  // Contact d'un client d'agence : l'abonnement est celui de l'agence, il ne voit que son espace.
+  if (overview.managedByAgency) {
+    return (
+      <>
+        <PageHeader title="Abonnement" description="L’abonnement est géré par votre agence." />
+        <Flash code={message} />
+        {here?.allowance.reason && <p className="hint">{here.allowance.reason}</p>}
+        <section aria-labelledby="usage">
+          <h2 id="usage">Votre espace</h2>
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Tableau, défilable horizontalement">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Espace</th>
+                  <th scope="col">Comptes actifs</th>
+                  <th scope="col">Posts rédigés</th>
+                  <th scope="col">Images générées</th>
+                </tr>
+              </thead>
+              <tbody>
+                {overview.usage.map((u) => (
+                  <tr key={u.workspaceId}>
+                    <th scope="row">{u.workspaceName}</th>
+                    <td>{u.accounts}</td>
+                    <td>{u.allowance.workspacePosts}</td>
+                    <td>{u.allowance.images.used}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </>
+    );
+  }
+
   return (
     <>
       <PageHeader title="Abonnement" description={description} />
@@ -123,7 +159,7 @@ export default async function SubscriptionPage({
       )}
 
       <section aria-labelledby="usage">
-        <h2 id="usage">Usage du mois</h2>
+        <h2 id="usage">{mode === 'trial_over' ? 'Usage' : 'Usage du mois'}</h2>
         {window?.periodStart && window.periodEnd ? (
           <p className="hint">
             Mois de quota du {day.format(window.periodStart)} au {day.format(window.periodEnd)}. Le quota est remis à zéro chaque mois à la date anniversaire ; seules les premières rédactions comptent, pas les reprises.
@@ -147,7 +183,8 @@ export default async function SubscriptionPage({
                   <th scope="row">{u.workspaceName}</th>
                   <td>{u.accounts}</td>
                   <td>
-                    <QuotaCell quota={u.allowance.posts} paused={paused} />
+                    {/* Essai à plusieurs espaces : le chiffre du client ; le plafond commun est sur la ligne du total. */}
+                    {overview.sharedPosts !== null && !paused ? u.allowance.workspacePosts : <QuotaCell quota={u.allowance.posts} paused={paused} />}
                   </td>
                   <td>
                     <QuotaCell quota={u.allowance.images} ceiling={u.imageBudget} paused={paused} />
@@ -155,6 +192,18 @@ export default async function SubscriptionPage({
                 </tr>
               ))}
             </tbody>
+            {overview.sharedPosts !== null && (
+              <tfoot>
+                <tr>
+                  <th scope="row">Total de l’organisation</th>
+                  <td>{overview.usage.reduce((total, u) => total + u.accounts, 0)}</td>
+                  <td>
+                    <QuotaCell quota={overview.sharedPosts} paused={paused} />
+                  </td>
+                  <td>{overview.usage.reduce((total, u) => total + u.allowance.images.used, 0)}</td>
+                </tr>
+              </tfoot>
+            )}
           </table>
         </div>
         {/* FAC-07 : export pour la refacturation des agences à leurs clients. */}

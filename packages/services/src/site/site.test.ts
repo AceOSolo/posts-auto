@@ -50,6 +50,20 @@ describe('site vitrine', () => {
     expect(row).toEqual({ forwarded_at: null, forward_error: 'CRM : HTTP 500' });
   });
 
+  it('W2-11 : un double clic n’enregistre et ne transmet qu’une demande', async () => {
+    const before = sent.length;
+    const email = 'double-clic@exemple.fr';
+    const submission = '7f3c2a10-9b1d-4c55-8e21-0d9a6b7c1f42';
+    const [first, second] = await Promise.all([
+      createDemoRequest(db, notifier, { ...input, email, submission }, NOW, '198.51.100.77'),
+      createDemoRequest(db, notifier, { ...input, email, submission }, NOW, '198.51.100.77'),
+    ]);
+    expect(first).toBe(second);
+    const rows = await asSystem(db, (trx) => trx.selectFrom('demo_requests').select('id').where('email', '=', email).execute());
+    expect(rows).toHaveLength(1);
+    expect(sent.length - before).toBe(1);
+  });
+
   describe('SIT-02 : transmission réelle à l’éditeur', () => {
     const request = { id: 'd1', fullName: 'Prospect', company: 'Prospect SAS', email: 'prospect@exemple.fr', phone: null, accounts: 4, message: null };
     const realMailer = () => {

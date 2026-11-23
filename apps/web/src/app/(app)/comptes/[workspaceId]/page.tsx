@@ -1,5 +1,6 @@
-import { type AccountSummary, getOnboarding, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
+import { type AccountSummary, connectRefusalMessage, connectionLimit, getOnboarding, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
@@ -9,6 +10,7 @@ import { database, linkedinCommunityApi } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
 import { askReconnectAction, delegatesAction, pauseAction } from '../../espace/actions.ts';
+import { STEP_COOKIE, parseStepCookie } from '../../demarrage/step-cookie.ts';
 import { autoValidateAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
 import { AccountAvatar } from './account-avatar.tsx';
 import styles from './comptes.module.css';
@@ -69,6 +71,10 @@ export default async function AccountsPage({
   const showPages = canManage && linkedinCommunityApi();
   const onboarding = canManage && accounts.some((account) => !account.hasUsualSlots) ? await getOnboarding(database(), userId, workspaceId) : null;
   const onboardingOpen = onboarding !== null && !onboarding.closed && onboarding.current !== null;
+  // W2-16 : venue du démarrage, la personne a déjà sa barre de retour : pas de second bouton identique.
+  const returnBarShown = onboardingOpen && parseStepCookie((await cookies()).get(STEP_COOKIE)?.value)?.workspaceId === workspaceId;
+  // W2-05 : la limite se voit ici, avant toute connexion, avec ce que la personne peut y faire.
+  const limit = canManage ? await connectionLimit(database(), userId, workspaceId, new Date()) : null;
 
   return (
     <>
@@ -77,7 +83,7 @@ export default async function AccountsPage({
         action={
           <div className={styles.headerActions}>
             {/* LNK-02 : une personne qui administre les pages sur LinkedIn les ajoute en une fois. */}
-            {showPages && (
+            {showPages && limit === null && (
               <form action={startPagesConnection.bind(null, workspaceId)}>
                 <button type="submit" {...(hasMine ? { className: 'primary' } : {})}>
                   Connecter des pages d’entreprise
@@ -93,6 +99,14 @@ export default async function AccountsPage({
         }
       />
       <Flash code={message} />
+      {limit !== null && (
+        <p className="notice" role="status">
+          <span>
+            {limit.canSubscribe ? connectRefusalMessage(limit.code) : 'Aucun nouveau compte ne peut être ajouté pour l’instant : le propriétaire de l’organisation peut lever cette limite.'}
+          </span>
+          {limit.canSubscribe && <Link href={`/abonnement/${workspaceId}`}>Choisir une formule</Link>}
+        </p>
+      )}
       {accounts.length === 0 ? (
         <p className="muted">Aucun compte connecté dans cet espace.</p>
       ) : (
@@ -177,9 +191,11 @@ export default async function AccountsPage({
                 {mainAction === 'reprendre-compte' && pauseForm}
                 {mainAction === 'reprendre-auto' && publishModeForm}
                 {slotsMissing && onboardingOpen ? (
-                  <Link href={`/demarrage/${workspaceId}`} className="button primary">
-                    Continuer le démarrage
-                  </Link>
+                  !returnBarShown && (
+                    <Link href={`/demarrage/${workspaceId}`} className="button primary">
+                      Continuer le démarrage
+                    </Link>
+                  )
                 ) : (
                   mainAction === 'fiche' && ficheLink
                 )}

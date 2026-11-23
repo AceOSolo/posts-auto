@@ -12,11 +12,11 @@ import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { SubmitToken } from '../../../../components/submit-token.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
-import { IdeasBack } from '../../planning/planning-ui.tsx';
+import { PlanningBack } from '../../planning/planning-ui.tsx';
 import { createRequestAction, interpretRequestAction, retryRequestAction } from '../actions.ts';
 import { RequestForm } from '../request-form.tsx';
 
-export const metadata: Metadata = { title: 'Demandes de post' };
+export const metadata: Metadata = { title: 'Demander un post' };
 export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -37,7 +37,7 @@ export default async function RequestsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { workspaceId } = await params;
-  const { message, toutes } = await searchParams;
+  const { message, toutes, envoi } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
   const all = toutes === '1';
@@ -56,8 +56,8 @@ export default async function RequestsPage({
 
   return (
     <>
-      <IdeasBack workspaceId={workspaceId} />
-      <PageHeader title="Demandes de post" description="Un post précis, à une date donnée : il est rédigé dans l’heure puis soumis à validation." />
+      <PlanningBack workspaceId={workspaceId} />
+      <PageHeader title="Demander un post" description="Un post précis, à une date donnée : il est rédigé dans l’heure puis soumis à validation." />
       <Flash code={message} />
 
       {/* Sans compte LinkedIn, une demande ne pourrait viser personne : on dit quoi faire d'abord. */}
@@ -76,6 +76,7 @@ export default async function RequestsPage({
             </>
           ) : (
             <RequestForm
+              key={typeof envoi === 'string' ? envoi : 'nouvelle'}
               accounts={accountList.map((a) => ({ id: a.id, name: a.name }))}
               action={createRequestAction.bind(null, workspaceId)}
               interpret={interpretRequestAction.bind(null, workspaceId)}

@@ -1,11 +1,12 @@
-import { ForbiddenError, NotFoundError, requireCanConnectProfile } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, connectRefusalMessage, profileConnectionLimit, requireCanConnectProfile } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
+import { SubmitButton } from '../../../../../components/submit-button.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
-import { startConnection } from '../../actions.ts';
+import { notifyLimitAction, startConnection } from '../../actions.ts';
 
 export const metadata: Metadata = { title: 'Connecter mon profil LinkedIn' };
 
@@ -33,6 +34,39 @@ export default async function ConnectPage({
     if (error instanceof NotFoundError) notFound();
     if (error instanceof ForbiddenError) redirect(`/comptes/${workspaceId}?message=interdit`);
     throw error;
+  }
+
+  // Une limite qui bloquerait au retour de LinkedIn se dit ici, avec ce que la personne peut y faire.
+  const limit = await profileConnectionLimit(database(), userId, workspaceId, new Date());
+  if (limit !== null) {
+    return (
+      <>
+        <p>
+          <Link href={`/comptes/${workspaceId}`}>← Comptes LinkedIn</Link>
+        </p>
+        <h1>Connecter mon profil LinkedIn</h1>
+        <Flash code={message} />
+        {limit.canSubscribe ? (
+          <section className="card stack">
+            <p>{connectRefusalMessage(limit.code)}</p>
+            <Link href={`/abonnement/${workspaceId}`} className="button primary">
+              Choisir une formule
+            </Link>
+          </section>
+        ) : (
+          <section className="card stack">
+            <p>Un nouveau compte LinkedIn ne peut pas être ajouté pour l’instant. Votre administrateur peut lever cette limite.</p>
+            {message !== 'essai_comptes_prevenu' && (
+              <form action={notifyLimitAction.bind(null, workspaceId)}>
+                <SubmitButton className="primary" pendingLabel="Envoi…">
+                  Prévenir mon administrateur
+                </SubmitButton>
+              </form>
+            )}
+          </section>
+        )}
+      </>
+    );
   }
 
   return (

@@ -439,6 +439,17 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
             footer,
           );
     }
+    case 'limite_comptes':
+      return compose(
+        ctx,
+        'Limite de comptes de l’essai atteinte',
+        [
+          `${str(payload['memberName'], 'Un collaborateur')} voudrait connecter son profil LinkedIn à l’espace « ${str(payload['workspaceName'], 'votre espace')} », mais l’essai gratuit est limité à ${String(payload['limit'] ?? 3)} comptes.`,
+          'Choisissez une formule pour ajouter ce compte : le collaborateur pourra alors se connecter.',
+        ],
+        { label: 'Voir les formules', url: `${ctx.appUrl}/abonnement/${encodeURIComponent(workspaceId)}` },
+        footer,
+      );
     case 'suppression_programmee': {
       // Préavis avant une suppression définitive : la date, ce qui disparaît, comment l'éviter.
       const date = longDate(payload['dueAt']);

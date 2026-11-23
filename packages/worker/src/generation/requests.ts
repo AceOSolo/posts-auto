@@ -180,7 +180,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
       const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
       if (allowance.posts.remaining === 0) {
         trialBlocked = true;
-        followups.push(`${account.profile.displayName ?? 'Compte'} : ${allowance.reason ?? allowance.limitReason}`);
+        followups.push(`${account.profile.displayName ?? 'Compte'} : ${allowance.memberReason}`);
         continue;
       }
       // Créneau : celui souhaité s'il est libre, sinon le prochain créneau libre (IDE-06).

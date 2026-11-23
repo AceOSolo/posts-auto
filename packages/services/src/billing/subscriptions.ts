@@ -15,7 +15,7 @@ import { audit } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { alertEditor, liftOrgClosure, paymentPendingUntil, subscriptionContinues } from '../rgpd/closure.ts';
 import { loadLegalIdentity } from '../site/legal.ts';
-import { type Allowance, BILLABLE_ACCOUNT_STATUSES, UNPAID_SUSPENSION_DAYS, allowanceForWorkspace, quotaWindow } from './allowance.ts';
+import { type Allowance, BILLABLE_ACCOUNT_STATUSES, PAUSED_BY_AGENCY, type Quota, UNPAID_SUSPENSION_DAYS, allowanceForWorkspace, isUnpaidSuspended, quotaWindow } from './allowance.ts';
 import type { BillingEvent, BillingProvider } from './stripe.ts';
 
 export interface PlanOffer {
@@ -65,6 +65,54 @@ export interface BillingOverview {
   readonly packs: readonly { readonly key: string; readonly name: string; readonly available: boolean; readonly priceCents: number | null }[];
   readonly usage: readonly WorkspaceUsage[];
   readonly billableAccounts: number;
+  /**
+   * Contact d'un client d'agence : l'abonnement est celui de l'agence. Il ne reçoit ni formule,
+   * ni échéance, ni prix, et seulement le chiffre de son espace (W2-06, W2-15).
+   */
+  readonly managedByAgency: boolean;
+  /** Plafond partagé par tous les espaces pendant l'essai, pour le propriétaire ; null sinon. */
+  readonly sharedPosts: Quota | null;
+}
+
+/** Ce que voit une personne qui n'est pas propriétaire : le chiffre de son espace, sans le plafond commun. */
+function ownFigures(allowance: Allowance, managedByAgency: boolean): Allowance {
+  return {
+    ...allowance,
+    posts: { used: allowance.workspacePosts, limit: null, remaining: null },
+    ...(managedByAgency && {
+      reason: allowance.reason === null ? null : PAUSED_BY_AGENCY,
+      limitReason: PAUSED_BY_AGENCY,
+    }),
+  };
+}
+
+/** Échec de paiement en cours, avant la suspension : à dire au propriétaire sur toutes les pages (W2-13). */
+export interface PaymentAlert {
+  readonly orgId: string;
+  readonly workspaceId: string;
+  readonly suspendsAt: Date;
+}
+
+export async function paymentAlerts(db: Database, userId: string, now: Date): Promise<PaymentAlert[]> {
+  const owned = await asUser(db, userId, (trx) => trx.selectFrom('org_members').select('org_id').where('user_id', '=', userId).where('role', '=', 'owner').execute());
+  if (owned.length === 0) return [];
+  return asSystem(db, async (trx) => {
+    const subs = await trx
+      .selectFrom('subscriptions')
+      .select(['org_id', 'status', 'past_due_since'])
+      .where('org_id', 'in', owned.map((o) => o.org_id))
+      .where('status', '=', 'past_due')
+      .where('past_due_since', 'is not', null)
+      .execute();
+    const alerts: PaymentAlert[] = [];
+    for (const sub of subs) {
+      if (isUnpaidSuspended(sub, now)) continue;
+      const first = await trx.selectFrom('workspaces').select('id').where('org_id', '=', sub.org_id).orderBy('created_at').executeTakeFirst();
+      if (first === undefined) continue;
+      alerts.push({ orgId: sub.org_id, workspaceId: first.id, suspendsAt: new Date((sub.past_due_since as Date).getTime() + UNPAID_SUSPENSION_DAYS * 86_400_000) });
+    }
+    return alerts;
+  });
 }
 
 async function orgOf(trx: Tx, userId: string, workspaceId: string): Promise<{ orgId: string; owner: boolean }> {
@@ -96,7 +144,10 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
     const packs = await trx.selectFrom('quota_pack_offers').selectAll().where('active', '=', true).orderBy('key').execute();
     // ROL-02 : hors propriétaire, on ne voit que son espace, jamais le nom ni l'usage des autres clients.
     const workspaces = await trx.selectFrom('workspaces').select(['id', 'name', 'image_budget_monthly']).where('org_id', '=', orgId).$if(!owner, (q) => q.where('id', '=', workspaceId)).orderBy('created_at').execute();
+    const managedByAgency = !owner && org.kind === 'agence';
+    const orgSpaces = await trx.selectFrom('workspaces').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', orgId).executeTakeFirstOrThrow();
     const usage: WorkspaceUsage[] = [];
+    let shared: Quota | null = null;
     for (const w of workspaces) {
       const accounts = await trx
         .selectFrom('social_accounts')
@@ -104,7 +155,11 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
         .where('workspace_id', '=', w.id)
         .where('status', 'in', [...BILLABLE_ACCOUNT_STATUSES])
         .executeTakeFirstOrThrow();
-      const allowance = await allowanceForWorkspace(trx, w.id, now);
+      const full = await allowanceForWorkspace(trx, w.id, now);
+      const orgWide = full.mode === 'trial' || full.mode === 'trial_over';
+      if (owner && orgWide && orgSpaces.n > 1) shared = full.posts;
+      // Plusieurs espaces : le compteur d'essai couvre tout le monde, chacun ne lit que le sien.
+      const allowance = managedByAgency || (orgWide && orgSpaces.n > 1) ? ownFigures(full, managedByAgency) : full;
       usage.push({ workspaceId: w.id, workspaceName: w.name, accounts: accounts.n, allowance, imageBudget: w.image_budget_monthly + allowance.imagePacks });
     }
     return {
@@ -112,10 +167,12 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
       orgName: org.name,
       orgKind: org.kind as 'entreprise' | 'agence',
       canManage: owner,
-      trialEndsAt: org.trial_ends_at,
-      closureDueAt: org.erasure_reason === 'demande' ? org.erasure_due_at : null,
+      managedByAgency,
+      sharedPosts: shared,
+      trialEndsAt: managedByAgency ? null : org.trial_ends_at,
+      closureDueAt: !managedByAgency && org.erasure_reason === 'demande' ? org.erasure_due_at : null,
       subscription:
-        sub === undefined
+        sub === undefined || managedByAgency
           ? null
           : {
               planKey: sub.plan_key,
@@ -129,7 +186,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
               overagePolicy: sub.overage_policy as 'suspend' | 'packs',
               pastDueSince: sub.past_due_since,
             },
-      plans: plans.map((p) => ({
+      plans: (managedByAgency ? [] : plans).map((p) => ({
         key: p.key,
         name: p.name,
         postsPerAccount: p.posts_per_account,
@@ -142,7 +199,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
         priceMonthlyCents: p.price_monthly_cents,
         priceYearlyCents: p.price_yearly_cents,
       })),
-      packs: packs.map((p) => ({ key: p.key, name: p.name, available: p.stripe_price !== null && p.price_cents !== null, priceCents: p.price_cents })),
+      packs: (managedByAgency ? [] : packs).map((p) => ({ key: p.key, name: p.name, available: p.stripe_price !== null && p.price_cents !== null, priceCents: p.price_cents })),
       usage,
       billableAccounts: owner ? await billableAccounts(trx, orgId) : usage.reduce((total, u) => total + u.accounts, 0),
     };
@@ -251,6 +308,19 @@ export async function buyQuotaPack(
   return url;
 }
 
+/**
+ * Le client paie : la suppression programmée pour fin de conservation tombe tout de suite, sans
+ * attendre la tâche horaire (W2-08). Une fermeture demandée a sa propre règle (`liftOrgClosure`).
+ */
+async function clearRetention(trx: Tx, orgId: string): Promise<void> {
+  await trx
+    .updateTable('organizations')
+    .set({ erasure_due_at: null, erasure_reason: null, erasure_notices: [], erasure_last_notice_at: null })
+    .where('id', '=', orgId)
+    .where('erasure_reason', 'in', ['essai', 'resiliation', 'impaye'])
+    .execute();
+}
+
 /** Applique un événement de facturation, une seule fois ; renvoie false s'il était déjà traité. */
 export async function applyBillingEvent(db: Database, event: BillingEvent, now: Date): Promise<boolean> {
   return asSystem(db, async (trx) => {
@@ -323,6 +393,7 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
           .set({ status, stripe_customer_id: event.customerId, ...(event.status === 'active' && { payment_pending_until: null }) })
           .where('id', '=', org.id)
           .execute();
+        if (event.status === 'active') await clearRetention(trx, org.id);
         // Un abonnement qui continue annule la fermeture, quel que soit le chemin.
         if (org.erasure_reason === 'demande' && subscriptionContinues({ status: event.status, cancelAtPeriodEnd: event.cancelAtPeriodEnd, currentPeriodEnd: event.periodEnd })) {
           await liftOrgClosure(trx, org.id, status, now);
@@ -359,6 +430,7 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
         if (paid !== undefined) {
           // Le règlement lève la suspension (FAC-06) : rédaction et publication reprennent.
           await trx.updateTable('organizations').set({ status: 'active', payment_pending_until: null }).where('id', '=', paid.org_id).execute();
+          await clearRetention(trx, paid.org_id);
           if (org.erasure_reason === 'demande' && subscriptionContinues({ status: 'active', cancelAtPeriodEnd: paid.cancel_at_period_end, currentPeriodEnd: paid.current_period_end })) {
             await liftOrgClosure(trx, paid.org_id, 'active', now);
           }

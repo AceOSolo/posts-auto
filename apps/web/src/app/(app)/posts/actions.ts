@@ -41,7 +41,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Retour après l'action : la liste « Mes posts » ou le détail du post (jamais une adresse libre). */
 function destination(postId: string, formData: FormData, message: string): string {
   const base = formData.get('retour') === 'liste' ? '/' : `/posts/${postId}`;
-  return `${base}?message=${encodeURIComponent(message)}`;
+  // Agence : après une validation depuis la file filtrée, on reste sur le même client.
+  const client = formData.get('client');
+  const filter = base === '/' && typeof client === 'string' && UUID.test(client) ? `&client=${client}` : '';
+  return `${base}?message=${encodeURIComponent(message)}${filter}`;
 }
 
 /**

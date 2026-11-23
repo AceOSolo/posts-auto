@@ -37,6 +37,13 @@ export async function createWorkspaceAction(workspaceId: string, form: FormData)
   redirect(target);
 }
 
+/**
+ * Partir reste possible avec une double authentification en retard (W1-04) : fermer
+ * l'organisation et en transmettre la propriété ne demandent pas d'installer une application.
+ * L'obligation elle-même ne change pas pour le reste de l'application.
+ */
+const LEAVING_STAYS_OPEN = { mfaOverdueAllowed: true } as const;
+
 /** Actions du propriétaire sur l'organisation : le résultat s'affiche sur la page des espaces. */
 async function run(workspaceId: string, action: (userId: string, now: Date) => Promise<string>, options: { readonly mfaOverdueAllowed?: boolean } = {}): Promise<never> {
   if (!UUID.test(workspaceId)) notFound();
@@ -72,7 +79,7 @@ export async function requestOrgClosureAction(workspaceId: string, form: FormDat
   await run(workspaceId, async (userId, now) => {
     await requestOrgClosure(database(), userId, workspaceId, String(form.get('confirmation') ?? ''), now);
     return 'fermeture-programmee';
-  });
+  }, LEAVING_STAYS_OPEN);
 }
 
 export async function cancelOrgClosureAction(workspaceId: string): Promise<void> {
@@ -91,5 +98,5 @@ export async function transferOwnershipAction(workspaceId: string, form: FormDat
     const provider = billing();
     if (provider !== null) await syncBillingEmails(database(), provider).catch(() => undefined);
     return 'propriete-transmise';
-  });
+  }, LEAVING_STAYS_OPEN);
 }

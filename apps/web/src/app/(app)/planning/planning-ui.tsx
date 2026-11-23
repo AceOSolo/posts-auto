@@ -67,8 +67,9 @@ export function IdeasBack({ workspaceId }: { workspaceId: string }) {
 }
 
 /** Les usages rares du planning, repliés dans l'en-tête de la page. */
-export function planningMenu(workspaceId: string, exportHref: string, canEdit: boolean): PageMenuItem[] {
+export function planningMenu(workspaceId: string, exportHref: string, canEdit: boolean, addSubjectHref: string | null = null): PageMenuItem[] {
   return [
+    ...(addSubjectHref !== null ? [{ label: 'Ajouter un sujet', href: addSubjectHref }] : []),
     { label: 'Vue de la semaine', href: `/planning/${workspaceId}/semaine` },
     ...(canEdit ? [{ label: 'Ajouter une ligne', href: `/planning/${workspaceId}?ajouter=ligne#ajouter-ligne` }] : []),
     ...(canEdit ? [{ label: 'Importer', href: `/planning/${workspaceId}/import` }] : []),
@@ -79,7 +80,7 @@ export function planningMenu(workspaceId: string, exportHref: string, canEdit: b
 /** Les autres sources de sujets, repliées dans l'en-tête de la page Idées. */
 export function ideasMenu(workspaceId: string): PageMenuItem[] {
   return [
-    { label: 'Demandes de post', href: `/demandes/${workspaceId}` },
+    { label: 'Demander un post', href: `/demandes/${workspaceId}` },
     { label: 'Événements', href: `/planning/${workspaceId}/evenements` },
     { label: 'Banque de sujets', href: `/planning/${workspaceId}/banque` },
   ];

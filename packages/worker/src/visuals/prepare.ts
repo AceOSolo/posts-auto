@@ -13,9 +13,8 @@
  */
 import { randomUUID } from 'node:crypto';
 import { type LibraryPhoto, ModelError, type TextModel, type UsageRecord, type VisualFill, VISUAL_LIMITS, fillVisual, inspectImage } from '@posts-auto/ai';
-import { startOfLocalMonth } from '@posts-auto/core';
 import type { Tx } from '@posts-auto/db';
-import { type Branding, allowanceForWorkspace, ensureGalleryTemplates, loadBranding } from '@posts-auto/services';
+import { type Branding, allowanceForWorkspace, ensureGalleryTemplates, imagesUsedThisMonth, loadBranding } from '@posts-auto/services';
 import {
   type CanvaFieldMap,
   type ImageGenerator,
@@ -32,7 +31,6 @@ import {
   renderTemplate,
 } from '@posts-auto/visuals';
 import { sql } from 'kysely';
-import { loadSettings } from '../generation/load.ts';
 import { recordUsage } from '../generation/store.ts';
 import type { MediaStore } from '../media/media-store.ts';
 
@@ -102,15 +100,9 @@ export interface AccountVisual {
 export async function loadVisualContext(trx: Tx, media: MediaStore, workspaceId: string, now: Date): Promise<VisualContext> {
   await ensureGalleryTemplates(trx, workspaceId);
   const branding = await loadBranding(trx, workspaceId);
-  const settings = await loadSettings(trx, workspaceId);
   const workspace = await trx.selectFrom('workspaces').select('image_budget_monthly').where('id', '=', workspaceId).executeTakeFirstOrThrow();
-  const used = await trx
-    .selectFrom('ai_usage')
-    .select(sql<number>`coalesce(sum(units), 0)::int`.as('n'))
-    .where('workspace_id', '=', workspaceId)
-    .where('kind', '=', 'image')
-    .where('at', '>=', startOfLocalMonth(now, settings.calendar))
-    .executeTakeFirstOrThrow();
+  // Le même chiffre que Visuels et Abonnement : mois de quota pour un abonné, mois civil sinon.
+  const used = await imagesUsedThisMonth(trx, workspaceId, now);
 
   const allowance = await allowanceForWorkspace(trx, workspaceId, now);
   const imageQuota = allowance.images.remaining;
@@ -169,7 +161,7 @@ export async function loadVisualContext(trx: Tx, media: MediaStore, workspaceId:
     avatars: new Map(avatarRows.map((a) => [a.account_id, { assetId: a.asset_id, storageKey: a.storage_key }])),
     // Budget de l'espace (VIS-05), augmenté des packs achetés, et, pour un abonné, quota
     // d'images de sa formule (FAC-04).
-    imagesLeft: Math.min(Math.max(0, workspace.image_budget_monthly + allowance.imagePacks - used.n), imageQuota ?? Number.POSITIVE_INFINITY),
+    imagesLeft: Math.min(Math.max(0, workspace.image_budget_monthly + allowance.imagePacks - used), imageQuota ?? Number.POSITIVE_INFINITY),
   };
 }
 

@@ -1,4 +1,4 @@
-import { ForbiddenError, NotFoundError, ORG_CLOSURE_GRACE_DAYS, WORKSPACE_DELETION_GRACE_DAYS, WORKSPACE_NAME_MAX, listOrgWorkspaces, orgErasureStatus, ownershipCandidates } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, ORG_CLOSURE_GRACE_DAYS, WORKSPACE_DELETION_GRACE_DAYS, WORKSPACE_NAME_MAX, listOrgWorkspaces, mfaStatus, orgErasureStatus, ownershipCandidates } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -45,6 +45,7 @@ export default async function WorkspacesPage({
   const agency = data.orgKind === 'agence';
   const current = data.workspaces.find((w) => w.id === workspaceId);
   const remaining = data.workspaces.filter((w) => w.deletionDueAt === null).length;
+  const mfaOverdue = (await mfaStatus(database(), userId, new Date())).overdue;
 
   return (
     <>
@@ -162,11 +163,18 @@ export default async function WorkspacesPage({
               Comptes LinkedIn, posts, ligne éditoriale et visuels de cet espace seront effacés. La publication s’arrête tout de suite ; vous avez {WORKSPACE_DELETION_GRACE_DAYS} jours pour annuler.
               Pensez à exporter ses posts depuis le <Link href={`/tableau/${workspaceId}`}>tableau de bord</Link>.
             </p>
-            <form action={requestWorkspaceDeletionAction.bind(null, workspaceId)} className="stack">
-              <label htmlFor="confirmation-espace">Pour confirmer, saisissez son nom : {current.name}</label>
-              <input id="confirmation-espace" name="confirmation" autoComplete="off" required />
-              <button type="submit">Supprimer cet espace</button>
-            </form>
+            {/* Cette suppression reste soumise à la double authentification : on le dit avant la saisie. */}
+            {mfaOverdue ? (
+              <p className="hint">
+                Pour supprimer cet espace, <Link href="/securite">activez d’abord la double authentification</Link>. Fermer l’organisation ou transmettre la propriété reste possible sans elle.
+              </p>
+            ) : (
+              <form action={requestWorkspaceDeletionAction.bind(null, workspaceId)} className="stack">
+                <label htmlFor="confirmation-espace">Pour confirmer, saisissez son nom : {current.name}</label>
+                <input id="confirmation-espace" name="confirmation" autoComplete="off" required />
+                <button type="submit">Supprimer cet espace</button>
+              </form>
+            )}
           </details>
         )}
         {erasure.closureDueAt === null && (

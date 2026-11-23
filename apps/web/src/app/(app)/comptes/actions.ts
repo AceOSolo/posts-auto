@@ -1,8 +1,9 @@
 'use server';
 
 import { randomBytes } from 'node:crypto';
+import { asUser } from '@posts-auto/db';
 import { connectionScopes } from '@posts-auto/linkedin';
-import { ForbiddenError, NotFoundError, RefusedError, confirmPageConnection, disconnectAccount, requireCanConnectPages, requireCanConnectProfile, setAutoValidate, setPublishMode } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, confirmPageConnection, connectionLimit, disconnectAccount, notifyConnectionLimit, profileConnectionLimit, requireCanConnectPages, requireCanConnectProfile, setAutoValidate, setPublishMode } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
@@ -16,6 +17,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export async function startConnection(workspaceId: string, formData: FormData): Promise<void> {
   if (!UUID.test(workspaceId)) notFound();
   await requireRight(workspaceId, requireCanConnectProfile);
+  // Limite atteinte : on le dit avant LinkedIn, jamais au retour de l'autorisation (W2-05).
+  if ((await profileConnectionLimit(database(), await requireUserId(), workspaceId, new Date())) !== null) redirect(`/comptes/${workspaceId}/connecter`);
   if (formData.get('accord') !== 'oui') redirect(`/comptes/${workspaceId}/connecter?message=consentement-requis`);
   const oauth = linkedinOAuth();
   if (oauth === null || tokenCipher() === null) redirect(`/comptes/${workspaceId}?message=connexion-non-configuree`);
@@ -23,6 +26,20 @@ export async function startConnection(workspaceId: string, formData: FormData): 
   const state = randomBytes(24).toString('base64url');
   await setOAuthCookie({ state, workspaceId, aiLearning: formData.get('apprentissage') === 'oui', mode: 'profile' });
   redirect(oauth.authorizationUrl(state, connectionScopes(linkedinCommunityApi())));
+}
+
+/** Limite de comptes atteinte : la personne fait prévenir ceux qui peuvent la lever. */
+export async function notifyLimitAction(workspaceId: string): Promise<void> {
+  if (!UUID.test(workspaceId)) notFound();
+  const userId = await requireUserId();
+  let told: boolean;
+  try {
+    told = await notifyConnectionLimit(database(), userId, workspaceId, new Date());
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    throw error;
+  }
+  redirect(`/comptes/${workspaceId}/connecter?message=${told ? 'essai_comptes_prevenu' : 'essai_comptes'}`);
 }
 
 /** Droit vérifié avant d'envoyer la personne chez LinkedIn, jamais après son autorisation. */
@@ -53,6 +70,13 @@ export async function startPagesConnection(workspaceId: string): Promise<void> {
   if (!UUID.test(workspaceId)) notFound();
   await requireRight(workspaceId, requireCanConnectPages);
   if (!linkedinCommunityApi()) redirect(`/comptes/${workspaceId}?message=pages-indisponibles`);
+  // Une nouvelle page serait refusée au retour ; renouveler une page déjà là reste possible.
+  const userId = await requireUserId();
+  const limit = await connectionLimit(database(), userId, workspaceId, new Date());
+  if (limit !== null) {
+    const hasPage = await asUser(database(), userId, (trx) => trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspaceId).where('kind', '=', 'page').executeTakeFirst());
+    if (hasPage === undefined) redirect(`/comptes/${workspaceId}?message=${limit.canSubscribe ? limit.code : 'limite-comptes'}`);
+  }
   const oauth = linkedinOAuth();
   if (oauth === null || tokenCipher() === null) redirect(`/comptes/${workspaceId}?message=connexion-non-configuree`);
   const state = randomBytes(24).toString('base64url');
@@ -76,7 +100,9 @@ export async function confirmPagesAction(workspaceId: string, pendingId: string,
     if (error instanceof ForbiddenError) message = 'interdit';
     else if (error instanceof RefusedError) {
       if (error.code === 'aucune_page_choisie') redirect(`/comptes/${workspaceId}/pages?attente=${pendingId}&message=aucune_page_choisie`);
-      message = error.code;
+      // Hors propriétaire, la consigne « choisissez une formule » serait inapplicable.
+      const limit = ['essai_comptes', 'essai_termine', 'abonnement_termine'].includes(error.code) ? await connectionLimit(database(), userId, workspaceId, new Date()) : null;
+      message = limit !== null && !limit.canSubscribe ? 'limite-comptes' : error.code;
     } else throw error;
   }
   // La barre de retour du démarrage est dans la mise en page : elle doit voir la page ajoutée.
