@@ -15,8 +15,10 @@ import type {
   Posts as GeneratedPosts,
 } from './generated/database.ts';
 
-export interface Posts extends Omit<GeneratedPosts, 'status'> {
+export interface Posts extends Omit<GeneratedPosts, 'status' | 'first_comment_has_markers'> {
   status: ColumnType<PostStatus, PostStatus | undefined, PostStatus>;
+  /** Colonne calculée par la base (VAL-03) : jamais écrite par l'application. */
+  first_comment_has_markers: ColumnType<boolean, never, never>;
 }
 
 export interface PostVersions extends Omit<GeneratedPostVersions, 'has_blocking_markers'> {

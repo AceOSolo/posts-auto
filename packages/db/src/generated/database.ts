@@ -592,6 +592,7 @@ export interface Posts {
   external_ref: string | null;
   first_comment: string | null;
   first_comment_error: string | null;
+  first_comment_has_markers: Generated<boolean>;
   first_comment_status: string | null;
   generation_run_id: string | null;
   id: Generated<string>;

@@ -7,38 +7,66 @@
  * Les variantes accentuées sont écrites en clair : la casse des lettres accentuées
  * n'est pas fiable partout (locale du serveur PostgreSQL, notamment).
  *
- * La détection se fait sur la forme composée (NFC) : « À » écrit « A » + accent combinant,
- * fréquent après un copier-coller, reste un marqueur. Le texte du client n'est jamais
- * réécrit : les positions rendues sont celles du texte d'origine.
+ * La détection se fait sur le texte tel qu'il se lit : sans caractères invisibles (formats
+ * Unicode et caractères ignorables : espace sans chasse, trait d'union conditionnel…) et en
+ * forme de compatibilité composée (NFKC : accent combinant, crochets pleine largeur, ligatures).
+ * Le texte du client n'est jamais réécrit : les positions rendues sont celles de l'original.
+ *
+ * Cette définition est la seule du code. Son pendant en base est `app.has_blocking_markers`
+ * (migration 051) ; un test compare les deux sur le même jeu de cas et sur tous les caractères
+ * invisibles d'Unicode.
  */
+
+/** Les caractères qui ne se voient pas : formats (Cf) et ignorables par défaut. */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/u;
+const ALL_INVISIBLE = new RegExp(INVISIBLE.source, 'gu');
 
 const MARKER_START = String.raw`\[\s*[ÀàAa]\s+(?:compl[ÉéEe]ter|v[ÉéEe]rifier)`;
 
 const DETECT = new RegExp(MARKER_START, 'i');
 /** Le marqueur entier, jusqu'au crochet fermant s'il existe (pour le surligner). */
 const FIND_ALL = new RegExp(String.raw`${MARKER_START}[^\]\n]*\]?`, 'gi');
-/** Une lettre et ses signes combinants : l'unité que la composition NFC peut fusionner. */
+/** Une lettre et ses signes combinants : l'unité que la normalisation peut fusionner. */
 const CLUSTER = /\P{M}\p{M}*|\p{M}+/gu;
 
-export function hasBlockingMarkers(text: string): boolean {
-  return DETECT.test(text.normalize('NFC'));
+/** Le texte tel qu'il se lit : la forme sur laquelle les marqueurs sont cherchés. */
+export function visibleText(text: string): string {
+  return text.replace(ALL_INVISIBLE, '').normalize('NFKC');
 }
 
-/** Texte composé, et pour chaque position de ce texte la position dans le texte d'origine. */
-function composedWithOffsets(text: string): { readonly composed: string; readonly offsets: readonly number[] | null } {
-  if (text.normalize('NFC') === text) return { composed: text, offsets: null };
-  const offsets: number[] = [];
-  let composed = '';
-  let raw = 0;
-  for (const [cluster] of text.matchAll(CLUSTER)) {
-    const piece = cluster.normalize('NFC');
-    // Une position à l'intérieur d'une lettre composée renvoie à la fin de cette lettre.
-    for (let i = 0; i < piece.length; i += 1) offsets.push(i === 0 ? raw : raw + cluster.length);
-    composed += piece;
-    raw += cluster.length;
+export function hasBlockingMarkers(text: string): boolean {
+  return DETECT.test(visibleText(text));
+}
+
+/** Texte lisible et, pour chacune de ses positions, l'étendue correspondante dans l'original. */
+function visibleWithOffsets(text: string): { readonly visible: string; readonly starts: readonly number[] | null; readonly ends: readonly number[] | null } {
+  if (visibleText(text) === text) return { visible: text, starts: null, ends: null };
+  let kept = '';
+  const origin: number[] = [];
+  for (let raw = 0; raw < text.length; ) {
+    const char = String.fromCodePoint(text.codePointAt(raw) as number);
+    if (!INVISIBLE.test(char)) {
+      kept += char;
+      for (let unit = 0; unit < char.length; unit += 1) origin.push(raw + unit);
+    }
+    raw += char.length;
   }
-  offsets.push(raw);
-  return { composed, offsets };
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let visible = '';
+  let position = 0;
+  for (const [cluster] of kept.matchAll(CLUSTER)) {
+    const piece = cluster.normalize('NFKC');
+    const start = origin[position] as number;
+    const end = (origin[position + cluster.length - 1] as number) + 1;
+    for (let i = 0; i < piece.length; i += 1) {
+      starts.push(start);
+      ends.push(end);
+    }
+    visible += piece;
+    position += cluster.length;
+  }
+  return { visible, starts, ends };
 }
 
 export interface MarkerSpan {
@@ -49,10 +77,11 @@ export interface MarkerSpan {
 
 /** Positions des marqueurs dans le texte d'origine, pour les surligner dans l'éditeur (VAL-03). */
 export function findBlockingMarkers(text: string): MarkerSpan[] {
-  const { composed, offsets } = composedWithOffsets(text);
-  return [...composed.matchAll(FIND_ALL)].map((match) => {
-    const start = offsets === null ? match.index : (offsets[match.index] as number);
-    const end = offsets === null ? match.index + match[0].length : (offsets[match.index + match[0].length] as number);
+  const { visible, starts, ends } = visibleWithOffsets(text);
+  return [...visible.matchAll(FIND_ALL)].map((match) => {
+    const last = match.index + match[0].length - 1;
+    const start = starts === null ? match.index : (starts[match.index] as number);
+    const end = ends === null ? last + 1 : (ends[last] as number);
     return { start, end, text: text.slice(start, end) };
   });
 }
@@ -72,7 +101,7 @@ export interface MarkerQuestion extends MarkerSpan {
 export function markerQuestions(text: string): MarkerQuestion[] {
   const questions: MarkerQuestion[] = [];
   for (const marker of findBlockingMarkers(text)) {
-    const label = TO_COMPLETE.exec(marker.text.normalize('NFC'))?.[1];
+    const label = TO_COMPLETE.exec(visibleText(marker.text))?.[1];
     if (label === undefined || label === '') return [];
     questions.push({ ...marker, label });
   }

@@ -4,10 +4,10 @@
  * second essai après relecture). La comparaison ne dépend ni de la casse, ni des espaces, ni de
  * la forme Unicode du texte (accent précomposé ou caractère combinant).
  */
-import { findBlockingMarkers } from '@posts-auto/core';
+import { findBlockingMarkers, visibleText } from '@posts-auto/core';
 
-const markerKey = (marker: string) => marker.replace(/\s+/g, ' ').replace(/\s*:\s*/, ' : ').trim().toLowerCase();
-const markersOf = (text: string) => findBlockingMarkers(text.normalize('NFC')).map((m) => m.text);
+const markerKey = (marker: string) => visibleText(marker).replace(/\s+/g, ' ').replace(/\s*:\s*/, ' : ').trim().toLowerCase();
+const markersOf = (text: string) => findBlockingMarkers(text).map((m) => m.text);
 
 /** Marqueurs du texte d'origine absents du nouveau texte (chaque occurrence compte). */
 export function lostMarkers(before: string, after: string): string[] {
