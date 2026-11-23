@@ -231,7 +231,21 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
   }
   const trial = await trialStateForOrg(trx, orgId, now);
   // Un abonnement résilié ne redonne ni l'essai ni l'accès sans limite du pilote.
-  if (trial.endsAt === null && !canceled) return { ...base, mode: 'pilot', periodStart: null, periodEnd: null, posts: UNLIMITED, images: UNLIMITED, canPublish: true, reason: null, limitReason: '' };
+  if (trial.endsAt === null && !canceled) {
+    // Sans plafond, mais l'usage réel du mois s'affiche : le même chiffre sur tous les écrans.
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    return {
+      ...base,
+      mode: 'pilot',
+      periodStart: null,
+      periodEnd: null,
+      posts: quota(await usage(trx, workspaceId, monthStart, 'text'), null),
+      images: quota(await usage(trx, workspaceId, monthStart, 'image'), null),
+      canPublish: true,
+      reason: null,
+      limitReason: '',
+    };
+  }
   // Fin d'essai lue sur la date : un paiement commencé mais pas abouti ne prolonge pas l'essai.
   if (canceled || trial.endsAt === null || now.getTime() >= trial.endsAt.getTime()) {
     const reason = canceled ? CANCELED : TRIAL_OVER;

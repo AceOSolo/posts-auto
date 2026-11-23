@@ -1,6 +1,7 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { allowanceForWorkspace } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
 import { reportContent } from '../posts/content-reports.ts';
 import { getPostDetail } from '../posts/post-queries.ts';
@@ -71,7 +72,7 @@ describe('pilotage de la rédaction (GEN-01, GEN-11)', () => {
           { workspace_id: workspaceId, run_id: row.id, provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'write', kind: 'text', cost_usd: '0.30', cost_eur: '0.26', counted_in_quota: true, at: NOW },
           { workspace_id: workspaceId, run_id: row.id, provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'verify', kind: 'text', cost_usd: '0.12', cost_eur: '0.10', counted_in_quota: false, at: NOW },
           // Une image comptée au quota n'est pas un post rédigé.
-          { workspace_id: workspaceId, run_id: row.id, provider: 'higgsfield', model: 'soul', purpose: 'image', kind: 'image', units: 1, cost_usd: '0.05', cost_eur: '0.04', counted_in_quota: true, at: NOW },
+          { workspace_id: workspaceId, run_id: row.id, provider: 'higgsfield', model: 'soul', purpose: 'image', kind: 'image', units: 0, cost_usd: '0.05', cost_eur: '0.04', counted_in_quota: true, at: NOW },
           // Mois précédent : pas compté.
           { workspace_id: workspaceId, provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'write', kind: 'text', cost_usd: '9', cost_eur: '8', counted_in_quota: true, at: new Date('2026-10-30T09:00:00Z') },
         ])
@@ -81,6 +82,10 @@ describe('pilotage de la rédaction (GEN-01, GEN-11)', () => {
     const status = await generationStatus(db, people.viewer, workspaceId, NOW);
     expect(status.runs[0]).toMatchObject({ id: run, status: 'done', created: 2, withMarkers: 1, unplaced: 1, errors: 0 });
     expect(status.month).toEqual({ countedPosts: 1 });
+    // Espace pilote : même chiffre côté Abonnement, les images à part.
+    const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, NOW));
+    expect(allowance).toMatchObject({ mode: 'pilot', posts: { used: 1, limit: null, remaining: null }, images: { used: 0, limit: null } });
+    expect(status.quota).toEqual({ used: 1, limit: null, remaining: null });
     const detail = await getGenerationRun(db, people.viewer, workspaceId, run);
     expect(detail).toMatchObject({ weeks: ['2026-11-16', '2026-11-23'] });
     const visible = JSON.stringify({ status, detail });

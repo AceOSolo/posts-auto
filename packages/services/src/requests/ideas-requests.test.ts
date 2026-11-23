@@ -45,7 +45,8 @@ describe('demandes et limite de rédaction', () => {
   });
 
   it('« Réessayer » : réservé à l’auteur et à la gestion du contenu, sur une demande non aboutie', async () => {
-    const id = await createPostRequest(db, media, people.contributor, workspaceId, { rawText: 'Demande à relancer', accountIds: [jp] }, NOW);
+    // Plus ancienne que les demandes des tests suivants, qui lisent la plus récente.
+    const id = await createPostRequest(db, media, people.contributor, workspaceId, { rawText: 'Demande à relancer', accountIds: [jp] }, new Date(NOW.getTime() - 60_000));
     await expect(retryPostRequest(db, people.contributor, workspaceId, id, NOW)).rejects.toMatchObject({ code: 'demande_en_cours' });
     await asSystem(db, (trx) => trx.updateTable('post_requests').set({ status: 'impossible', attempts: 5, last_error: 'panne', followup: 'Non aboutie' }).where('id', '=', id).execute());
     await expect(retryPostRequest(db, people.other, workspaceId, id, NOW)).rejects.toBeInstanceOf(ForbiddenError);
