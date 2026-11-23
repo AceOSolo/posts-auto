@@ -2,6 +2,8 @@
  * Messages affichés après une action (passés par l'adresse de la page, ce qui fonctionne
  * sans JavaScript). Seuls des codes connus sont affichés : rien de libre ne vient de l'URL.
  */
+import { PAUSED_BY_AGENCY } from '@posts-auto/services';
+
 const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   valide: { tone: 'success', text: 'Post validé.' },
   'valide-maintenant': { tone: 'success', text: 'Post validé : il part dans les minutes qui viennent.' },
@@ -210,6 +212,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   redaction_sans_compte: { tone: 'error', text: 'Connectez d’abord un compte LinkedIn : la rédaction écrit pour ce compte.' },
   redaction_sans_ligne: { tone: 'error', text: 'Préparez d’abord votre ligne éditoriale : l’IA s’en sert pour écrire sur votre métier.' },
   redaction_quota: { tone: 'error', text: 'Votre limite de posts est atteinte : choisissez une formule dans Abonnement pour continuer.' },
+  redaction_en_pause: { tone: 'error', text: PAUSED_BY_AGENCY },
   ia_non_incluse: { tone: 'error', text: 'L’IA est en pause sur cet espace (essai terminé, abonnement arrêté ou suspendu) : voyez Abonnement pour la réactiver.' },
   retouche_marqueur: { tone: 'error', text: 'La retouche aurait effacé un passage à compléter : traitez-le d’abord, puis relancez la retouche.' },
   accroches_refusees: { tone: 'error', text: 'Aucune accroche n’a passé la relecture : réessayez, ou gardez la vôtre.' },

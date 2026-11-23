@@ -2,6 +2,7 @@ import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
+import { PAUSED_BY_AGENCY } from '../billing/allowance.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { createPostRequest, listIdeas, listPostRequests, retryPostRequest, saveIdea, setIdeaStatus } from './ideas-requests.ts';
 
@@ -42,6 +43,25 @@ describe('demandes et limite de rédaction', () => {
     await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: new Date(NOW.getTime() - 86_400_000) }).where('id', '=', org.orgId).execute());
     await expect(createPostRequest(db, media, user, ws, { rawText: 'Un post sur le salon', accountIds: [account] }, NOW)).rejects.toMatchObject({ code: 'redaction_quota', message: expect.stringContaining('abonnement') });
     expect((await listPostRequests(db, user, ws)).requests).toEqual([]);
+  });
+
+  it('agence à la limite : le contact lit l’état de son espace, le propriétaire garde le motif', async () => {
+    const org = await createOrganization(db, { kind: 'agence' });
+    const ws = org.workspaceIds[0] as string;
+    const contact = await createUser(db, 'contact-agence-demande');
+    await addMember(db, ws, contact, 'admin');
+    const account = await createAccount(db, ws, { display_name: 'Client' });
+    const failed = await asSystem(db, async (trx) => {
+      const row = await trx.insertInto('post_requests').values({ workspace_id: ws, created_by: contact, raw_text: 'Demande non aboutie', status: 'impossible' }).returning('id').executeTakeFirstOrThrow();
+      await trx.insertInto('request_accounts').values({ request_id: row.id, account_id: account, workspace_id: ws }).execute();
+      await trx.updateTable('organizations').set({ trial_ends_at: new Date(NOW.getTime() - 86_400_000) }).where('id', '=', org.orgId).execute();
+      return row.id;
+    });
+    const neutral = { code: 'redaction_en_pause', message: PAUSED_BY_AGENCY };
+    await expect(createPostRequest(db, media, contact, ws, { rawText: 'Un post', accountIds: [account] }, NOW)).rejects.toMatchObject(neutral);
+    await expect(retryPostRequest(db, contact, ws, failed, NOW)).rejects.toMatchObject(neutral);
+    await expect(createPostRequest(db, media, org.ownerId, ws, { rawText: 'Un post', accountIds: [account] }, NOW)).rejects.toMatchObject({ code: 'redaction_quota', message: expect.stringContaining('abonnement') });
+    await expect(retryPostRequest(db, org.ownerId, ws, failed, NOW)).rejects.toMatchObject({ code: 'redaction_quota' });
   });
 
   it('« Réessayer » : réservé à l’auteur et à la gestion du contenu, sur une demande non aboutie', async () => {
