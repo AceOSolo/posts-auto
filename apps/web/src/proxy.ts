@@ -9,13 +9,24 @@
 import { contentSecurityPolicy, isPageRoute } from '@posts-auto/core';
 import { type NextRequest, NextResponse } from 'next/server';
 
+/** Même nom que dans server/session.ts, qui ne peut pas être importé ici (accès à la base). */
+const REQUEST_PATH_HEADER = 'x-rostra-chemin';
+
 export function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-  if (!isPageRoute(pathname)) return NextResponse.next();
+  const { pathname, search } = request.nextUrl;
+  if (!isPageRoute(pathname)) {
+    // Cet en-tête ne vient jamais du navigateur.
+    if (!request.headers.has(REQUEST_PATH_HEADER)) return NextResponse.next();
+    const cleaned = new Headers(request.headers);
+    cleaned.delete(REQUEST_PATH_HEADER);
+    return NextResponse.next({ request: { headers: cleaned } });
+  }
 
   const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
   const policy = contentSecurityPolicy(nonce, { development: process.env.NODE_ENV === 'development' });
   const headers = new Headers(request.headers);
+  // Page demandée, pour y revenir exactement après la connexion.
+  headers.set(REQUEST_PATH_HEADER, `${pathname}${search}`);
   headers.set('x-nonce', nonce);
   headers.set('Content-Security-Policy', policy);
   // Version anglaise : la langue du document est connue dès le rendu serveur.

@@ -10,14 +10,14 @@ import { SSO_COOKIE, SSO_COOKIE_PATH, decodeSsoState } from '../../../../../serv
 
 export const dynamic = 'force-dynamic';
 
-const back = (message: string) => Response.redirect(`${appUrl()}/connexion?message=${message}`, 303);
-
 export async function GET(request: Request, { params }: { params: Promise<{ provider: string }> }) {
   const { provider: key } = await params;
   const url = new URL(request.url);
   const jar = await cookies();
   const saved = decodeSsoState(jar.get(SSO_COOKIE)?.value);
   jar.delete({ name: SSO_COOKIE, path: SSO_COOKIE_PATH });
+  // La page demandée au départ survit à un échec : un nouvel essai y revient aussi.
+  const back = (message: string) => Response.redirect(`${appUrl()}/connexion?message=${message}${saved?.back ? `&retour=${encodeURIComponent(saved.back)}` : ''}`, 303);
   const provider = ssoProviders().find((p) => p.key === key);
   if (provider === undefined) return back('sso-non-configure');
   if (url.searchParams.get('error')) return back('sso-annule');
@@ -36,5 +36,5 @@ export async function GET(request: Request, { params }: { params: Promise<{ prov
   const outcome = await completeSsoLogin(database(), identity, new Date(), userAgent === undefined ? {} : { userAgent });
   if (!outcome.ok) return back(outcome.reason === 'compte_inconnu' ? 'sso-compte-inconnu' : 'sso-adresse-non-verifiee');
   jar.set(SESSION_COOKIE, outcome.session.sessionToken, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/', expires: outcome.session.expiresAt });
-  return Response.redirect(`${appUrl()}/`, 303);
+  return Response.redirect(`${appUrl()}${saved.back ?? '/'}`, 303);
 }

@@ -26,7 +26,7 @@ const STATUS_LABELS: Record<string, string> = { active: 'actif', past_due: 'paie
 const FEATURE_LABELS: Record<string, string> = {
   canva: 'Visuels avec Canva',
   sources: 'Veille de sites et de blogs',
-  statistiques: 'Statistiques LinkedIn',
+  statistiques: 'Statistiques des pages LinkedIn',
   espaces_illimites: 'Espaces clients illimités',
   rapports: 'Rapport mensuel par client',
 };
@@ -62,7 +62,7 @@ export default async function SubscriptionPage({
   const { workspaceId } = await params;
   const { message } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
-  const userId = await requireUserId();
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   let overview;
   try {
     overview = await billingOverview(database(), userId, workspaceId, new Date());
@@ -113,6 +113,7 @@ export default async function SubscriptionPage({
               </li>
             )}
           </ul>
+          {overview.closureDueAt !== null && <p className="hint">Fermeture de l’organisation prévue le {day.format(overview.closureDueAt)} : annuler la résiliation dans le portail la lève aussitôt et conserve vos données.</p>}
           {overview.canManage && paymentReady && (
             <form action={portalAction.bind(null, workspaceId)}>
               <button type="submit">Moyen de paiement, factures et résiliation</button>
@@ -159,7 +160,7 @@ export default async function SubscriptionPage({
         {/* FAC-07 : export pour la refacturation des agences à leurs clients. */}
         {overview.canManage && (
           <p>
-            <a href={`/abonnement/${workspaceId}/export`}>Exporter l’usage par espace et par mois (Excel)</a>
+            <a href={`/abonnement/${workspaceId}/export`}>Exporter l’usage par espace et par mois (CSV pour Excel)</a>
           </p>
         )}
       </section>
@@ -168,7 +169,7 @@ export default async function SubscriptionPage({
         <section aria-labelledby="plafond">
           <h2 id="plafond">Au plafond du quota</h2>
           <form action={overageAction.bind(null, workspaceId)} className="stack">
-            <fieldset>
+            <fieldset className="choices">
               <legend>Quand le quota du mois est atteint :</legend>
               <label>
                 <input type="radio" name="depassement" value="suspend" defaultChecked={sub.overagePolicy === 'suspend'} /> la rédaction s’arrête jusqu’au mois suivant
@@ -209,6 +210,13 @@ export default async function SubscriptionPage({
       {!subscribed && mode !== 'pilot' && (
         <section aria-labelledby="formules">
           <h2 id="formules">{ended ? 'Se réabonner' : 'Choisir une formule'}</h2>
+          {overview.closureDueAt !== null && (
+            <p className="notice" role="status">
+              <span>
+                La fermeture de l’organisation est prévue le {day.format(overview.closureDueAt)}. <strong>Souscrire l’annule</strong> : vos données sont conservées et le service reprend.
+              </span>
+            </p>
+          )}
           <p className="hint">Prix par compte LinkedIn connecté, un compte au minimum. Paiement par carte ou prélèvement SEPA ; TVA calculée au paiement, numéro de TVA intracommunautaire accepté. Codes promo saisis à l’étape de paiement.</p>
           {!overview.canManage && <p>Seul le propriétaire de l’organisation peut souscrire.</p>}
           {!overview.plans.some(canBuy) && (
@@ -242,7 +250,7 @@ export default async function SubscriptionPage({
                 {canBuy(plan) ? (
                   <form action={subscribeAction.bind(null, workspaceId)} className="stack">
                     <input type="hidden" name="formule" value={plan.key} />
-                    <fieldset>
+                    <fieldset className="choices">
                       <legend>Paiement</legend>
                       {plan.monthly && (
                         <label>

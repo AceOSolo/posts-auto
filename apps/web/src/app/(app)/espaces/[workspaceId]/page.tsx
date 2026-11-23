@@ -31,7 +31,8 @@ export default async function WorkspacesPage({
   const { workspaceId } = await params;
   const { message } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
-  const userId = await requireUserId();
+  // C'est ici qu'on annule une fermeture : la page reste ouverte en toutes circonstances.
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   let data;
   let erasure;
   let candidates;

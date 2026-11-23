@@ -16,7 +16,7 @@ const longDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', da
 
 async function signOutEverywhere(): Promise<void> {
   'use server';
-  const userId = await requireUserId();
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   await revokeAllSessions(database(), userId, new Date());
   await clearSessionCookie();
   redirect('/connexion');
@@ -24,7 +24,8 @@ async function signOutEverywhere(): Promise<void> {
 
 /** Identité, sécurité (SEC-03, SEC-04) et maîtrise de ses données (RGPD, section 10.2). */
 export default async function MePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const userId = await requireUserId();
+  // Export et suppression de ses données : jamais bloqués par la double authentification en retard.
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   const { message } = await searchParams;
   const now = new Date();
   const [mfa, identity, deletion] = await Promise.all([mfaStatus(database(), userId, now), myIdentity(database(), userId, now), accountDeletionStatus(database(), userId)]);
