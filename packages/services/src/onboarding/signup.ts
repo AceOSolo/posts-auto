@@ -12,13 +12,16 @@
  * et par quart d'heure (avec les liens de connexion), 10 par adresse IP et par heure.
  */
 import { addMinutes } from '@posts-auto/core';
-import { type Database, asSystem } from '@posts-auto/db';
+import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { LOGIN_LINKS_PER_WINDOW, LOGIN_RATE_WINDOW_MINUTES, type SessionGrant, hashToken, newToken, normalizeEmail, openSession, requestLoginLink } from '../auth/auth.ts';
 import { audit, cleanText } from '../audit.ts';
 import { workspaceDefaults } from '../admin/platform.ts';
+import { once } from '../guards.ts';
 
 export const SIGNUP_LINK_TTL_MINUTES = 60;
 export const SIGNUPS_PER_IP_PER_HOUR = 10;
+/** Un lien expiré permet de redemander un lien pendant 30 jours, sans ressaisie. */
+export const SIGNUP_RENEWAL_DAYS = 30;
 /** ONB-06 : essai gratuit de 14 jours, sans carte bancaire. */
 export const TRIAL_DAYS = 14;
 
@@ -29,9 +32,13 @@ export interface SignupInput {
   readonly fullName: string;
   readonly orgName: string;
   readonly orgKind: string;
+  /** Jeton du formulaire : un double clic n'envoie qu'un seul e-mail. */
+  readonly submission?: string | null;
 }
 
 export type SignupRequest =
+  /** Même formulaire déjà reçu : l'e-mail est parti, rien à refaire. */
+  | { readonly kind: 'duplicate' }
   /** Nouvelle adresse : lien de confirmation à envoyer. */
   | { readonly kind: 'confirm'; readonly email: string; readonly fullName: string; readonly token: string; readonly expiresAt: Date }
   /** Adresse déjà inscrite : lien de connexion à envoyer (même message affiché). */
@@ -48,6 +55,17 @@ export async function requestSignup(db: Database, input: SignupInput, now: Date,
   const orgName = cleanText(input.orgName, 120);
   if (orgName === null) return { kind: 'invalid', field: 'organisation' };
   if (input.orgKind !== 'entreprise' && input.orgKind !== 'agence') return { kind: 'invalid', field: 'type' };
+
+  if (input.submission !== undefined && input.submission !== null) {
+    let first = false;
+    await asSystem(db, (trx) =>
+      once(trx, { id: null, owner: 'inscription' }, 'demande', input.submission, { email }, now, async () => {
+        first = true;
+        return 'envoye';
+      }),
+    );
+    if (!first) return { kind: 'duplicate' };
+  }
 
   const known = await asSystem(db, (trx) => trx.selectFrom('users').select('id').where('email', '=', email).executeTakeFirst());
   if (known !== undefined) {
@@ -92,6 +110,73 @@ export async function pendingSignup(db: Database, token: string, now: Date): Pro
   return row === undefined ? null : { email: row.email, orgName: row.org_name, orgKind: row.org_kind as OrgKind };
 }
 
+/** Lien expiré mais encore renouvelable : la page propose d'en recevoir un autre. */
+export async function expiredSignup(db: Database, token: string, now: Date): Promise<boolean> {
+  const row = await asSystem(db, (trx) =>
+    trx
+      .selectFrom('signup_requests')
+      .select('email')
+      .where('token_hash', '=', hashToken(token))
+      .where('used_at', 'is', null)
+      .where('expires_at', '<=', now)
+      .where('expires_at', '>', addMinutes(now, -SIGNUP_RENEWAL_DAYS * 24 * 60))
+      .executeTakeFirst(),
+  );
+  return row !== undefined;
+}
+
+/**
+ * Envoie un nouveau lien à partir d'un lien expiré, sans rien ressaisir et sans afficher
+ * l'adresse. Mêmes limites qu'une demande ; l'ancien lien ne peut plus resservir.
+ */
+export async function renewSignup(db: Database, token: string, now: Date, ip?: string): Promise<SignupRequest> {
+  const request = await asSystem(db, (trx) =>
+    trx
+      .updateTable('signup_requests')
+      .set({ used_at: now })
+      .where('token_hash', '=', hashToken(token))
+      .where('used_at', 'is', null)
+      .where('expires_at', '<=', now)
+      .where('expires_at', '>', addMinutes(now, -SIGNUP_RENEWAL_DAYS * 24 * 60))
+      .returning(['email', 'full_name', 'org_name', 'org_kind'])
+      .executeTakeFirst(),
+  );
+  if (request === undefined) return { kind: 'invalid', field: 'email' };
+  const renewed = await requestSignup(db, { email: request.email, fullName: request.full_name, orgName: request.org_name, orgKind: request.org_kind }, now, ip);
+  // Limite atteinte : aucun e-mail n'est parti, l'ancien lien reste utilisable pour réessayer.
+  if (renewed.kind === 'rate_limited') {
+    await asSystem(db, (trx) => trx.updateTable('signup_requests').set({ used_at: null }).where('token_hash', '=', hashToken(token)).execute());
+  }
+  return renewed;
+}
+
+async function firstWorkspaceOf(trx: Tx, userId: string): Promise<string | null> {
+  const workspace = await trx
+    .selectFrom('workspaces as w')
+    .leftJoin('workspace_members as m', 'm.workspace_id', 'w.id')
+    .leftJoin('org_members as o', 'o.org_id', 'w.org_id')
+    .select('w.id')
+    .where((eb) => eb.or([eb('m.user_id', '=', userId), eb.and([eb('o.user_id', '=', userId), eb('o.role', '=', 'owner')])]))
+    .orderBy('w.created_at')
+    .limit(1)
+    .executeTakeFirst();
+  return workspace?.id ?? null;
+}
+
+/**
+ * Lien qui vient de servir à la personne déjà connectée (double clic sur « Créer mon espace ») :
+ * l'espace où reprendre le démarrage. Null pour un lien inconnu ou celui d'une autre personne.
+ */
+export async function workspaceOfUsedSignup(db: Database, token: string, userId: string): Promise<string | null> {
+  return asSystem(db, async (trx) => {
+    const request = await trx.selectFrom('signup_requests').select('email').where('token_hash', '=', hashToken(token)).where('used_at', 'is not', null).executeTakeFirst();
+    if (request === undefined) return null;
+    const user = await trx.selectFrom('users').select('email').where('id', '=', userId).executeTakeFirst();
+    if (user?.email !== request.email) return null;
+    return firstWorkspaceOf(trx, userId);
+  });
+}
+
 export type SignupOutcome = { readonly ok: true; readonly session: SessionGrant; readonly workspaceId: string; readonly created: boolean } | { readonly ok: false };
 
 /**
@@ -112,17 +197,9 @@ export async function confirmSignup(db: Database, token: string, now: Date, meta
 
     const existing = await trx.selectFrom('users').select('id').where('email', '=', request.email).executeTakeFirst();
     if (existing !== undefined) {
-      const workspace = await trx
-        .selectFrom('workspaces as w')
-        .leftJoin('workspace_members as m', 'm.workspace_id', 'w.id')
-        .leftJoin('org_members as o', 'o.org_id', 'w.org_id')
-        .select('w.id')
-        .where((eb) => eb.or([eb('m.user_id', '=', existing.id), eb.and([eb('o.user_id', '=', existing.id), eb('o.role', '=', 'owner')])]))
-        .orderBy('w.created_at')
-        .limit(1)
-        .executeTakeFirst();
-      if (workspace === undefined) return { ok: false };
-      return { ok: true, session: await openSession(trx, existing.id, now, meta), workspaceId: workspace.id, created: false };
+      const workspaceId = await firstWorkspaceOf(trx, existing.id);
+      if (workspaceId === null) return { ok: false };
+      return { ok: true, session: await openSession(trx, existing.id, now, meta), workspaceId, created: false };
     }
 
     const user = await trx.insertInto('users').values({ email: request.email, full_name: request.full_name, created_at: now }).returning('id').executeTakeFirstOrThrow();

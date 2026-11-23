@@ -3,6 +3,8 @@ import { type BankSubject, NotFoundError, listSubjects, listWorkspaceAccounts, p
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
+import { SubmitButton } from '../../../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../../../components/submit-token.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
 import { deleteSubjectAction, placeSubjectAction, saveSubjectAction } from '../../actions.ts';
@@ -93,11 +95,11 @@ export default async function SubjectBankPage({
             </option>
           ))}
         </select>
-        <button type="submit">Filtrer</button>
+        <SubmitButton>Filtrer</SubmitButton>
       </form>
 
       <section aria-label="Sujets" id="banque">
-        {subjects.length === 0 && <p className="muted">Aucun sujet dans la banque.</p>}
+        {subjects.length === 0 && <p className="muted">{canEdit ? 'Aucun sujet dans la banque : ajoutez le premier ci-dessous.' : 'Aucun sujet dans la banque.'}</p>}
         <ul className="cards">
           {subjects.map((s) => (
             <li key={s.id} className="card">
@@ -132,18 +134,18 @@ export default async function SubjectBankPage({
                           </option>
                         ))}
                       </select>
-                      <button type="submit">Placer</button>
+                      <SubmitButton pendingLabel="Placement…">Placer</SubmitButton>
                     </form>
                   </details>
                   <details>
                     <summary>Modifier</summary>
                     <form action={saveSubjectAction.bind(null, workspaceId, s.id)} className="stack">
                       <SubjectFields subject={s} accounts={accounts} />
-                      <button type="submit">Enregistrer</button>
+                      <SubmitButton pendingLabel="Enregistrement…">Enregistrer</SubmitButton>
                     </form>
                   </details>
                   <form action={deleteSubjectAction.bind(null, workspaceId, s.id)}>
-                    <button type="submit">Supprimer</button>
+                    <SubmitButton pendingLabel="Suppression…">Supprimer</SubmitButton>
                   </form>
                 </div>
               )}
@@ -156,10 +158,11 @@ export default async function SubjectBankPage({
         <details open={subjects.length === 0}>
           <summary>Ajouter un sujet</summary>
           <form action={saveSubjectAction.bind(null, workspaceId, null)} className="stack">
+            <SubmitToken />
             <SubjectFields accounts={accounts} />
-            <button type="submit" className="primary">
+            <SubmitButton className="primary" pendingLabel="Ajout…">
               Ajouter
-            </button>
+            </SubmitButton>
           </form>
         </details>
       )}

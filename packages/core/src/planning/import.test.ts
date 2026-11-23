@@ -101,6 +101,28 @@ describe('import du planning (PLA-05)', () => {
   it('un fichier sans colonnes de semaine n’est pas un planning', () => {
     expect(readPamLayout(parseCsv('Nom,Prénom\nDupont,Jean'), 2026)).toBeNull();
   });
+
+  it('un plan à cheval sur deux années range janvier après décembre (A3-11)', () => {
+    const weeks = (headers: string) => readPamLayout(parseCsv(`Ligne;${headers}\nJean-Pierre;a;b;c;d`), 2026)?.weekColumns.map((w) => w.weekStart);
+    expect(weeks('S51;S52;S1;S2')).toEqual(['2026-12-14', '2026-12-21', '2027-01-04', '2027-01-11']);
+    expect(weeks('21/12;28/12;04/01;11/01')).toEqual(['2026-12-21', '2026-12-28', '2027-01-04', '2027-01-11']);
+    // Une année écrite dans l'en-tête fait foi.
+    expect(weeks('S52;2027-01-04;2027-01-11;2027-01-18')).toEqual(['2026-12-21', '2027-01-04', '2027-01-11', '2027-01-18']);
+  });
+
+  it('relit le fichier exporté par Rostra, sans l’état ajouté aux sujets (A3-12)', () => {
+    expect(weekFromHeader('S48 (2026-11-23)', 2020)).toBe('2026-11-23');
+    const exported = parseCsv('﻿Ligne;S48 (2026-11-23);S49 (2026-11-30)\nJean-Pierre;"Webinaire DUERP [prévu]\nRentrée [rédigé]";Salon [mis de côté]\n');
+    const layout = readPamLayout(exported, 2026);
+    if (layout === null) throw new Error('export non reconnu');
+    expect(layout.weekColumns.map((w) => w.weekStart)).toEqual(['2026-11-23', '2026-11-30']);
+    const entries = pamEntries(layout, new Map<string, RowTarget>([['Jean-Pierre', { kind: 'account', accountId: 'jp' }]]));
+    expect(entries.map((e) => e.content)).toEqual(['Webinaire DUERP', 'Rentrée', 'Salon']);
+  });
+
+  it('un marqueur à compléter n’est pas pris pour un état d’export', () => {
+    expect(subjectsOfCell('Webinaire le [À COMPLÉTER : date]')).toEqual(['Webinaire le [À COMPLÉTER : date]']);
+  });
 });
 
 describe('import d’une banque de sujets (PLA-03)', () => {

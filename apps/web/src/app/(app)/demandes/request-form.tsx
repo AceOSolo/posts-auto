@@ -7,27 +7,42 @@
  * qu'une fois la page active. Les champs remplis par l'IA sont marqués « pré-rempli » : la
  * personne les vérifie avant d'envoyer, rien n'est envoyé à sa place.
  */
-import { useEffect, useRef, useState, useTransition } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useRef, useState, useTransition } from 'react';
 import { DictationButton } from '../../../components/dictation-button.tsx';
+import { SubmitButton } from '../../../components/submit-button.tsx';
+import { photosProblem } from '../../../components/upload-limits.ts';
 import type { PrefillResult } from './actions.ts';
+
+const MAX_PHOTOS = 9;
 
 interface Props {
   readonly accounts: readonly { readonly id: string; readonly name: string }[];
   readonly action: (form: FormData) => Promise<void>;
   readonly interpret: (rawText: string) => Promise<PrefillResult>;
+  /** Jeton d'envoi, rendu par le serveur : un double clic ne crée qu'une demande. */
+  readonly token: ReactNode;
 }
 
 function Prefilled({ on }: { on: boolean }) {
   return on ? <span className="badge prefilled">pré-rempli</span> : null;
 }
 
-export function RequestForm({ accounts, action, interpret }: Props) {
+export function RequestForm({ accounts, action, interpret, token }: Props) {
   const form = useRef<HTMLFormElement>(null);
   const [active, setActive] = useState(false);
   const [pending, startTransition] = useTransition();
   const [filled, setFilled] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string; toSpecify: readonly string[] } | null>(null);
+  const [photoProblem, setPhotoProblem] = useState<string | null>(null);
   useEffect(() => setActive(true), []);
+
+  /** Trop de photos ou trop lourdes : on le dit avant l'envoi, et la saisie reste en place. */
+  const checkPhotos = (event: FormEvent<HTMLFormElement>) => {
+    const input = event.currentTarget.elements.namedItem('photos') as HTMLInputElement;
+    const problem = photosProblem([...(input.files ?? [])], { maxFiles: MAX_PHOTOS, checkTotal: true });
+    setPhotoProblem(problem);
+    if (problem !== null) event.preventDefault();
+  };
 
   const prefill = () => {
     const element = form.current;
@@ -72,7 +87,8 @@ export function RequestForm({ accounts, action, interpret }: Props) {
   };
 
   return (
-    <form ref={form} action={action} className="stack">
+    <form ref={form} action={action} onSubmit={checkPhotos} className="stack">
+      {token}
       <label htmlFor="demande">Ce que vous voulez dire</label>
       <textarea id="demande" name="demande" rows={5} required maxLength={5000} aria-describedby="demande-aide" />
       <DictationButton targetId="demande" />
@@ -131,10 +147,15 @@ export function RequestForm({ accounts, action, interpret }: Props) {
       </label>
       <textarea id="liens" name="liens" rows={2} />
       <label htmlFor="photos">Photos (9 au plus ; la première est le visuel principal)</label>
-      <input id="photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif" multiple />
-      <button type="submit" className="primary">
+      <input id="photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif" multiple onChange={() => setPhotoProblem(null)} />
+      {photoProblem !== null && (
+        <p className="flash error" role="alert">
+          {photoProblem}
+        </p>
+      )}
+      <SubmitButton className="primary" pendingLabel="Envoi de la demande…">
         Envoyer la demande
-      </button>
+      </SubmitButton>
     </form>
   );
 }

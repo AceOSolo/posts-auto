@@ -3,6 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { connectionScopes } from '@posts-auto/linkedin';
 import { ForbiddenError, NotFoundError, RefusedError, confirmPageConnection, disconnectAccount, setAutoValidate, setPublishMode } from '@posts-auto/services';
+import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { database, linkedinCommunityApi, linkedinOAuth, tokenCipher } from '../../../server/context.ts';
@@ -66,6 +67,8 @@ export async function confirmPagesAction(workspaceId: string, pendingId: string,
       message = error.code;
     } else throw error;
   }
+  // La barre de retour du démarrage est dans la mise en page : elle doit voir la page ajoutée.
+  revalidatePath('/', 'layout');
   redirect(`/comptes/${workspaceId}?message=${message}`);
 }
 

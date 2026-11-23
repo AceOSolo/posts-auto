@@ -20,6 +20,13 @@ export function mondayLabel(weekStart: string): string {
   return shortDate.format(new Date(`${weekStart}T00:00:00Z`));
 }
 
+const yearDate = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+/** « 5 janv. 2027 » pour un lundi AAAA-MM-JJ : l'année compte dès qu'un plan change d'année. */
+export function mondayWithYear(weekStart: string): string {
+  return yearDate.format(new Date(`${weekStart}T00:00:00Z`));
+}
+
 /** Le jour et l'heure de la rédaction automatique, lus dans sa programmation. */
 export function generationSchedule(cron: string): { readonly parsed: boolean; readonly day: number; readonly time: string } {
   const schedule = parseCron(cron);

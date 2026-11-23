@@ -1,8 +1,9 @@
-import { NotFoundError, monthlyOverview, workspaceDashboard } from '@posts-auto/services';
+import { NotFoundError, getOnboarding, monthlyOverview, workspaceDashboard } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
+import { NextStep } from '../../../../components/next-step.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
 import { STATUS_LABELS } from '../../../../components/status-badge.tsx';
 import { database } from '../../../../server/context.ts';
@@ -30,9 +31,11 @@ export default async function DashboardPage({
   const userId = await requireUserId();
   let dashboard;
   let monthly;
+  let onboarding;
   try {
     dashboard = await workspaceDashboard(database(), userId, workspaceId, new Date());
     monthly = await monthlyOverview(database(), userId, workspaceId, new Date());
+    onboarding = await getOnboarding(database(), userId, workspaceId);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
@@ -62,6 +65,7 @@ export default async function DashboardPage({
         ]}
       />
       <Flash code={message} />
+      <NextStep onboarding={onboarding} />
 
       {hasIssues && (
         <section aria-labelledby="a-traiter" className={`card ${styles.alert}`}>

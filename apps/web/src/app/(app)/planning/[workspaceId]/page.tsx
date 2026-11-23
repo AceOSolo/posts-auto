@@ -1,11 +1,13 @@
 import { addDays } from '@posts-auto/core';
-import { NotFoundError, cellKey, generationStatus, listWorkspaceAccounts, planningGrid } from '@posts-auto/services';
+import { NotFoundError, cellKey, generationStatus, getOnboarding, listWorkspaceAccounts, planningGrid } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AutoSubmitSelect } from '../../../../components/auto-submit-select.tsx';
 import { Flash } from '../../../../components/flash.tsx';
+import { NextStep } from '../../../../components/next-step.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { STATE_LABELS, generationSummary, mondayLabel, planningMenu } from '../planning-ui.tsx';
@@ -42,16 +44,46 @@ export default async function PlanningPage({
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const [accounts, generation] = await Promise.all([listWorkspaceAccounts(database(), userId, workspaceId), generationStatus(database(), userId, workspaceId, new Date())]);
+  const [accounts, generation, onboarding] = await Promise.all([
+    listWorkspaceAccounts(database(), userId, workspaceId),
+    generationStatus(database(), userId, workspaceId, new Date()),
+    getOnboarding(database(), userId, workspaceId),
+  ]);
   const firstRow = grid.rows[0];
   const from = grid.weeks[0]?.weekStart ?? grid.currentWeek;
   const query = (start: string) => `?depuis=${start}${accountId ? `&compte=${accountId}` : ''}`;
+  const summary = generationSummary(generation);
+  const draftingOff = !generation.running && generation.requestedAt === null && !generation.autoGeneration;
+
+  // Sans compte LinkedIn, la grille n'a aucune ligne : on dit seulement quoi faire.
+  if (grid.rows.length === 0) {
+    return (
+      <>
+        <PageHeader title="Planning" />
+        <Flash code={message} />
+        <NextStep onboarding={onboarding} always />
+        {onboarding.current === null && (
+          <p className="muted">
+            Aucun compte LinkedIn dans cet espace. <Link href={`/comptes/${workspaceId}`}>Connecter un compte</Link>
+          </p>
+        )}
+      </>
+    );
+  }
 
   return (
     <>
       <PageHeader
         title="Planning"
-        description={generationSummary(generation)}
+        description={
+          draftingOff ? (
+            <>
+              {summary} <Link href={`/planning/${workspaceId}/redactions`}>Activer la rédaction</Link>
+            </>
+          ) : (
+            summary
+          )
+        }
         action={
           grid.canEdit && firstRow !== undefined ? (
             <Link href={`/planning/${workspaceId}/case?ligne=${encodeURIComponent(firstRow.key)}&semaine=${grid.currentWeek}`} className="button primary">
@@ -62,6 +94,7 @@ export default async function PlanningPage({
         menu={planningMenu(workspaceId, `/planning/${workspaceId}/export?depuis=${from}`, grid.canEdit)}
       />
       <Flash code={message} />
+      <NextStep onboarding={onboarding} />
 
       <div className="toolbar split">
         <div className="segmented" role="group" aria-label="Période affichée">
@@ -154,7 +187,7 @@ export default async function PlanningPage({
             </select>
             <label htmlFor="libelle">Libellé de la ligne</label>
             <input id="libelle" name="libelle" required maxLength={100} />
-            <button type="submit">Continuer</button>
+            <SubmitButton>Continuer</SubmitButton>
           </form>
           <p>
             <Link href={`/planning/${workspaceId}`}>Annuler</Link>

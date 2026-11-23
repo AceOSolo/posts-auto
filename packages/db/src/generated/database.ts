@@ -92,6 +92,13 @@ export interface AccountWebhooks {
   workspace_id: string;
 }
 
+export interface ActionGuards {
+  expires_at: Timestamp;
+  key: string;
+  result: string | null;
+  user_id: string | null;
+}
+
 export interface AiUsage {
   account_id: string | null;
   at: Generated<Timestamp>;
@@ -911,6 +918,7 @@ export interface Workspaces {
   branding: Json | null;
   company_size: string | null;
   created_at: Generated<Timestamp>;
+  editorial_draft: Json | null;
   generation_cron: Generated<string>;
   generation_requested_at: Timestamp | null;
   holidays_calendar: Generated<string>;
@@ -939,6 +947,7 @@ export interface DB {
   account_followers: AccountFollowers;
   account_profiles: AccountProfiles;
   account_webhooks: AccountWebhooks;
+  action_guards: ActionGuards;
   ai_usage: AiUsage;
   announcements: Announcements;
   api_keys: ApiKeys;

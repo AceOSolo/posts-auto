@@ -4,6 +4,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../../components/flash.tsx';
+import { SubmitButton } from '../../../../../../components/submit-button.tsx';
 import { TemplateLivePreview } from '../../../../../../components/template-live-preview.tsx';
 import { database, mediaStore } from '../../../../../../server/context.ts';
 import { requireUserId } from '../../../../../../server/session.ts';
@@ -246,9 +247,9 @@ export default async function TemplateEditorPage({
                 <p className="hint">La zone est ajoutée à l’enregistrement, avec une position par défaut à ajuster.</p>
               </div>
             )}
-            <button type="submit" className="primary">
+            <SubmitButton className="primary" pendingLabel="Enregistrement…">
               Enregistrer le modèle
-            </button>
+            </SubmitButton>
           </form>
         ) : (
           <p className="hint">Seules les personnes qui gèrent le contenu de l’espace modifient les modèles.</p>
@@ -257,7 +258,7 @@ export default async function TemplateEditorPage({
 
       {template.canManage && (
         <form action={archiveTemplateAction.bind(null, workspaceId, templateId, !template.archived)}>
-          <button type="submit">{template.archived ? 'Remettre ce modèle en service' : 'Archiver ce modèle (il ne sera plus proposé à l’IA)'}</button>
+          <SubmitButton>{template.archived ? 'Remettre ce modèle en service' : 'Archiver ce modèle (il ne sera plus proposé à l’IA)'}</SubmitButton>
         </form>
       )}
     </>

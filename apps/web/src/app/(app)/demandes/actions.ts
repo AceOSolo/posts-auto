@@ -3,7 +3,7 @@
 import { DEFAULT_WORKSPACE_CALENDAR, atLocal } from '@posts-auto/core';
 import { asUser } from '@posts-auto/db';
 import { ModelError } from '@posts-auto/ai';
-import { ForbiddenError, NotFoundError, RefusedError, type UploadedPhoto, createPostRequest, interpretPostRequest } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, SUBMIT_TOKEN_FIELD, type UploadedPhoto, createPostRequest, interpretPostRequest, submissionToken } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { database, mediaStore, model, usdToEur } from '../../../server/context.ts';
@@ -47,6 +47,7 @@ export async function createRequestAction(workspaceId: string, form: FormData): 
         wishedAt,
         accountIds: form.getAll('comptes').map(String).filter((id) => UUID.test(id)),
         photos,
+        submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)),
       },
       now,
     );

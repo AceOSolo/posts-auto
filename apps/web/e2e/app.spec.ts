@@ -92,9 +92,9 @@ test.describe('pages de gestion (administratrice)', () => {
   test('navigation : un seul menu, chaque page de chaque rubrique s’ouvre', async ({ page }) => {
     test.setTimeout(180_000);
     const rubriques: [RegExp, string[]][] = [
-      [/Créer/, ['Planning', 'Idées', 'Visuels']],
+      [/Créer/, ['Planning', 'Rédaction', 'Idées', 'Visuels']],
       [/Équipe/, ['Tableau de bord', 'Comptes LinkedIn', 'Membres']],
-      [/Paramètres/, ['Ligne éditoriale', 'Rédaction', 'Abonnement', 'Intégrations et support', 'Démarrage']],
+      [/Paramètres/, ['Ligne éditoriale', 'Abonnement', 'Intégrations et support', 'Démarrage']],
       [/Mon compte/, ['Données et sécurité', 'Notifications']],
     ];
     await page.goto('/');

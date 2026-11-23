@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
 import { StatusBadge } from '../../../../../components/status-badge.tsx';
+import { SubmitButton } from '../../../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../../../components/submit-token.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
 import { addWorldDayAction, deleteEventAction, saveEventAction } from '../../actions.ts';
@@ -94,7 +96,7 @@ export default async function EventsPage({
         (webinaire mensuel, salon annuel, journée mondiale) est relayé à chaque occurrence.
       </p>
 
-      {events.length === 0 && <p className="muted">Aucun événement à venir.</p>}
+      {events.length === 0 && <p className="muted">{canEdit ? 'Aucun événement à venir : ajoutez-en un, ou choisissez une journée ci-dessous.' : 'Aucun événement à venir.'}</p>}
       <ul className="cards">
         {events.map((event) => (
           <li key={event.id} className="card">
@@ -137,11 +139,11 @@ export default async function EventsPage({
                   <summary>Modifier</summary>
                   <form action={saveEventAction.bind(null, workspaceId, event.id)} className="stack">
                     <EventFields event={event} accounts={accounts} />
-                    <button type="submit">Enregistrer</button>
+                    <SubmitButton pendingLabel="Enregistrement…">Enregistrer</SubmitButton>
                   </form>
                 </details>
                 <form action={deleteEventAction.bind(null, workspaceId, event.id)}>
-                  <button type="submit">Supprimer l’événement</button>
+                  <SubmitButton pendingLabel="Suppression…">Supprimer l’événement</SubmitButton>
                 </form>
               </div>
             )}
@@ -168,9 +170,9 @@ export default async function EventsPage({
                 </p>
                 {canEdit && (
                   <form action={addWorldDayAction.bind(null, workspaceId, suggestion.id)}>
-                    <button type="submit" aria-label={`Ajouter : ${suggestion.title}`}>
+                    <SubmitButton aria-label={`Ajouter : ${suggestion.title}`} pendingLabel="Ajout…">
                       Ajouter à mes événements
-                    </button>
+                    </SubmitButton>
                   </form>
                 )}
               </li>
@@ -183,10 +185,11 @@ export default async function EventsPage({
         <details open={events.length === 0}>
           <summary>Ajouter un événement</summary>
           <form action={saveEventAction.bind(null, workspaceId, null)} className="stack">
+            <SubmitToken />
             <EventFields accounts={accounts} />
-            <button type="submit" className="primary">
+            <SubmitButton className="primary" pendingLabel="Ajout…">
               Ajouter
-            </button>
+            </SubmitButton>
           </form>
         </details>
       )}

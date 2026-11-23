@@ -27,6 +27,8 @@ export interface EditorialProposalInput {
   readonly pages: readonly { readonly url: string; readonly text: string }[];
   /** Posts ajoutés un par un par la personne ; le lien, facultatif, indique leur origine. */
   readonly posts: readonly { readonly text: string; readonly url: string | null }[];
+  /** Réponses de la personne quand elle n'a ni site ni posts : ce qu'elle vend, à qui, sur quel ton. */
+  readonly answers?: { readonly offer: string; readonly audience: string; readonly tone: string } | null;
 }
 
 export interface EditorialDraft {
@@ -45,7 +47,12 @@ export function renderProposalTask(input: EditorialProposalInput): string {
     `Propose la ligne éditoriale LinkedIn de ${input.companyName}${input.sector ? ` (secteur : ${input.sector})` : ''}.`,
     ...input.pages.map((page, i) => asDocument('page_du_site', { id: `page-${i + 1}`, adresse: page.url }, page.text)),
     ...input.posts.map((post, i) => asDocument('post_publie', { id: `post-${i + 1}`, ...(post.url === null ? {} : { adresse: post.url }) }, post.text)),
+    ...(input.answers ? [asDocument('reponses_du_dirigeant', { id: 'reponses' }, answersText(input.answers))] : []),
   ].join('\n\n');
+}
+
+function answersText(answers: NonNullable<EditorialProposalInput['answers']>): string {
+  return [`Ce que vend l’entreprise : ${answers.offer}`, `À qui elle s’adresse : ${answers.audience}`, `Ton souhaité : ${answers.tone}`].join('\n');
 }
 
 const clip = (text: string, max: number) => text.replace(/[ \t]+/g, ' ').trim().slice(0, max);
@@ -60,7 +67,7 @@ export async function proposeEditorialLine(model: TextModel, input: EditorialPro
     maxTokens: 4000,
   });
   const v = result.value;
-  const external = [...input.pages.map((p) => p.text), ...input.posts.map((p) => p.text)].join('\n');
+  const external = [...input.pages.map((p) => p.text), ...input.posts.map((p) => p.text), ...(input.answers ? [answersText(input.answers)] : [])].join('\n');
   return {
     call: { purpose: 'interpret', provider: result.provider, model: result.model, usage: result.usage },
     draft: {

@@ -1,10 +1,12 @@
-import { NotFoundError, type RequestStatus, listPostRequests, listWorkspaceAccounts } from '@posts-auto/services';
+import { NotFoundError, type RequestStatus, getOnboarding, listPostRequests, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
+import { NextStep } from '../../../../components/next-step.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
 import { StatusBadge } from '../../../../components/status-badge.tsx';
+import { SubmitToken } from '../../../../components/submit-token.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { IdeasBack } from '../../planning/planning-ui.tsx';
@@ -38,12 +40,12 @@ export default async function RequestsPage({
   const all = toutes === '1';
   let data;
   try {
-    data = await Promise.all([listPostRequests(database(), userId, workspaceId, { mine: !all }), listWorkspaceAccounts(database(), userId, workspaceId)]);
+    data = await Promise.all([listPostRequests(database(), userId, workspaceId, { mine: !all }), listWorkspaceAccounts(database(), userId, workspaceId), getOnboarding(database(), userId, workspaceId)]);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const [{ requests, canPropose }, accountList] = data;
+  const [{ requests, canPropose }, accountList, onboarding] = data;
   const nameOf = new Map(accountList.map((a) => [a.id, a.name]));
 
   return (
@@ -52,13 +54,16 @@ export default async function RequestsPage({
       <PageHeader title="Demandes de post" description="Un post précis, à une date donnée : il est rédigé dans l’heure puis soumis à validation." />
       <Flash code={message} />
 
-      {canPropose && (
+      {/* Sans compte LinkedIn, une demande ne pourrait viser personne : on dit quoi faire d'abord. */}
+      {accountList.length === 0 && <NextStep onboarding={onboarding} always />}
+      {canPropose && accountList.length > 0 && (
         <section aria-labelledby="nouvelle">
           <h2 id="nouvelle">Nouvelle demande</h2>
           <RequestForm
             accounts={accountList.map((a) => ({ id: a.id, name: a.name }))}
             action={createRequestAction.bind(null, workspaceId)}
             interpret={interpretRequestAction.bind(null, workspaceId)}
+            token={<SubmitToken />}
           />
         </section>
       )}
@@ -73,7 +78,7 @@ export default async function RequestsPage({
             Toutes les demandes
           </Link>
         </div>
-        {requests.length === 0 && <p className="muted">Aucune demande.</p>}
+        {requests.length === 0 && <p className="muted">{canPropose && accountList.length > 0 ? 'Aucune demande : décrivez votre premier post ci-dessus.' : 'Aucune demande.'}</p>}
         <ul className="cards">
           {requests.map((request) => (
             <li key={request.id} className="card">
