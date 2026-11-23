@@ -10,9 +10,9 @@
 import { randomUUID } from 'node:crypto';
 import type { PostStatus } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
-import { canManageContent, canPropose, workspaceRole } from '../access.ts';
+import { type WorkspaceRole, canManageContent, canPropose, workspaceRole } from '../access.ts';
 import { audit, cleanLines, cleanText } from '../audit.ts';
-import { allowanceForWorkspace } from '../billing/allowance.ts';
+import { type Allowance, PAUSED_BY_AGENCY, allowanceForWorkspace } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { once } from '../guards.ts';
@@ -232,6 +232,12 @@ export interface PostRequestInput {
 /** Délai minimal d'une date souhaitée : la demande est traitée dans l'heure (IDE-06), puis validée. */
 export const REQUEST_MIN_LEAD_MINUTES = 60;
 
+/** Limite atteinte : le contact d'un client d'agence lit l'état de son espace, jamais la facturation de l'agence. */
+function quotaRefusal(role: WorkspaceRole, allowance: Allowance): RefusedError {
+  if (role !== 'owner' && allowance.memberReason === PAUSED_BY_AGENCY) return new RefusedError('redaction_en_pause', PAUSED_BY_AGENCY);
+  return new RefusedError('redaction_quota', allowance.reason ?? allowance.limitReason);
+}
+
 export async function createPostRequest(
   db: Database,
   media: MediaWriter,
@@ -256,12 +262,13 @@ export async function createPostRequest(
     if (!result.ok) throw new RefusedError(result.code, `Photo n°${index + 1} refusée.`);
     return { mime: result.mime, bytes: result.bytes };
   });
-  // A3-13 : dire la limite avant d'accepter une demande qui ne pourrait pas être rédigée.
   const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
-  if (allowance.posts.remaining === 0) throw new RefusedError('redaction_quota', allowance.reason ?? allowance.limitReason);
 
   return asUser(db, userId, async (trx) => {
-    if (!canPropose(await requireRole(trx, userId, workspaceId))) throw new ForbiddenError('requestPost');
+    const role = await requireRole(trx, userId, workspaceId);
+    if (!canPropose(role)) throw new ForbiddenError('requestPost');
+    // A3-13 : dire la limite avant d'accepter une demande qui ne pourrait pas être rédigée.
+    if (allowance.posts.remaining === 0) throw quotaRefusal(role, allowance);
     await requireAccounts(trx, workspaceId, accountIds);
     const payload = { rawText, details, accountIds: [...accountIds].sort(), links, wishedAt: input.wishedAt?.toISOString() ?? null, photos: checked.map((photo) => photo.bytes.length) };
     return once(trx, { id: userId }, `demande:${workspaceId}`, input.submission, payload, now, async () => {
@@ -296,7 +303,7 @@ export async function retryPostRequest(db: Database, userId: string, workspaceId
     if (request === undefined) throw new NotFoundError('Demande');
     if (!canManageContent(role) && !(canPropose(role) && request.created_by === userId)) throw new ForbiddenError('retryRequest');
     if (request.status !== 'impossible') throw new RefusedError('demande_en_cours', 'Cette demande est déjà en cours ou traitée.');
-    if (allowance.posts.remaining === 0) throw new RefusedError('redaction_quota', allowance.reason ?? allowance.limitReason);
+    if (allowance.posts.remaining === 0) throw quotaRefusal(role, allowance);
     await trx
       .updateTable('post_requests')
       .set({ status: 'new', attempts: 0, retry_at: null, last_error: null, processed_at: null, followup: 'Nouvel essai demandé : la rédaction reprend.' })

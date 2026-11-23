@@ -1,5 +1,5 @@
 import { asSystem } from '@posts-auto/db';
-import { type BrandProposal, type CanvaTemplateChoice, NotFoundError, canvaStatus, getTemplateLibrary, hasPlanFeature, listCanvaBrandTemplates } from '@posts-auto/services';
+import { type BrandProposal, type CanvaTemplateChoice, NotFoundError, canvaStatus, getTemplateLibrary, hasPlanFeature, isManagedByAgency, listCanvaBrandTemplates } from '@posts-auto/services';
 import { FONTS } from '@posts-auto/visuals';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -57,6 +57,7 @@ export default async function VisualsPage({
   const canva = canManage && canvaConfigured ? await canvaStatus(database(), userId, workspaceId) : null;
   // A5-06 : hors formule, on le dit avant le clic plutôt que de refuser après.
   const canvaIncluded = canManage && canvaConfigured && (await asSystem(database(), (trx) => hasPlanFeature(trx, workspaceId, 'canva', new Date())));
+  const agencyContact = canManage && canvaConfigured && !canvaIncluded && (await isManagedByAgency(database(), userId, workspaceId));
   let canvaTemplates: CanvaTemplateChoice[] | null = null;
   let canvaError = false;
   if (canva?.connected && canvaIncluded) {
@@ -141,6 +142,8 @@ export default async function VisualsPage({
               Reliez le Canva de l’entreprise pour utiliser ses modèles de marque : pour chaque post, une copie du modèle est remplie dans votre Canva (titre, points, photo), puis
               récupérée comme visuel. Vos designs restent dans votre Canva. Les modèles de marque demandent un abonnement Canva qui les propose.
             </p>
+          ) : agencyContact ? (
+            <p className="muted">Les modèles Canva ne sont pas activés pour cet espace.</p>
           ) : (
             <p className="muted">
               Les modèles Canva sont compris dans les formules Pro et Agence. <Link href={`/abonnement/${workspaceId}`}>Voir les formules</Link>

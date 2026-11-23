@@ -15,7 +15,7 @@
 import { ModelError, PROMPT_VERSION, type PostBrief, type TextModel, extractLinks, renderBrief, writePost } from '@posts-auto/ai';
 import { type Assignment, type Subject, allocateSubjects, isoWeekNumber, lastCronOccurrence, parseCron } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, weekStartOf } from '@posts-auto/db';
-import { AI_HOLD_MINUTES, allowanceForWorkspace, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
+import { AI_HOLD_MINUTES, type Allowance, allowanceForWorkspace, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
@@ -220,6 +220,23 @@ function firstPostOf(report: RunReport): string | null {
   return [...report.posts].sort((a, b) => a.at.localeCompare(b.at))[0]?.postId ?? null;
 }
 
+/** Abonné avec un vrai plafond : l'alerte de quota (FAC-04) prévient déjà par e-mail, une fois par période. */
+const quotaAlertCovers = (allowance: Allowance) => allowance.mode === 'subscribed' && (allowance.posts.limit ?? 0) > 0;
+
+/** Le dernier e-mail de fin de rédaction annonçait déjà ce blocage : rien n'a été rédigé depuis. */
+async function quotaStopAlreadyEmailed(trx: Tx, workspaceId: string): Promise<boolean> {
+  const last = await trx
+    .selectFrom('notifications')
+    .select('payload')
+    .where('workspace_id', '=', workspaceId)
+    .where('kind', '=', 'generation_terminee')
+    .where('channel', '=', 'email')
+    .orderBy('id', 'desc')
+    .limit(1)
+    .executeTakeFirst();
+  return (last?.payload as { quotaStopped?: unknown } | undefined)?.quotaStopped === true;
+}
+
 /** Destinataires : titulaires et délégués des comptes servis ; équipe de rédaction (admins, éditeurs, propriétaires). */
 async function notifyTeam(
   trx: Tx,
@@ -227,7 +244,7 @@ async function notifyTeam(
   report: RunReport,
   runId: string,
   accountIds: readonly string[],
-  outcome: { readonly failed: boolean; readonly first: boolean; readonly reason: string | null },
+  outcome: { readonly failed: boolean; readonly first: boolean; readonly reason: string | null; readonly quotaStopped: boolean; readonly channels: readonly ('email' | 'in_app')[] },
 ): Promise<void> {
   if (accountIds.length > 0) {
     const holders = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', 'in', [...accountIds]).execute();
@@ -266,8 +283,9 @@ async function notifyTeam(
       ...(outcome.failed && { failed: true }),
       ...(outcome.first && report.posts.length > 0 && { first: true, firstPostId: firstPostOf(report) }),
       ...(report.posts.length === 0 && outcome.reason !== null && { reason: outcome.reason }),
+      ...(outcome.quotaStopped && { quotaStopped: true }),
     },
-    ['email', 'in_app'],
+    outcome.channels,
   );
 }
 
@@ -536,10 +554,16 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
     if (retry.at !== null && posts.length === 0) return;
     if (posts.length === 0 && errors.length === 0 && report.unplaced.length === 0) return;
     const reason = report.unplaced.find((u) => u.reason)?.reason ?? null;
+    // Quota déjà à zéro : des créneaux étaient à écrire et aucun n'a pu l'être. L'application le dit
+    // à chaque passage ; l'e-mail ne part que si rien d'autre n'a déjà prévenu.
+    const quotaStopped = allowed === 0 && cutByTrial.length > 0;
+    const quiet = quotaStopped && (quotaAlertCovers(allowance) || (await quotaStopAlreadyEmailed(trx, workspaceId)));
     await notifyTeam(trx, workspaceId, report, runId, [...new Set(posts.map((p) => p.accountId))], {
       failed: retry.at === null && (failed || retry.exhausted),
       first,
-      reason: reason === null ? null : (UNPLACED_LABELS[reason] ?? reason),
+      reason: quotaStopped ? allowance.memberReason : reason === null ? null : (UNPLACED_LABELS[reason] ?? reason),
+      quotaStopped,
+      channels: quiet ? ['in_app'] : ['email', 'in_app'],
     });
   });
   return { workspaceId, runId, created: posts.length, replaced: posts.filter((p) => p.replaced !== null).length, unplaced: report.unplaced.length, errors: errors.length };

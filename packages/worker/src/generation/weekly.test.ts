@@ -1,6 +1,7 @@
 import { FakeModel, ModelError, type TextModel } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createUser, openTestDatabase } from '@posts-auto/db/testing';
+import { TRIAL_MAX_POSTS, dueUsageAlerts } from '@posts-auto/services';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runAutoValidationTick } from '../validation/auto-validate.ts';
 import { GuardedModel } from './ai-guard.ts';
@@ -172,6 +173,81 @@ describe('banque de sujets et planning (PLA-03)', () => {
     const onSubject = created.filter((p) => p.source_note === 'Les 5 erreurs du document unique');
     expect(onSubject).toHaveLength(1);
     expect(onSubject[0]).toMatchObject({ origin: 'planning', planning_cell_id: expect.any(String), subject_id: expect.any(String) });
+  });
+});
+
+describe('quota déjà à zéro : pas d’e-mail répété', () => {
+  const week = (n: number) => new Date(RUN_1.getTime() + n * 7 * 86_400_000);
+  async function workspaceWithAccount() {
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const account = await createAccount(db, ws, { display_name: 'Solo' });
+    await asSystem(db, (trx) => trx.insertInto('account_profiles').values({ account_id: account, workspace_id: ws, posts_per_week: 1 }).execute());
+    return { ...org, ws, account };
+  }
+  const usePosts = (ws: string, count: number, at: Date) =>
+    asSystem(db, (trx) =>
+      trx
+        .insertInto('ai_usage')
+        .values(Array.from({ length: count }, () => ({ workspace_id: ws, provider: 'p', model: 'm', purpose: 'write' as const, kind: 'text' as const, counted_in_quota: true, at })))
+        .execute(),
+    );
+  const sent = (ws: string, channel: 'email' | 'in_app') =>
+    asSystem(db, (trx) => trx.selectFrom('notifications').select('payload').where('workspace_id', '=', ws).where('kind', '=', 'generation_terminee').where('channel', '=', channel).orderBy('id').execute());
+
+  it('abonné au plafond : l’alerte de quota prévient, la rédaction reste dans l’application', async () => {
+    const { orgId, ws } = await workspaceWithAccount();
+    await asSystem(db, (trx) =>
+      trx
+        .insertInto('subscriptions')
+        .values({ org_id: orgId, plan_key: 'essentiel', stripe_subscription_id: `sub_${orgId}`, status: 'active', billing_interval: 'month', quantity: 1, current_period_start: new Date('2026-11-01T00:00:00Z'), current_period_end: new Date('2026-12-01T00:00:00Z') })
+        .execute(),
+    );
+    const plan = await asSystem(db, (trx) => trx.selectFrom('plans').select('posts_per_account').where('key', '=', 'essentiel').executeTakeFirstOrThrow());
+    await usePosts(ws, plan.posts_per_account, new Date('2026-11-10T00:00:00Z'));
+    for (const n of [0, 1]) expect(await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => week(n) }, ws)).toMatchObject({ created: 0, errors: 0 });
+    expect(await sent(ws, 'email')).toEqual([]);
+    const inApp = await sent(ws, 'in_app');
+    expect(inApp).toHaveLength(2);
+    expect(inApp[0]?.payload).toMatchObject({ created: 0, quotaStopped: true, reason: expect.stringContaining('Quota de posts') });
+    expect((await dueUsageAlerts(db, week(1))).filter((a) => a.workspaceId === ws).map((a) => a.kind)).toEqual(['posts_100']);
+  });
+
+  it('essai à sa limite, sans alerte dédiée : un seul e-mail, puis l’application seulement', async () => {
+    const { orgId, ws } = await workspaceWithAccount();
+    await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: week(4) }).where('id', '=', orgId).execute());
+    await usePosts(ws, TRIAL_MAX_POSTS, new Date('2026-11-10T00:00:00Z'));
+    for (const n of [0, 1, 2]) await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => week(n) }, ws);
+    const emails = await sent(ws, 'email');
+    expect(emails).toHaveLength(1);
+    expect(emails[0]?.payload).toMatchObject({ created: 0, quotaStopped: true, reason: expect.stringContaining('Limite de l’essai') });
+    expect(await sent(ws, 'in_app')).toHaveLength(3);
+  });
+
+  it('rédaction vide pour une autre raison : l’e-mail part toujours, même quota à zéro', async () => {
+    const { orgId, ws, account } = await workspaceWithAccount();
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('organizations').set({ trial_ends_at: week(4) }).where('id', '=', orgId).execute();
+      await trx.updateTable('social_accounts').set({ status: 'paused' }).where('id', '=', account).execute();
+      await trx.insertInto('planning_cells').values({ workspace_id: ws, row_kind: 'account', account_id: account, week_start: '2026-11-16', content: 'Sujet du compte en pause' }).execute();
+    });
+    await usePosts(ws, TRIAL_MAX_POSTS, new Date('2026-11-10T00:00:00Z'));
+    for (const n of [0, 1]) await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => (n === 0 ? RUN_1 : new Date(RUN_1.getTime() + 3_600_000)) }, ws);
+    const emails = await sent(ws, 'email');
+    expect(emails).toHaveLength(2);
+    expect(emails[1]?.payload).toMatchObject({ created: 0, reason: 'Le compte est déconnecté ou en pause.' });
+    expect(emails[1]?.payload).not.toHaveProperty('quotaStopped');
+  });
+
+  it('panne du fournisseur avec du quota : l’échec est toujours annoncé par e-mail', async () => {
+    const { ws } = await workspaceWithAccount();
+    const rejected = new FakeModel(() => {
+      throw new ModelError('rejected', 'Requête refusée.');
+    });
+    await runWeeklyGeneration({ db, model: rejected, clock: () => RUN_1 }, ws);
+    const emails = await sent(ws, 'email');
+    expect(emails).toHaveLength(1);
+    expect(emails[0]?.payload).not.toHaveProperty('quotaStopped');
   });
 });
 

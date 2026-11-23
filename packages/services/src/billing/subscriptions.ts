@@ -122,6 +122,16 @@ async function orgOf(trx: Tx, userId: string, workspaceId: string): Promise<{ or
   return { orgId: ws.org_id, owner: role === 'owner' };
 }
 
+/** Contact d'un client d'agence : ni le propriétaire, et l'abonnement est celui de l'agence. */
+const isAgencyContact = (owner: boolean, orgKind: string) => !owner && orgKind === 'agence';
+
+/** La règle de `BillingOverview.managedByAgency`, pour les écrans qui n'ont besoin que d'elle. */
+export async function isManagedByAgency(db: Database, userId: string, workspaceId: string): Promise<boolean> {
+  const { orgId, owner } = await asUser(db, userId, (trx) => orgOf(trx, userId, workspaceId));
+  const org = await asSystem(db, (trx) => trx.selectFrom('organizations').select('kind').where('id', '=', orgId).executeTakeFirstOrThrow());
+  return isAgencyContact(owner, org.kind);
+}
+
 async function billableAccounts(trx: Tx, orgId: string): Promise<number> {
   const row = await trx
     .selectFrom('social_accounts as a')
@@ -144,7 +154,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
     const packs = await trx.selectFrom('quota_pack_offers').selectAll().where('active', '=', true).orderBy('key').execute();
     // ROL-02 : hors propriétaire, on ne voit que son espace, jamais le nom ni l'usage des autres clients.
     const workspaces = await trx.selectFrom('workspaces').select(['id', 'name', 'image_budget_monthly']).where('org_id', '=', orgId).$if(!owner, (q) => q.where('id', '=', workspaceId)).orderBy('created_at').execute();
-    const managedByAgency = !owner && org.kind === 'agence';
+    const managedByAgency = isAgencyContact(owner, org.kind);
     const orgSpaces = await trx.selectFrom('workspaces').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', orgId).executeTakeFirstOrThrow();
     const usage: WorkspaceUsage[] = [];
     let shared: Quota | null = null;

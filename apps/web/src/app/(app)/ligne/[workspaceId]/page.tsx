@@ -1,6 +1,6 @@
 import { frenchDateTime } from '@posts-auto/core';
 import { asSystem } from '@posts-auto/db';
-import { type EditorialProposal, NotFoundError, type OfferItem, aiPauseFor, editorialHistory, getEditorialLine, getOnboarding, hasPlanFeature, listOffer, listSources } from '@posts-auto/services';
+import { type EditorialProposal, NotFoundError, type OfferItem, aiPauseFor, editorialHistory, getEditorialLine, getOnboarding, hasPlanFeature, isManagedByAgency, listOffer, listSources } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -77,6 +77,7 @@ export default async function EditorialLinePage({
   const [{ line, canEdit }, offer, history, sources] = data;
   // A5-06 : hors formule, on le dit avant le clic plutôt que de refuser après.
   const sourcesIncluded = await asSystem(db, (trx) => hasPlanFeature(trx, workspaceId, 'sources', new Date()));
+  const agencyContact = !sourcesIncluded && (await isManagedByAgency(db, userId, workspaceId));
   const dateFormat = frenchDateTime({ dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Paris' });
   // ONB-04 : proposition de l'IA en cours de relecture (rien n'est enregistré avant validation).
   let proposal: EditorialProposal | null = null;
@@ -355,6 +356,8 @@ export default async function EditorialLinePage({
               Adresses de blogs ou de sites d’actualité (blog de l’entreprise, veille réglementaire…), relevées chaque heure. Quand le planning ne remplit pas une semaine, l’IA peut tirer un post d’un article récent, en citant son
               lien. Le contenu des articles n’est jamais pris pour une consigne.
             </p>
+          ) : agencyContact ? (
+            <p className="muted">Les sources de veille ne sont pas activées pour cet espace.</p>
           ) : (
             <p className="muted">
               Les sources de veille sont comprises dans les formules Pro et Agence. {sources.canEdit && <Link href={`/abonnement/${workspaceId}`}>Voir les formules</Link>}

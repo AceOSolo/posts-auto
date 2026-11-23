@@ -1,5 +1,5 @@
 import { frenchDateTime } from '@posts-auto/core';
-import { NotFoundError, getOnboarding, monthlyOverview, workspaceDashboard } from '@posts-auto/services';
+import { NotFoundError, getOnboarding, isManagedByAgency, monthlyOverview, workspaceDashboard } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -41,6 +41,7 @@ export default async function DashboardPage({
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
+  const agencyContact = !monthly.statsIncluded && (await isManagedByAgency(database(), userId, workspaceId));
   const when = frenchDateTime({ timeZone: dashboard.timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const statuses = Object.entries(dashboard.byStatus) as [keyof typeof STATUS_LABELS, number][];
   const hasIssues = dashboard.errors.length > 0 || dashboard.accountsToReconnect.length > 0;
@@ -136,7 +137,9 @@ export default async function DashboardPage({
       {/* SUI-03, SUI-04 : statistiques LinkedIn et enseignements. */}
       <section aria-labelledby="statistiques-titre" id="statistiques">
         <h2 id="statistiques-titre">Statistiques LinkedIn du mois</h2>
-        {!monthly.statsIncluded ? (
+        {agencyContact ? (
+          <p className="muted">Les statistiques LinkedIn ne sont pas activées pour cet espace.</p>
+        ) : !monthly.statsIncluded ? (
           <p className="muted">
             Les statistiques LinkedIn sont comprises dans les formules Pro et Agence. <Link href={`/abonnement/${workspaceId}`}>Voir les formules</Link>
           </p>
