@@ -53,7 +53,7 @@ export default async function ApprovalPage({
           {text ?? RESULTS['lien_invalide']}
         </p>
         <p>
-          <Link href="/">Ouvrir mes posts</Link>
+          <Link href="/connexion">Ouvrir mes posts</Link>
         </p>
       </main>
     );
@@ -66,7 +66,7 @@ export default async function ApprovalPage({
         <h1>Lien expiré</h1>
         <p>{RESULTS['lien_invalide']}</p>
         <p>
-          <Link href="/">Ouvrir mes posts</Link>
+          <Link href="/connexion">Ouvrir mes posts</Link>
         </p>
       </main>
     );

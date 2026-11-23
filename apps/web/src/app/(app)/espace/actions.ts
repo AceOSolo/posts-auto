@@ -66,18 +66,19 @@ export async function inviteAction(workspaceId: string, formData: FormData): Pro
     const context = await asUser(database(), userId, async (trx) => ({
       workspace: await trx.selectFrom('workspaces').select('name').where('id', '=', workspaceId).executeTakeFirstOrThrow(),
       inviter: await trx.selectFrom('users').select('full_name').where('id', '=', userId).executeTakeFirst(),
+      member: await trx.selectFrom('workspace_members').select('role').where('workspace_id', '=', workspaceId).where('user_id', '=', invited.userId).executeTakeFirst(),
     }));
-    await sendInvitation(invited.email, context.workspace.name, context.inviter?.full_name ?? null, now);
+    await sendInvitation(invited.email, context.workspace.name, context.inviter?.full_name ?? null, context.member?.role ?? null, now);
     return invited.alreadyMember ? 'deja-membre' : 'invite';
   });
 }
 
-/** Lien valable 7 jours pour une première visite, 15 minutes pour un compte déjà actif. */
-async function sendInvitation(email: string, workspaceName: string, inviterName: string | null, now: Date): Promise<void> {
+/** Lien valable 7 jours pour une première visite, 15 minutes pour un compte déjà actif. Le texte suit le rôle. */
+async function sendInvitation(email: string, workspaceName: string, inviterName: string | null, memberRole: string | null, now: Date): Promise<void> {
   const link = await issueInvitationLink(database(), email, now);
   if (link.kind !== 'send') throw new RefusedError('trop', 'Trop de demandes de lien.');
   const url = `${appUrl()}/connexion/lien?jeton=${encodeURIComponent(link.token)}`;
-  await mailer().send({ to: { email }, ...invitationMail({ appUrl: appUrl(), recipientName: null }, url, workspaceName, inviterName, link.validDays), tag: 'invitation' });
+  await mailer().send({ to: { email }, ...invitationMail({ appUrl: appUrl(), recipientName: null }, url, workspaceName, inviterName, link.validDays, memberRole), tag: 'invitation' });
 }
 
 /** Renvoie l'invitation d'une personne qui ne s'est pas encore connectée. */
@@ -89,7 +90,7 @@ export async function resendInvitationAction(workspaceId: string, memberId: stri
       workspace: await trx.selectFrom('workspaces').select('name').where('id', '=', workspaceId).executeTakeFirstOrThrow(),
       inviter: await trx.selectFrom('users').select('full_name').where('id', '=', userId).executeTakeFirst(),
     }));
-    await sendInvitation(target.email, context.workspace.name, context.inviter?.full_name ?? null, now);
+    await sendInvitation(target.email, context.workspace.name, context.inviter?.full_name ?? null, target.role, now);
     return 'invitation-renvoyee';
   });
 }

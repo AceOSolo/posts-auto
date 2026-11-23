@@ -41,7 +41,7 @@ const SEMAINE: readonly (readonly [string, string, string])[] = [
   ['24 h avant', 'Premier rappel.', 'Si le post n’est pas validé, un e-mail permet de le relire et de le valider sans se connecter.'],
   ['3 h avant', 'Dernier rappel.', 'Le titulaire est prévenu une dernière fois, et la com’ voit dans sa vue d’équipe qui n’a pas répondu.'],
   ['À l’heure dite', 'Publication.', 'Le post validé part sur LinkedIn. Un post en attente est décalé ou repris.'],
-  ['7 jours après', 'Le bilan.', 'Les statistiques remontent et nourrissent les enseignements du mois.'],
+  ['7 jours après', 'Le bilan.', 'Les statistiques des pages remontent et nourrissent les enseignements du mois.'],
 ];
 
 const FEATURES: readonly { title: string; text: string; visuel: string }[] = [
@@ -53,7 +53,7 @@ const FEATURES: readonly { title: string; text: string; visuel: string }[] = [
   { visuel: 'delegation', title: 'Délégation', text: 'Quelqu’un valide à votre place, et tout reste tracé.' },
   { visuel: 'publication', title: 'Publication automatique', text: 'Profils et pages, au créneau prévu, sans doublon.' },
   { visuel: 'canaux', title: 'Rappels par e-mail', text: 'Chaque titulaire relit et valide depuis le message, sans se connecter.' },
-  { visuel: 'stats', title: 'Statistiques et rapports', text: 'Meilleurs moments, enseignements et rapport PDF mensuel.' },
+  { visuel: 'stats', title: 'Statistiques et rapports', text: 'Statistiques des pages, enseignements et rapport PDF mensuel.' },
 ];
 
 const FAQ: readonly FaqItem[] = [
@@ -413,7 +413,7 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
         </div>
       </section>
 
-      <FinalCta title="Prenez la parole." text="Testez Rostra sur vos propres comptes pendant 14 jours. Votre premier post d’exemple est rédigé à partir de votre site." />
+      <FinalCta title="Prenez la parole." text="Testez Rostra sur vos propres comptes pendant 14 jours. Indiquez votre site : un premier post d’exemple montre le ton obtenu." />
     </main>
   );
 }

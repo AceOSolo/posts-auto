@@ -13,17 +13,18 @@ export const metadata = pageMetadata(
 const POINTS: readonly (readonly [string, string])[] = [
   ['Un espace par client', 'Ligne éditoriale, comptes, planning, photos et équipe séparés. Un client ne voit jamais les données d’un autre.'],
   ['Une validation en un geste', 'Votre client reçoit ses posts par e-mail et valide depuis son téléphone, sans mot de passe.'],
-  ['Un rapport mensuel prêt à envoyer', 'Publications, statistiques et enseignements du mois, en PDF, pour chaque client.'],
-  ['L’usage exporté pour refacturer', 'Posts et images par espace et par mois, sur 12 mois, en CSV.'],
+  ['Un rapport mensuel prêt à envoyer', 'Publications, statistiques des pages et enseignements du mois, en PDF, pour chaque client.'],
+  ['L’usage exporté pour refacturer', 'Posts et images par espace et par mois, sur 12 mois, en CSV pour Excel.'],
   ['Une voix par compte', 'Le ton de chaque dirigeant et de chaque marque est gardé, et s’affine avec les corrections.'],
   ['Des droits précis', 'Administrateur, éditeur, contributeur ou lecteur : chacun accède à ce qui le concerne, client par client.'],
 ];
 
 const ETAPES: readonly (readonly [string, string])[] = [
-  ['Créez l’espace du client', 'Renseignez son site et sa ligne éditoriale. Un premier post d’exemple montre le ton obtenu.'],
+  ['Créez l’espace du client', 'Renseignez son entreprise et son site.'],
   ['Connectez ses comptes', 'Le client autorise lui-même son profil ou ses pages par la connexion officielle de LinkedIn.'],
-  ['Lancez le planning', 'Vous posez les temps forts ; Rostra rédige les posts des deux semaines à venir.'],
-  ['Pilotez, puis rendez compte', 'Vous suivez les validations de tous vos clients et envoyez le rapport du mois.'],
+  ['Posez sa ligne éditoriale', 'Rostra la propose à partir de son site. Un premier post d’exemple montre le ton obtenu.'],
+  ['Choisissez ses créneaux', 'Les jours et les heures de publication de chaque compte.'],
+  ['Lancez la première rédaction', 'Rostra rédige les posts à venir ; vous suivez les validations et envoyez le rapport du mois.'],
 ];
 
 const FAQ: readonly FaqItem[] = [
@@ -55,7 +56,7 @@ export default function AgenciesPage() {
 
       <section className="bloc blanc" aria-labelledby="demarrer">
         <div className="wrap">
-          <h2 id="demarrer">Un nouveau client en quatre étapes</h2>
+          <h2 id="demarrer">Un nouveau client en cinq étapes</h2>
           <ol className="semaine">
             {ETAPES.map(([titre, texte], index) => (
               <li key={titre}>

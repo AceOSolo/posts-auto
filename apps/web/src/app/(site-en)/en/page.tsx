@@ -42,7 +42,7 @@ const STEPS: readonly [string, string][] = [
   ['Planning', 'You set your highlights, events and topics; the AI fills in with ideas and your news watch.'],
   ['AI writing', 'Posts for the next two weeks are written in each account’s voice, with their visual.'],
   ['Approval', 'Each holder approves, edits or rejects, or chooses automatic publishing for their own account.'],
-  ['Publishing', 'At the scheduled time, on LinkedIn; you follow statistics and monthly insights.'],
+  ['Publishing', 'At the scheduled time, on LinkedIn; you follow page statistics and monthly insights.'],
 ];
 
 const euros = (cents: number) => new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'EUR', maximumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100);
@@ -50,7 +50,7 @@ const euros = (cents: number) => new Intl.NumberFormat('en-GB', { style: 'curren
 const FEATURE_LABELS: Readonly<Record<string, string>> = {
   canva: 'Canva templates',
   sources: 'External sources and news watch',
-  statistiques: 'LinkedIn statistics',
+  statistiques: 'LinkedIn page statistics',
   rapports: 'Monthly report per client',
 };
 

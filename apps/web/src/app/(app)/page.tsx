@@ -95,8 +95,18 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
       {/* Pendant le démarrage, son encart suffit : une seule chose à faire à la fois. */}
       {!connected && firstWorkspace && onboardings.length === 0 && (
         <p className="card">
-          Pour que des posts puissent partir sur votre profil, connectez-le à LinkedIn (une minute, une seule fois).{' '}
-          <Link href={`/comptes/${firstWorkspace.id}/connecter`}>Connecter mon profil LinkedIn</Link>
+          {/* La com' pilote : son profil personnel reste une option, pas sa première tâche. */}
+          {firstWorkspace.role === 'admin' || firstWorkspace.role === 'editor' ? (
+            <>
+              Vous pilotez la communication de {firstWorkspace.name} depuis le <Link href={`/planning/${firstWorkspace.id}`}>planning</Link>. Pour publier aussi en votre nom,{' '}
+              <Link href={`/comptes/${firstWorkspace.id}/connecter`}>connectez votre profil LinkedIn</Link>.
+            </>
+          ) : (
+            <>
+              Pour que des posts puissent partir sur votre profil, connectez-le à LinkedIn (une minute, une seule fois).{' '}
+              <Link href={`/comptes/${firstWorkspace.id}/connecter`}>Connecter mon profil LinkedIn</Link>
+            </>
+          )}
         </p>
       )}
       {GROUPS.map((group) => {

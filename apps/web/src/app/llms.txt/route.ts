@@ -18,7 +18,7 @@ export async function GET() {
     '- Planning éditorial par compte et par semaine, import depuis un tableur ou Google Sheets.',
     '- Rédaction dans le ton de chaque compte ; les informations manquantes sont signalées par des marqueurs qui bloquent la publication.',
     '- Validation par le titulaire en un clic (téléphone, e-mail) ; il peut aussi activer pour son compte la publication sans validation.',
-    '- Publication automatique sur LinkedIn au créneau prévu, visuels aux couleurs de la marque, statistiques et rapport mensuel.',
+    '- Publication automatique sur LinkedIn au créneau prévu, visuels aux couleurs de la marque, statistiques des pages et rapport mensuel.',
     '',
     '## Formules',
     ...plans.map((p) => `- ${p.name} : ${price(p.priceMonthlyCents)}, ${p.postsPerAccount} posts rédigés par compte et par mois${p.maxWorkspaces === null ? ', espaces clients illimités' : ''}.`),

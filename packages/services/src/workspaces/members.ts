@@ -224,19 +224,19 @@ export async function removeMember(db: Database, userId: string, workspaceId: st
 }
 
 /** Personne encore jamais connectée : adresse à laquelle renvoyer l'invitation. */
-export async function invitationTarget(db: Database, userId: string, workspaceId: string, memberId: string): Promise<{ readonly email: string; readonly fullName: string | null }> {
+export async function invitationTarget(db: Database, userId: string, workspaceId: string, memberId: string): Promise<{ readonly email: string; readonly fullName: string | null; readonly role: string }> {
   await requireManager(db, userId, workspaceId, 'invite');
   return asSystem(db, async (trx) => {
     const row = await trx
       .selectFrom('workspace_members as m')
       .innerJoin('users as u', 'u.id', 'm.user_id')
-      .select(['u.email', 'u.full_name', 'u.last_login_at'])
+      .select(['u.email', 'u.full_name', 'u.last_login_at', 'm.role'])
       .where('m.workspace_id', '=', workspaceId)
       .where('m.user_id', '=', memberId)
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Membre');
     if (row.last_login_at !== null) throw new RefusedError('invitation_inutile', 'Cette personne s’est déjà connectée.');
-    return { email: row.email, fullName: row.full_name };
+    return { email: row.email, fullName: row.full_name, role: row.role };
   });
 }
 
