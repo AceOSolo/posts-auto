@@ -3,6 +3,7 @@
  * échappé dans la version HTML : rien de ce qui vient des données ne peut injecter du code.
  * Chaque e-mail de notification dit comment régler ses notifications (VAL-05 : désinscription).
  */
+import { frenchDateTime } from '@posts-auto/core';
 
 export interface RenderedMail {
   readonly subject: string;
@@ -24,7 +25,7 @@ export function escapeHtml(value: string): string {
 
 function when(iso: unknown, timeZone = 'Europe/Paris'): string {
   if (typeof iso !== 'string') return '';
-  return new Intl.DateTimeFormat('fr-FR', { timeZone, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+  return frenchDateTime({ timeZone, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
 }
 
 /** « 12 h 30 », ou « mardi à 12 h 30 » si ce n'est pas le jour de l'envoi : l'échéance, pas un délai figé. */

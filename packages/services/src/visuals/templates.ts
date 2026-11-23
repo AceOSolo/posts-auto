@@ -7,12 +7,12 @@
  * au propriétaire et aux admins.
  */
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_WORKSPACE_CALENDAR, startOfLocalMonth } from '@posts-auto/core';
 import { type Database, type Tx, asUser } from '@posts-auto/db';
 import { FONT_KEYS, type FontKey, type TemplateDefinition, TemplateError, galleryTemplates, hasZone, parseTemplate } from '@posts-auto/visuals';
 import { sql } from 'kysely';
 import { type WorkspaceRole, canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
+import { imagesUsedThisMonth } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
@@ -59,18 +59,6 @@ async function accountsOf(trx: Tx, workspaceId: string): Promise<AccountChoice[]
   return rows.map((r) => ({ id: r.id, name: r.display_name ?? 'Compte LinkedIn' }));
 }
 
-/** Images générées ce mois-ci (mois civil, fuseau de l'espace). */
-async function imagesThisMonth(trx: Tx, workspaceId: string, timeZone: string, now: Date): Promise<number> {
-  const row = await trx
-    .selectFrom('ai_usage')
-    .select(sql<number>`coalesce(sum(units), 0)::int`.as('n'))
-    .where('workspace_id', '=', workspaceId)
-    .where('kind', '=', 'image')
-    .where('at', '>=', startOfLocalMonth(now, { ...DEFAULT_WORKSPACE_CALENDAR, timeZone }))
-    .executeTakeFirstOrThrow();
-  return row.n;
-}
-
 export async function getTemplateLibrary(db: Database, userId: string, workspaceId: string, now: Date): Promise<TemplateLibrary> {
   return asUser(db, userId, async (trx) => {
     const role = await requireRole(trx, userId, workspaceId);
@@ -84,7 +72,7 @@ export async function getTemplateLibrary(db: Database, userId: string, workspace
       .orderBy(sql`t.archived_at is not null`)
       .orderBy('t.created_at')
       .execute();
-    const workspace = await trx.selectFrom('workspaces').select(['timezone', 'image_budget_monthly']).where('id', '=', workspaceId).executeTakeFirstOrThrow();
+    const workspace = await trx.selectFrom('workspaces').select('image_budget_monthly').where('id', '=', workspaceId).executeTakeFirstOrThrow();
     return {
       templates: rows.map((r) => ({
         id: r.id,
@@ -100,7 +88,7 @@ export async function getTemplateLibrary(db: Database, userId: string, workspace
       })),
       accounts: await accountsOf(trx, workspaceId),
       branding: await loadBranding(trx, workspaceId),
-      imageBudget: { monthly: workspace.image_budget_monthly, used: await imagesThisMonth(trx, workspaceId, workspace.timezone, now) },
+      imageBudget: { monthly: workspace.image_budget_monthly, used: await imagesUsedThisMonth(trx, workspaceId, now) },
       canManage: canManageContent(role),
       canSetBudget: canSetBudget(role),
     };

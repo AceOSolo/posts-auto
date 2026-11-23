@@ -68,8 +68,10 @@ export interface GenerationStatus {
   readonly postsInRun: number;
   readonly blocker: GenerationBlocker | null;
   readonly runs: readonly RunSummary[];
-  /** Posts rédigés depuis le début du mois (les reprises et les images ne comptent pas). */
+  /** Posts rédigés sur la période du quota : le chiffre de la page Abonnement (reprises et images exclues). */
   readonly month: { readonly countedPosts: number };
+  /** Pendant l'essai, le compteur porte sur tout l'essai et non sur le mois. */
+  readonly onTrial: boolean;
   /** Quota de la période ; `limit` null : sans plafond. */
   readonly quota: { readonly used: number; readonly limit: number | null; readonly remaining: number | null };
 }
@@ -178,15 +180,6 @@ export async function generationStatus(db: Database, userId: string, workspaceId
       .orderBy('started_at', 'desc')
       .limit(10)
       .execute();
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    const usage = await trx
-      .selectFrom('ai_usage')
-      .select((eb) => eb.fn.countAll<string>().as('posts'))
-      .where('workspace_id', '=', workspaceId)
-      .where('kind', '=', 'text')
-      .where('counted_in_quota', '=', true)
-      .where('at', '>=', monthStart)
-      .executeTakeFirstOrThrow();
     const progress = await generationProgress(trx, workspaceId, now);
     return {
       canLaunch: canManageContent(role),
@@ -200,7 +193,8 @@ export async function generationStatus(db: Database, userId: string, workspaceId
       postsInRun: progress.postsInRun,
       blocker,
       runs: runs.map(summarize),
-      month: { countedPosts: Number(usage.posts) },
+      month: { countedPosts: allowance.posts.used },
+      onTrial: allowance.mode === 'trial',
       quota: { used: allowance.posts.used, limit: allowance.posts.limit, remaining: allowance.posts.remaining },
     };
   });

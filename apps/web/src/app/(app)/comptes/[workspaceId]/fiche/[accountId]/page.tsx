@@ -1,3 +1,4 @@
+import { timeLabel } from '@posts-auto/core';
 import {
   AVATAR_CONSENT_TEXT,
   IMAGE_RATIOS,
@@ -69,7 +70,7 @@ export default async function AccountProfilePage({
     ['Sensibilité', SENSITIVITY[profile.sensitivity] ?? profile.sensitivity],
     ['Rythme', `${perWeek(profile.postsPerWeek)}${profile.optionalPerWeek > 0 ? `, plus ${profile.optionalPerWeek} en option` : ''}`],
     ['Visuels avec photo', IMAGE_RATIOS.find((ratio) => ratio.value === profile.aiImageRatio)?.label ?? 'Non précisé'],
-    ['Créneaux habituels', profile.usualSlots.length === 0 ? 'Aucun' : profile.usualSlots.map((slot) => `${WEEKDAYS[slot.weekday]} à ${slot.time.replace(':', ' h ')}`).join(', ')],
+    ['Créneaux habituels', profile.usualSlots.length === 0 ? 'Aucun' : profile.usualSlots.map((slot) => `${WEEKDAYS[slot.weekday]} à ${timeLabel(slot.time)}`).join(', ')],
     ['Ton', profile.tenor || 'Non précisé'],
     ['Sujets à éviter', profile.avoid || 'Aucun'],
   ];
@@ -202,7 +203,7 @@ export default async function AccountProfilePage({
               <form action={addSuggestedSlotAction.bind(null, workspaceId, accountId)} className="inline-fields">
                 <input type="hidden" name="jour" value={moments.best.weekday} />
                 <input type="hidden" name="heure" value={moments.best.suggestedTime} />
-                <button type="submit">{`Ajouter le créneau du ${WEEKDAY_NAMES[moments.best.weekday]} à ${moments.best.suggestedTime.replace(':', ' h ')}`}</button>
+                <button type="submit">{`Ajouter le créneau du ${WEEKDAY_NAMES[moments.best.weekday]} à ${timeLabel(moments.best.suggestedTime)}`}</button>
               </form>
             )}
             <details>

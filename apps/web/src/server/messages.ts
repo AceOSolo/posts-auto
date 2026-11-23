@@ -180,6 +180,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   date_fin_invalide: { tone: 'error', text: 'La fin doit être le même jour ou après le début.' },
   fichier_trop_gros: { tone: 'error', text: 'Fichier trop lourd : 1 Mo au plus.' },
   fichier_vide: { tone: 'error', text: 'Choisissez un fichier ou collez son contenu.' },
+  import_semaines_passees: { tone: 'error', text: 'Toutes les semaines de ce fichier sont passées : rien n’a été importé. Choisissez une autre année.' },
   format_non_reconnu: { tone: 'error', text: 'Format non reconnu : vérifiez l’en-tête du fichier.' },
   'retouche-faite': { tone: 'success', text: 'Nouvelle version rédigée et vérifiée : relisez-la avant de valider.' },
   'retouche-a-verifier': { tone: 'error', text: 'Nouvelle version rédigée, mais la relecture a trouvé un point à vérifier : voir le marqueur [À VÉRIFIER].' },

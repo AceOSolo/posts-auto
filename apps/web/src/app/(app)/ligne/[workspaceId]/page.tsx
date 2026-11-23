@@ -1,4 +1,6 @@
-import { type EditorialProposal, NotFoundError, type OfferItem, aiPauseFor, editorialHistory, getEditorialLine, getOnboarding, listOffer, listSources } from '@posts-auto/services';
+import { frenchDateTime } from '@posts-auto/core';
+import { asSystem } from '@posts-auto/db';
+import { type EditorialProposal, NotFoundError, type OfferItem, aiPauseFor, editorialHistory, getEditorialLine, getOnboarding, hasPlanFeature, listOffer, listSources } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -73,7 +75,9 @@ export default async function EditorialLinePage({
     throw error;
   }
   const [{ line, canEdit }, offer, history, sources] = data;
-  const dateFormat = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Paris' });
+  // A5-06 : hors formule, on le dit avant le clic plutôt que de refuser après.
+  const sourcesIncluded = await asSystem(db, (trx) => hasPlanFeature(trx, workspaceId, 'sources', new Date()));
+  const dateFormat = frenchDateTime({ dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Paris' });
   // ONB-04 : proposition de l'IA en cours de relecture (rien n'est enregistré avant validation).
   let proposal: EditorialProposal | null = null;
   if (canEdit && typeof proposition === 'string' && UUID.test(proposition)) {
@@ -346,11 +350,17 @@ export default async function EditorialLinePage({
       <div className={styles.foot}>
         <details id="sources" open={typeof message === 'string' && message.startsWith('source')}>
           <summary>Sources de veille ({sources.sources.length})</summary>
-          <p className="hint">
-            Adresses de blogs ou de sites d’actualité (blog de l’entreprise, veille réglementaire…), relevées chaque heure. Quand le planning ne remplit pas une semaine, l’IA peut tirer un post d’un article récent, en citant son
-            lien. Le contenu des articles n’est jamais pris pour une consigne.
-          </p>
-          {sources.sources.length === 0 && <p className="muted">Aucune source suivie.</p>}
+          {sourcesIncluded ? (
+            <p className="hint">
+              Adresses de blogs ou de sites d’actualité (blog de l’entreprise, veille réglementaire…), relevées chaque heure. Quand le planning ne remplit pas une semaine, l’IA peut tirer un post d’un article récent, en citant son
+              lien. Le contenu des articles n’est jamais pris pour une consigne.
+            </p>
+          ) : (
+            <p className="muted">
+              Les sources de veille sont comprises dans les formules Pro et Agence. {sources.canEdit && <Link href={`/abonnement/${workspaceId}`}>Voir les formules</Link>}
+            </p>
+          )}
+          {sources.sources.length === 0 && sourcesIncluded && <p className="muted">Aucune source suivie.</p>}
           <ul className="cards">
             {sources.sources.map((source) => (
               <li key={source.id} className="card">
@@ -365,9 +375,11 @@ export default async function EditorialLinePage({
                 {source.lastError && <p className="flash error">Dernière relève : {source.lastError}</p>}
                 {sources.canEdit && (
                   <div className="actions">
-                    <form action={toggleSourceAction.bind(null, workspaceId, source.id, !source.enabled)}>
-                      <button type="submit">{source.enabled ? 'Suspendre' : 'Reprendre'}</button>
-                    </form>
+                    {(source.enabled || sourcesIncluded) && (
+                      <form action={toggleSourceAction.bind(null, workspaceId, source.id, !source.enabled)}>
+                        <button type="submit">{source.enabled ? 'Suspendre' : 'Reprendre'}</button>
+                      </form>
+                    )}
                     <form action={deleteSourceAction.bind(null, workspaceId, source.id)}>
                       <button type="submit">Supprimer</button>
                     </form>
@@ -376,7 +388,7 @@ export default async function EditorialLinePage({
               </li>
             ))}
           </ul>
-          {sources.canEdit && (
+          {sources.canEdit && sourcesIncluded && (
             <form action={addSourceAction.bind(null, workspaceId)} className="stack">
               <label htmlFor="adresse">Adresse du flux</label>
               <input id="adresse" name="adresse" type="url" required maxLength={1000} placeholder="https://www.exemple.fr/rss.xml" />

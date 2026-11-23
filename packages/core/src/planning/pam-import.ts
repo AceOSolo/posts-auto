@@ -5,7 +5,7 @@
  * Fonctions pures : elles lisent le tableau et proposent un aperçu ; la personne choisit
  * le compte de chaque ligne avant l'import.
  */
-import { headerHasYear, subjectsOfCell, weekFromHeader } from './csv.ts';
+import { headerHasYear, isoWeekYear, subjectsOfCell, weekFromHeader } from './csv.ts';
 
 export interface WeekColumn {
   readonly index: number;
@@ -60,6 +60,22 @@ export function readPamLayout(table: readonly (readonly string[])[], year: numbe
     rows.push({ label, cells });
   }
   return { weekColumns, rows };
+}
+
+/**
+ * Année retenue quand la personne n'en choisit pas : la prochaine occurrence du plan. Un plan
+ * S1 à S3 préparé en novembre vise janvier suivant ; un plan en cours garde l'année en cours.
+ * Les colonnes dont l'en-tête donne l'année ne dépendent pas de ce choix.
+ */
+export function proposedPlanYear(table: readonly (readonly string[])[], currentWeek: string): number {
+  const year = isoWeekYear(currentWeek);
+  const free = (readPamLayout(table, year)?.weekColumns ?? []).filter((week) => !headerHasYear(week.header));
+  return free.length > 0 && free.every((week) => week.weekStart < currentWeek) ? year + 1 : year;
+}
+
+/** Semaines du plan antérieures à la semaine en cours : leurs sujets ne seront jamais rédigés. */
+export function pastWeekColumns(layout: PamLayout, currentWeek: string): readonly WeekColumn[] {
+  return layout.weekColumns.filter((week) => week.weekStart < currentWeek);
 }
 
 export type RowTarget =

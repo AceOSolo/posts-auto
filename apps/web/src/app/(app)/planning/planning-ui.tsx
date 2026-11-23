@@ -1,4 +1,4 @@
-import { type CellState, parseCron } from '@posts-auto/core';
+import { type CellState, parseCron, timeLabel } from '@posts-auto/core';
 import type { GenerationStatus } from '@posts-auto/services';
 import Link from 'next/link';
 import type { PageMenuItem } from '../../../components/page-header.tsx';
@@ -42,10 +42,10 @@ export function generationSummary(status: GenerationStatus): string {
   if (status.phase === 'requested') return 'Rédaction lancée : elle démarre dans quelques secondes.';
   if (status.phase === 'retrying') return 'L’IA est momentanément indisponible : un nouvel essai est programmé.';
   if (status.phase === 'held') return 'Rédaction retardée : elle repartira seule.';
-  if (status.phase === 'failed') return 'La dernière rédaction n’a pas abouti : relancez-la depuis la page Rédaction.';
+  if (status.phase === 'failed') return status.canLaunch ? 'La dernière rédaction n’a pas abouti : relancez-la depuis la page Rédaction.' : 'La dernière rédaction n’a pas abouti.';
   const { parsed, day, time } = generationSchedule(status.cron);
   if (!status.autoGeneration || !parsed) return 'La rédaction automatique est désactivée.';
-  return `Vos prochains posts seront rédigés ${WEEKDAYS[day]} à ${time.replace(':', 'h').replace(/^0/, '')}.`;
+  return `Vos prochains posts seront rédigés ${WEEKDAYS[day]} à ${timeLabel(time)}.`;
 }
 
 /** Retour à la grille, pour les pages d'outils du planning. */

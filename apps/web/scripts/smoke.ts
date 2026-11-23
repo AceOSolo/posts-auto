@@ -359,7 +359,7 @@ try {
   const momentsHtml = (await (await get(pagePath, alexis)).text()).replace(/<!-- -->/g, '');
   check(
     'fiche : meilleur moment pour publier proposé à partir des statistiques (mardi midi)',
-    momentsHtml.includes('Meilleurs moments pour publier') && momentsHtml.includes('mardi le midi') && momentsHtml.includes('Ajouter le créneau du mardi à 12 h 00'),
+    momentsHtml.includes('Meilleurs moments pour publier') && momentsHtml.includes('mardi le midi') && momentsHtml.includes('Ajouter le créneau du mardi à 12 h<'),
   );
   const addedSlot = await submitForm(pagePath, alexis, 'Ajouter le créneau du mardi', {});
   const pageSlots = await asSystem(db, (trx) => trx.selectFrom('account_profiles').select('usual_slots').where('account_id', '=', pageAccount.id).executeTakeFirst());

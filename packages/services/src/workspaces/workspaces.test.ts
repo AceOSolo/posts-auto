@@ -1,5 +1,5 @@
 import { type Database, asSystem, asUser } from '@posts-auto/db';
-import { closeTestDatabase, openTestDatabase } from '@posts-auto/db/testing';
+import { closeTestDatabase, createAccount, createPost, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyBillingEvent } from '../billing/subscriptions.ts';
 import { ForbiddenError } from '../errors.ts';
@@ -42,6 +42,24 @@ describe('espaces de l’organisation (agences)', () => {
     expect(visible.map((w) => w.id)).toEqual([client]);
     await expect(listOrgWorkspaces(db, guest.id, client)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(createWorkspace(db, guest.id, client, 'Autre', NOW)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('démarrage « terminé » dès la cinquième étape, même sans fermer l’assistant (V3-11)', async () => {
+    const company = await signup('demarrage-ws@exemple.fr', 'entreprise');
+    const onboarded = async () => (await listOrgWorkspaces(db, company.userId, company.workspaceId, NOW)).workspaces[0]?.onboarded;
+    expect(await onboarded()).toBe(false);
+    const accountId = await createAccount(db, company.workspaceId, { display_name: 'Compte', holder_user_id: company.userId });
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('workspaces').set({ sector: 'Prévention', company_size: '10-49' }).where('id', '=', company.workspaceId).execute();
+      await trx.insertInto('account_profiles').values({ account_id: accountId, workspace_id: company.workspaceId, posts_per_week: 1, usual_slots: JSON.stringify([{ weekday: 2, time: '09:00' }]) }).execute();
+      await trx.insertInto('editorial_lines').values({ workspace_id: company.workspaceId, version: 1, is_current: true, positioning: 'Ce que nous faisons', offers: 'Nos offres', audiences: 'Nos clients', rules: '{}' }).execute();
+      await trx.insertInto('generation_runs').values({ workspace_id: company.workspaceId, kind: 'weekly', status: 'done', started_at: NOW, finished_at: NOW, model: 'simulation', prompt_version: 'v1' }).execute();
+    });
+    // Quatre étapes sur cinq : la rédaction n'a produit aucun post.
+    expect(await onboarded()).toBe(false);
+    await createPost(db, company.workspaceId, accountId);
+    expect(await onboarded()).toBe(true);
+    expect((await asSystem(db, (trx) => trx.selectFrom('workspaces').select('onboarding_done_at').where('id', '=', company.workspaceId).executeTakeFirstOrThrow())).onboarding_done_at).toBeNull();
   });
 
   it('nombre d’espaces : une entreprise en a un, sauf formule qui en permet plus', async () => {

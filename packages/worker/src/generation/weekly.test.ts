@@ -264,6 +264,24 @@ describe('panne de l’IA : jamais sans post ni sans explication', () => {
     const sent = await notes(ws);
     expect(sent).toHaveLength(1);
     expect(sent[0]?.payload).toMatchObject({ failed: true, created: 0 });
+    // Plus aucun essai prévu : le rapport ne promet plus de reprise.
+    const report = (await lastRun(ws)).report as { errors: { message: string }[] };
+    expect(report.errors.length).toBeGreaterThan(0);
+    for (const error of report.errors) {
+      expect(error.message).not.toMatch(/repris automatiquement/);
+      expect(error.message).toMatch(/Relancez la rédaction/);
+    }
+  });
+
+  it('une erreur que l’IA ne peut pas corriger seule ne promet pas de reprise', async () => {
+    const { ws } = await soloWorkspace();
+    const rejected = new FakeModel(() => {
+      throw new ModelError('rejected', 'Requête refusée par le fournisseur d’IA (HTTP 400).');
+    });
+    await runWeeklyGeneration({ db, model: rejected, clock: () => RUN_1 }, ws);
+    expect((await state(ws)).generation_retry_at).toBeNull();
+    const text = JSON.stringify(((await lastRun(ws)).report as { errors: unknown }).errors);
+    expect(text).not.toMatch(/repris automatiquement|HTTP 400/);
   });
 
   it('une erreur isolée : le post manquant est repris au passage suivant, sans refaire les autres', async () => {

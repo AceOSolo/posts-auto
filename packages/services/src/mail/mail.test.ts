@@ -12,7 +12,7 @@ describe('modèles d’e-mail', () => {
     expect(mail?.subject).toBe('Dernier rappel : post à valider avant 12 h');
     expect(notificationMail('rappel_validation', payload, { ...ctx, now: new Date('2026-11-16T22:30:00Z') })?.subject).toBe('Dernier rappel : post à valider avant mardi à 12 h');
     expect(mail?.text).toContain('Bonjour Jean-Pierre,');
-    expect(mail?.text).toContain('le mardi 17 novembre à 12:00');
+    expect(mail?.text).toContain('le mardi 17 novembre à 12 h');
     expect(mail?.text).toContain('Voir le post : https://app.example/posts/p1');
     expect(mail?.text).toContain('Pour régler vos notifications');
   });

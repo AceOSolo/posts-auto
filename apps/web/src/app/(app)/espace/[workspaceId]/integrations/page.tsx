@@ -1,3 +1,4 @@
+import { frenchDateTime } from '@posts-auto/core';
 import { CHAT_EVENTS, CHAT_PROVIDERS, SUPPORT_MAX_HOURS, getTeamChat, listSupportGrants } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
@@ -38,7 +39,7 @@ export default async function IntegrationsPage({
   }
   const supportGrants = await listSupportGrants(db, userId, workspaceId, new Date());
   const teamChat = await getTeamChat(db, userId, workspaceId).catch(() => null);
-  const when = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const when = frenchDateTime({ timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
   return (
     <>

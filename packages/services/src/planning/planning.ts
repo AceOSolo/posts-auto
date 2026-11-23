@@ -5,7 +5,7 @@
  * Lecture : tous les membres de l'espace (un contributeur « voit le planning »).
  * Écriture : propriétaire, administrateurs, éditeurs (matrice 3.3).
  */
-import { type CellStatus, type PlannedEntry, type PostStatus, addDays, cellStatus, isoWeekNumber } from '@posts-auto/core';
+import { type CellStatus, type PlannedEntry, type PostStatus, addDays, cellStatus, hasBlockingMarkers, isoWeekNumber } from '@posts-auto/core';
 import { type Database, type Tx, asUser, calendarOf, weekStartOf } from '@posts-auto/db';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
@@ -166,11 +166,31 @@ async function withPosts(trx: Tx, rows: readonly EntryRow[]): Promise<PlanningEn
   });
 }
 
+/** Un post rédigé hors d'un sujet du planning (idée, demande, choix de l'IA, banque, événement). */
+export interface GridPost {
+  readonly id: string;
+  readonly status: PostStatus;
+  readonly scheduledAt: Date;
+  readonly title: string;
+  /** État de la case, calculé comme pour un sujet (PLA-02). */
+  readonly cell: CellStatus;
+}
+
+/** Titre d'un post dans la grille : son sujet, sinon sa première ligne de texte. */
+function gridPostTitle(sourceNote: string | null, body: string | null): string {
+  const note = sourceNote?.trim();
+  if (note) return note;
+  const line = (body ?? '').split(/\r?\n/).map((l) => l.trim()).find((l) => l !== '' && !hasBlockingMarkers(l)) ?? (body ?? '').trim();
+  return line === '' ? 'Post sans texte' : line;
+}
+
 export interface PlanningGrid {
   readonly weeks: readonly PlanningWeek[];
   readonly rows: readonly PlanningRow[];
   /** Sujets par case : clé « ligne|semaine ». */
   readonly entries: Readonly<Record<string, readonly PlanningEntry[]>>;
+  /** Posts sans sujet du planning, par case : la grille montre tout ce qui va partir. */
+  readonly posts: Readonly<Record<string, readonly GridPost[]>>;
   readonly currentWeek: string;
   readonly canEdit: boolean;
 }
@@ -228,7 +248,33 @@ export async function planningGrid(
     }
     const byCell: Record<string, PlanningEntry[]> = {};
     for (const entry of entries) (byCell[cellKey(entry.row, entry.weekStart)] ??= []).push(entry);
-    return { weeks, rows, entries: byCell, currentWeek, canEdit: canManageContent(role) };
+
+    // Les posts issus d'un sujet s'affichent avec lui ; les autres ont leur propre pastille.
+    let postsQuery = trx
+      .selectFrom('posts as p')
+      .leftJoin('post_versions as v', 'v.id', 'p.current_version_id')
+      .select(['p.id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.source_note', 'v.body'])
+      .where('p.workspace_id', '=', workspaceId)
+      .where('p.planning_cell_id', 'is', null)
+      .where('p.status', 'not in', ['remplace', 'refuse'])
+      .where('p.scheduled_at', '>=', new Date(`${addDays(from, -1)}T00:00:00Z`))
+      .where('p.scheduled_at', '<', new Date(`${addDays(until, 1)}T00:00:00Z`))
+      .orderBy('p.scheduled_at');
+    if (options.accountId !== undefined) postsQuery = postsQuery.where('p.account_id', '=', options.accountId);
+    const visibleAccounts = new Set(accounts.map((a) => a.id));
+    const postsByCell: Record<string, GridPost[]> = {};
+    for (const post of await postsQuery.execute()) {
+      const weekStart = weekStartOf(post.scheduled_at, calendar);
+      if (weekStart < from || weekStart >= until || !visibleAccounts.has(post.account_id)) continue;
+      (postsByCell[cellKey({ kind: 'account', accountId: post.account_id }, weekStart)] ??= []).push({
+        id: post.id,
+        status: post.status,
+        scheduledAt: post.scheduled_at,
+        title: gridPostTitle(post.source_note, post.body),
+        cell: cellStatus(false, [post.status]),
+      });
+    }
+    return { weeks, rows, entries: byCell, posts: postsByCell, currentWeek, canEdit: canManageContent(role) };
   });
 }
 

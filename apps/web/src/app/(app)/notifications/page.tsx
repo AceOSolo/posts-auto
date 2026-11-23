@@ -1,3 +1,4 @@
+import { frenchDateTime } from '@posts-auto/core';
 import { getNotificationPreferences, listNotifications, markAllNotificationsRead, setEmailPreferences } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -30,7 +31,7 @@ export default async function NotificationsPage({ searchParams }: { searchParams
   const { message } = await searchParams;
   const { items, unread } = await listNotifications(database(), userId);
   const preferences = await getNotificationPreferences(database(), userId);
-  const format = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Paris' });
+  const format = frenchDateTime({ dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Paris' });
 
   return (
     <>

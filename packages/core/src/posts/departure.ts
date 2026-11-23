@@ -1,9 +1,10 @@
 /**
  * VAL-04 : à chaque écran, une phrase claire sur le départ du post.
- * Exemples du cahier : « Part demain à 12h », « Partira en retard à 16h »,
+ * Exemples du cahier : « Part demain à 12 h », « Partira en retard à 16 h »,
  * « Replanifié : créneau de mardi manqué ».
  */
 import { DateTime } from 'luxon';
+import { hourLabel } from '../time-format.ts';
 import type { PostStatus } from './status.ts';
 
 /** Ce qui retient un post : tant que ce blocage dure, aucune heure de départ n'est vraie. */
@@ -44,9 +45,9 @@ export interface DepartureInput {
   readonly manual?: boolean;
 }
 
-/** « 12h », « 12h30 ». */
+/** « 12 h », « 12 h 30 ». */
 function hour(local: DateTime): string {
-  return local.minute === 0 ? `${local.hour}h` : `${local.hour}h${String(local.minute).padStart(2, '0')}`;
+  return hourLabel(local.hour, local.minute);
 }
 
 /** « aujourd'hui », « demain », « jeudi », « lundi 30 novembre ». */

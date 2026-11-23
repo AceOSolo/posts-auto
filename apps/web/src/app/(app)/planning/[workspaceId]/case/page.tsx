@@ -1,4 +1,4 @@
-import { addDays } from '@posts-auto/core';
+import { addDays, frenchDateTime } from '@posts-auto/core';
 import { type RowKey, NotFoundError, getPlanningCell, parseRowKey, planningGrid, rowKeyToString } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -16,7 +16,7 @@ export const metadata: Metadata = { title: 'Case du planning' };
 export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const dateTime = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
+const dateTime = frenchDateTime({ weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
 /** Semaines proposées pour déplacer un sujet : un trimestre. */
 const MOVE_WEEKS = 13;
 

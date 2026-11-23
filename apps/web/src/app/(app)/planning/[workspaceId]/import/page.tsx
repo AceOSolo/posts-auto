@@ -1,5 +1,5 @@
-import { parseCsv, readPamLayout, readSubjectSheet, subjectsOfCell } from '@posts-auto/core';
-import { canManageContent, listWorkspaceAccounts, workspaceRole } from '@posts-auto/services';
+import { isoWeekYear, parseCsv, pastWeekColumns, proposedPlanYear, readPamLayout, readSubjectSheet, subjectsOfCell } from '@posts-auto/core';
+import { canManageContent, listWorkspaceAccounts, planningGrid, workspaceRole } from '@posts-auto/services';
 import { asUser } from '@posts-auto/db';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
@@ -54,11 +54,18 @@ export default async function ImportPage({
   const fromWizard = query['depuis'] === 'demarrage';
   const draftId = typeof query['brouillon'] === 'string' && UUID.test(query['brouillon']) ? query['brouillon'] : null;
   const kind = query['type'] === 'banque' ? 'banque' : 'planning';
-  const year = Number.parseInt(typeof query['annee'] === 'string' ? query['annee'] : '', 10) || new Date().getFullYear();
   const csv = canEdit && draftId !== null ? await readDraft(workspaceId, draftId) : null;
   const table = csv === null ? null : parseCsv(csv);
+  const { currentWeek } = await planningGrid(database(), userId, workspaceId, { weeks: 1 }, new Date());
+  const chosenYear = Number.parseInt(typeof query['annee'] === 'string' ? query['annee'] : '', 10);
+  const hasChosenYear = chosenYear >= 2020 && chosenYear <= 2100;
+  const thisYear = isoWeekYear(currentWeek);
+  const year = hasChosenYear ? chosenYear : table !== null && kind === 'planning' ? proposedPlanYear(table, currentWeek) : thisYear;
   const layout = table !== null && kind === 'planning' ? readPamLayout(table, year) : null;
   const subjects = table !== null && kind === 'banque' ? readSubjectSheet(table) : null;
+  const past = layout === null ? [] : pastWeekColumns(layout, currentWeek);
+  const allPast = layout !== null && past.length === layout.weekColumns.length;
+  const movedToNextYear = !hasChosenYear && layout !== null && year > thisYear;
 
   return (
     <>
@@ -89,8 +96,11 @@ export default async function ImportPage({
           <input id="fichier" name="fichier" type="file" accept=".csv,text/csv,text/plain" />
           <label htmlFor="contenu">… ou contenu collé</label>
           <textarea id="contenu" name="contenu" rows={4} />
-          <label htmlFor="annee">Année des semaines (si l’en-tête ne la donne pas)</label>
-          <input id="annee" name="annee" type="number" min={2020} max={2100} defaultValue={year} />
+          <label htmlFor="annee">Année des semaines (facultatif)</label>
+          <input id="annee" name="annee" type="number" min={2020} max={2100} placeholder={String(thisYear)} aria-describedby="annee-aide" />
+          <p id="annee-aide" className="hint">
+            Laissée vide, l’année est déduite du fichier : un plan de janvier préparé en fin d’année va sur l’année suivante.
+          </p>
           <SubmitButton className="primary" pendingLabel="Lecture du fichier…">
             Voir l’aperçu
           </SubmitButton>
@@ -104,12 +114,35 @@ export default async function ImportPage({
       )}
 
       {csv !== null && draftId !== null && layout !== null && (
+        <p>
+          {layout.weekColumns.length} semaines reconnues, du {mondayWithYear(layout.weekColumns[0]?.weekStart ?? '')} au {mondayWithYear(layout.weekColumns.at(-1)?.weekStart ?? '')}
+          {allPast ? '.' : ' : choisissez à quoi correspond chaque ligne.'}
+        </p>
+      )}
+      {movedToNextYear && <p className="flash info">Ces semaines sont déjà passées en {thisYear} : le plan est placé en {year}.</p>}
+      {allPast && <p className="flash error">Toutes ces semaines sont passées : leurs sujets ne seraient jamais rédigés. Choisissez une autre année.</p>}
+      {!allPast && past.length > 0 && (
+        <p className="flash info">
+          {past.length === 1 ? 'Une semaine est déjà passée' : `${past.length} semaines sont déjà passées`} (jusqu’au {mondayWithYear(past.at(-1)?.weekStart ?? '')}) : {past.length === 1 ? 'ses sujets ne seront pas rédigés' : 'leurs sujets ne seront pas rédigés'}.
+        </p>
+      )}
+      {csv !== null && draftId !== null && layout !== null && (
+        <details open={allPast}>
+          <summary>Changer l’année</summary>
+          <form method="get" className="inline-fields">
+            <input type="hidden" name="brouillon" value={draftId} />
+            <input type="hidden" name="type" value="planning" />
+            {fromWizard && <input type="hidden" name="depuis" value="demarrage" />}
+            <label htmlFor="annee-apercu">Année des semaines</label>
+            <input id="annee-apercu" name="annee" type="number" min={2020} max={2100} defaultValue={year} required />
+            <button type="submit">Mettre à jour l’aperçu</button>
+          </form>
+        </details>
+      )}
+
+      {csv !== null && draftId !== null && layout !== null && !allPast && (
         <form action={runImportAction.bind(null, workspaceId, draftId, 'planning', year)} className="stack">
           {fromWizard && <input type="hidden" name="depuis" value="demarrage" />}
-          <p>
-            {layout.weekColumns.length} semaines reconnues, du {mondayWithYear(layout.weekColumns[0]?.weekStart ?? '')} au {mondayWithYear(layout.weekColumns.at(-1)?.weekStart ?? '')}
-            {' : '}choisissez à quoi correspond chaque ligne.
-          </p>
           {layout.rows.map((row, i) => {
             const count = row.cells.reduce((n, cell) => n + subjectsOfCell(cell).length, 0);
             return (

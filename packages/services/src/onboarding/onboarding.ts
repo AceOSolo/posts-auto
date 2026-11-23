@@ -345,6 +345,12 @@ export async function setOnboardingClosed(db: Database, userId: string, workspac
   });
 }
 
+/** Les cinq étapes sont faites, que l'assistant ait été fermé ou non. */
+export async function onboardingStepsDone(trx: Tx, workspaceId: string, now: Date): Promise<boolean> {
+  const { steps } = await computeSteps(trx, workspaceId, now);
+  return steps.every((step) => step.done);
+}
+
 /** ONB-08 : espaces dont l'assistant est en cours, pour l'indicateur « prêt à publier ». */
 export async function pendingOnboardings(db: Database, userId: string): Promise<{ workspaceId: string; workspaceName: string; doneCount: number; total: number }[]> {
   return asUser(db, userId, async (trx) => {

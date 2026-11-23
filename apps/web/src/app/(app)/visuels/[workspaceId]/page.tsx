@@ -1,4 +1,5 @@
-import { type BrandProposal, type CanvaTemplateChoice, NotFoundError, canvaStatus, getTemplateLibrary, listCanvaBrandTemplates } from '@posts-auto/services';
+import { asSystem } from '@posts-auto/db';
+import { type BrandProposal, type CanvaTemplateChoice, NotFoundError, canvaStatus, getTemplateLibrary, hasPlanFeature, listCanvaBrandTemplates } from '@posts-auto/services';
 import { FONTS } from '@posts-auto/visuals';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -54,9 +55,11 @@ export default async function VisualsPage({
   // VIS-07 : connecteur Canva.
   const canvaConfigured = canvaApi() !== null && tokenCipher() !== null;
   const canva = canManage && canvaConfigured ? await canvaStatus(database(), userId, workspaceId) : null;
+  // A5-06 : hors formule, on le dit avant le clic plutôt que de refuser après.
+  const canvaIncluded = canManage && canvaConfigured && (await asSystem(database(), (trx) => hasPlanFeature(trx, workspaceId, 'canva', new Date())));
   let canvaTemplates: CanvaTemplateChoice[] | null = null;
   let canvaError = false;
-  if (canva?.connected) {
+  if (canva?.connected && canvaIncluded) {
     try {
       canvaTemplates = await listCanvaBrandTemplates(database(), canvaApi() as NonNullable<ReturnType<typeof canvaApi>>, tokenCipher() as NonNullable<ReturnType<typeof tokenCipher>>, userId, workspaceId, new Date());
     } catch {
@@ -133,10 +136,16 @@ export default async function VisualsPage({
       {canManage && canvaConfigured && (
         <details id="canva" open={typeof message === 'string' && message.toLowerCase().includes('canva')}>
           <summary>Modèles Canva</summary>
-          <p className="hint">
-            Reliez le Canva de l’entreprise pour utiliser ses modèles de marque : pour chaque post, une copie du modèle est remplie dans votre Canva (titre, points, photo), puis
-            récupérée comme visuel. Vos designs restent dans votre Canva. Les modèles de marque demandent un abonnement Canva qui les propose.
-          </p>
+          {canvaIncluded ? (
+            <p className="hint">
+              Reliez le Canva de l’entreprise pour utiliser ses modèles de marque : pour chaque post, une copie du modèle est remplie dans votre Canva (titre, points, photo), puis
+              récupérée comme visuel. Vos designs restent dans votre Canva. Les modèles de marque demandent un abonnement Canva qui les propose.
+            </p>
+          ) : (
+            <p className="muted">
+              Les modèles Canva sont compris dans les formules Pro et Agence. <Link href={`/abonnement/${workspaceId}`}>Voir les formules</Link>
+            </p>
+          )}
           {canva?.connected ? (
             <>
               {canvaError && <p className="flash error">Canva ne répond pas : réessayez plus tard, ou reconnectez Canva.</p>}
@@ -160,9 +169,11 @@ export default async function VisualsPage({
               </form>
             </>
           ) : (
-            <a href={`/visuels/${workspaceId}/canva`} className="button">
-              Connecter Canva
-            </a>
+            canvaIncluded && (
+              <a href={`/visuels/${workspaceId}/canva`} className="button">
+                Connecter Canva
+              </a>
+            )
           )}
         </details>
       )}

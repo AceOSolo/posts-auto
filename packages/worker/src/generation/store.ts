@@ -3,7 +3,7 @@
  * rédaction hebdomadaire, aux demandes (IDE-06) et aux reprises (GEN-07).
  */
 import { type UsageRecord, costUsd, renderAccountContext } from '@posts-auto/ai';
-import type { EditorialRules, PostOrigin } from '@posts-auto/core';
+import { type EditorialRules, type PostOrigin, frenchDateTime } from '@posts-auto/core';
 import type { Tx } from '@posts-auto/db';
 import type { EditorialLine, OfferItem } from '@posts-auto/services';
 import type { AccountData } from './load.ts';
@@ -139,12 +139,12 @@ export function accountContext(
   });
 }
 
-const SLOT_FORMAT: Record<string, Intl.DateTimeFormat> = {};
+const SLOT_FORMAT: Record<string, { format(date: Date): string }> = {};
 
-/** « mardi 24 novembre à 12h00 », à l'heure de l'espace. */
+/** « mardi 24 novembre à 12 h », à l'heure de l'espace. */
 export function slotLabel(at: Date, timeZone: string): string {
-  SLOT_FORMAT[timeZone] ??= new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone });
-  return (SLOT_FORMAT[timeZone] as Intl.DateTimeFormat).format(at).replace(/(\d{2}):(\d{2})/, '$1h$2');
+  SLOT_FORMAT[timeZone] ??= frenchDateTime({ weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone });
+  return (SLOT_FORMAT[timeZone] as { format(date: Date): string }).format(at);
 }
 
 /** « mardi 8 décembre » pour une date civile. */

@@ -209,8 +209,11 @@ async function heartbeat(db: Database, runId: string, now: Date): Promise<void> 
 function clientErrorMessage(error: unknown): string {
   if (isUniqueViolation(error, 'posts_one_per_slot_idx')) return 'Créneau pris entre-temps : sujet repris à la prochaine rédaction.';
   if (error instanceof ModelError && error.code === 'refused') return 'L’IA n’a pas pu traiter ce sujet : reformulez-le ou choisissez-en un autre.';
-  return 'L’IA n’a pas pu rédiger ce post : il sera repris automatiquement.';
+  return WILL_RETRY_MESSAGE;
 }
+
+const WILL_RETRY_MESSAGE = 'L’IA n’a pas pu rédiger ce post : il sera repris automatiquement.';
+const NO_RETRY_MESSAGE = 'L’IA n’a pas pu rédiger ce post. Relancez la rédaction depuis la page Rédaction : vos sujets sont conservés.';
 
 /** Le premier post à partir, celui à valider en premier. */
 function firstPostOf(report: RunReport): string | null {
@@ -489,6 +492,12 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
     }
   });
 
+  // Le rapport ne promet une reprise que si un nouvel essai est réellement programmé.
+  const finishedAt = clock();
+  const failures = await asSystem(db, async (trx) => (await trx.selectFrom('workspaces').select('generation_failures').where('id', '=', workspaceId).executeTakeFirstOrThrow()).generation_failures);
+  const willRetry = nextRetry(failures, { held, retryable: retryableErrors > 0 }, finishedAt).at !== null;
+  const clientErrors = willRetry ? errors : errors.map((e) => (e.message === WILL_RETRY_MESSAGE ? { ...e, message: NO_RETRY_MESSAGE } : e));
+
   const report: RunReport = {
     weeks: data.weeks,
     posts,
@@ -508,17 +517,16 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
         reason: allowance.reason ?? allowance.limitReason,
       })),
     ],
-    errors,
+    errors: clientErrors,
     costUsd: Math.round(costUsd * 1e6) / 1e6,
     model: model.model,
   };
   // Aucun post alors qu'il y a eu des erreurs : c'est un échec, jamais une rédaction « terminée ».
   const failed = aborted !== null || (posts.length === 0 && errors.length > 0);
-  const finishedAt = clock();
   await asSystem(db, async (trx) => {
     await trx
       .updateTable('generation_runs')
-      .set({ status: failed ? 'failed' : 'done', finished_at: finishedAt, lease_until: null, report: JSON.stringify(report), error: aborted ?? (failed ? (errors[0]?.message ?? 'Aucun post rédigé.') : null) })
+      .set({ status: failed ? 'failed' : 'done', finished_at: finishedAt, lease_until: null, report: JSON.stringify(report), error: aborted ?? (failed ? (clientErrors[0]?.message ?? 'Aucun post rédigé.') : null) })
       .where('id', '=', runId)
       .execute();
     const workspace = await trx.selectFrom('workspaces').select('generation_failures').where('id', '=', workspaceId).forUpdate().executeTakeFirstOrThrow();

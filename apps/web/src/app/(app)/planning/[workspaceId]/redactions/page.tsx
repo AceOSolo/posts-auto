@@ -1,3 +1,4 @@
+import { frenchDateTime, timeLabel } from '@posts-auto/core';
 import { NotFoundError, aiPauseFor, generationStatus, getOnboarding } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -17,7 +18,7 @@ export const metadata: Metadata = { title: 'Rédaction' };
 export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const dateTime = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Paris' });
+const dateTime = frenchDateTime({ dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Paris' });
 const STATUS: Record<string, string> = { running: 'En cours', done: 'Terminée', failed: 'Non aboutie' };
 
 /** GEN-01 : lancer et programmer la rédaction, avec son état réel ; GEN-05 : rapports. */
@@ -71,9 +72,9 @@ export default async function GenerationPage({
       <Flash code={message === 'redaction-demandee' ? undefined : message} />
 
       <section aria-labelledby="lancer">
-        <h2 id="lancer">Lancer</h2>
-        <GenerationNotice phase={status.phase} retryAt={status.retryAt} postsInRun={status.postsInRun} />
-        {aiPause !== null && <AiPaused pause={aiPause} primary />}
+        <h2 id="lancer">{status.canLaunch ? 'Lancer' : 'Où en est la rédaction'}</h2>
+        <GenerationNotice phase={status.phase} retryAt={status.retryAt} postsInRun={status.postsInRun} canRelaunch={status.canLaunch} />
+        {aiPause !== null && <AiPaused pause={status.canLaunch ? aiPause : { ...aiPause, action: null, href: null }} primary />}
         {aiPause === null && canStart && status.blocker !== null && (
           <>
             <p>{status.blocker.message}</p>
@@ -91,8 +92,10 @@ export default async function GenerationPage({
         )}
         <p className="muted">
           {status.autoGeneration && parsed
-            ? `Rédaction automatique chaque ${WEEKDAYS[day]} à ${time.replace(':', 'h')}.`
-            : 'Rédaction automatique désactivée : la rédaction se lance avec le bouton.'}
+            ? `Rédaction automatique chaque ${WEEKDAYS[day]} à ${timeLabel(time)}.`
+            : status.canLaunch
+              ? 'Rédaction automatique désactivée : la rédaction se lance avec le bouton.'
+              : 'Rédaction automatique désactivée.'}
         </p>
       </section>
 
@@ -125,7 +128,7 @@ export default async function GenerationPage({
       )}
 
       <section aria-labelledby="mois">
-        <h2 id="mois">Ce mois-ci</h2>
+        <h2 id="mois">{status.onTrial ? 'Pendant l’essai' : 'Ce mois-ci'}</h2>
         <p>
           {status.month.countedPosts} post{status.month.countedPosts > 1 ? 's' : ''} rédigé{status.month.countedPosts > 1 ? 's' : ''}
           {status.quota.limit !== null && ` · il en reste ${status.quota.remaining} sur ${status.quota.limit}`}

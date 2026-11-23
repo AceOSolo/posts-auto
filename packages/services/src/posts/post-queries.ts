@@ -25,6 +25,7 @@ import type { VisualTaskState } from '../visuals/visual-requests.ts';
 import { assertContentUnchanged, contentStamp } from './content-stamp.ts';
 import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
 import { editablePost } from './post-media.ts';
+import { reworkNotice } from './rework-notice.ts';
 
 export interface PostMedia {
   readonly assetId: string;
@@ -156,6 +157,8 @@ function baseQuery(trx: Tx) {
       'p.current_version_id',
       'p.first_comment',
       'p.last_error',
+      'p.rework_attempts',
+      'p.rework_retry_at',
       'v.body',
       'v.has_blocking_markers',
     ]);
@@ -246,7 +249,12 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date, bl
     media,
     isMine,
     // Un post revenu en validation n'est plus en échec : l'ancienne erreur ne s'affiche plus.
-    lastError: row.status === 'a_valider' ? null : row.last_error,
+    lastError:
+      row.status === 'a_valider'
+        ? null
+        : row.status === 'modif' || row.status === 'refuse'
+          ? reworkNotice({ lastError: row.last_error, attempts: row.rework_attempts, retryAt: row.rework_retry_at })
+          : row.last_error,
     firstComment: row.first_comment,
     contentStamp: contentStamp({ versionId: row.current_version_id, firstComment: row.first_comment, media }),
     publicationBlock,

@@ -7,7 +7,7 @@
 import type { EditorialRules } from '@posts-auto/core';
 import { asDocument, neutralizeTags } from './injection.ts';
 
-export const PROMPT_VERSION = '2026-11-23.1';
+export const PROMPT_VERSION = '2026-11-23.2';
 
 export const WRITER_SYSTEM = `Tu rédiges des posts LinkedIn en français pour le compte d'une personne ou d'une entreprise, en son nom. Chaque post est relu par la personne concernée, qui le valide, le corrige ou le refuse avant toute publication.
 
@@ -256,7 +256,7 @@ export function renderBrief(brief: PostBrief): string {
 export function renderReworkBrief(brief: PostBrief, previousText: string, note: string): string {
   return [
     renderBrief(brief),
-    'C’est une reprise : le titulaire a demandé une modification. Repars du texte ci-dessous, applique sa demande, garde ce qui n’est pas concerné.',
+    'C’est une reprise : le titulaire a demandé une modification. Repars du texte ci-dessous, applique sa demande, garde ce qui n’est pas concerné. Recopie à l’identique chaque marqueur [À COMPLÉTER] ou [À VÉRIFIER] du texte, même si sa demande donne l’information : seule une personne retire un marqueur.',
     asDocument('texte_precedent', { id: 'texte-precedent' }, previousText),
     asDocument('note_du_titulaire', { id: 'note' }, note),
   ].join('\n\n');
@@ -293,7 +293,7 @@ export function renderHooksTask(currentText: string): string {
 export function renderRewriteTask(task: string, draft: string, problems: readonly string[]): string {
   return [
     task,
-    'Une première version a été relue. Corrige les problèmes listés, sans en introduire d’autres, et rends le texte complet.',
+    'Une première version a été relue. Corrige les problèmes listés, sans en introduire d’autres, et rends le texte complet. Recopie à l’identique chaque marqueur [À COMPLÉTER] ou [À VÉRIFIER] de cette version.',
     asDocument('premiere_version', { id: 'premiere-version' }, draft),
     `Problèmes à corriger :\n${problems.map((p) => `- ${p}`).join('\n')}`,
   ].join('\n\n');

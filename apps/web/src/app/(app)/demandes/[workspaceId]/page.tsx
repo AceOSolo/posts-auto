@@ -1,3 +1,4 @@
+import { frenchDateTime } from '@posts-auto/core';
 import { NotFoundError, type RequestStatus, aiPauseFor, generationStatus, getOnboarding, listPostRequests, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -25,7 +26,7 @@ const STATUS: Record<RequestStatus, string> = {
   done: 'Traitée',
   impossible: 'Non aboutie',
 };
-const dateTime = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
+const dateTime = frenchDateTime({ weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
 
 /** IDE-03, IDE-06 : demande d'un post précis, et suivi par le demandeur. */
 export default async function RequestsPage({

@@ -71,6 +71,11 @@ export function isoWeekNumber(date: string): number {
   return DateTime.fromISO(date, { zone: 'UTC' }).weekNumber;
 }
 
+/** Année ISO d'une date (AAAA-MM-JJ) : le lundi 29 décembre 2025 appartient à 2026. */
+export function isoWeekYear(date: string): number {
+  return DateTime.fromISO(date, { zone: 'UTC' }).weekYear;
+}
+
 function mondayOf(date: DateTime): string | null {
   return date.isValid ? date.startOf('week').toISODate() : null;
 }

@@ -1,4 +1,4 @@
-import { REFUSAL_REASONS, markerQuestions } from '@posts-auto/core';
+import { REFUSAL_REASONS, frenchDateTime, markerQuestions } from '@posts-auto/core';
 import { CONTENT_REPORT_DELAY, NotFoundError, aiPauseFor, getPostDetail, listMyPosts, pendingHooks } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -77,7 +77,7 @@ function localInputValue(at: Date, timeZone: string): string {
 }
 
 function formatDate(at: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat('fr-FR', { timeZone, dateStyle: 'medium', timeStyle: 'short' }).format(at);
+  return frenchDateTime({ timeZone, dateStyle: 'medium', timeStyle: 'short' }).format(at);
 }
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
