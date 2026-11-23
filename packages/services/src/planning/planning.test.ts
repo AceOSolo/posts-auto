@@ -9,6 +9,7 @@ import {
   deletePlanningEntry,
   getPlanningCell,
   importPlanning,
+  movePlanningEntry,
   parseRowKey,
   planningGrid,
   rowKeyToString,
@@ -119,6 +120,55 @@ describe('cases et sujets (PLA-01, PLA-02, PLA-07)', () => {
   });
 });
 
+describe('double clic et déplacement (A3-10, A3-17)', () => {
+  const SUBMISSION = '33333333-3333-4333-8333-333333333333';
+  const FAR = '2027-02-01';
+  const contents = async (week: string) => (await getPlanningCell(db, people.editor, workspaceId, row(), week)).entries.map((e) => e.content);
+
+  it('double clic sur « Ajouter » : un seul sujet', async () => {
+    const send = () => addPlanningEntry(db, people.editor, workspaceId, row(), FAR, 'Sujet double clic', NOW, { submission: SUBMISSION });
+    const [a, b] = await Promise.all([send(), send()]);
+    expect(a).toBe(b);
+    expect((await contents(FAR)).filter((c) => c === 'Sujet double clic')).toHaveLength(1);
+    // Sans jeton (import, autre chemin) : deux ajouts restent deux ajouts.
+    await addPlanningEntry(db, people.editor, workspaceId, row(), FAR, 'Sujet répété', NOW);
+    await addPlanningEntry(db, people.editor, workspaceId, row(), FAR, 'Sujet répété', NOW);
+    expect((await contents(FAR)).filter((c) => c === 'Sujet répété')).toHaveLength(2);
+  });
+
+  it('un sujet pas encore rédigé se déplace, et prend sa place à la fin de la case', async () => {
+    const id = await addPlanningEntry(db, people.editor, workspaceId, row(), '2027-02-08', 'Sujet à déplacer', NOW);
+    await movePlanningEntry(db, people.editor, workspaceId, id, FAR, NOW);
+    expect(await contents('2027-02-08')).not.toContain('Sujet à déplacer');
+    expect((await contents(FAR)).at(-1)).toBe('Sujet à déplacer');
+    await expect(movePlanningEntry(db, people.editor, workspaceId, id, '2027-02-02', NOW)).rejects.toMatchObject({ code: 'semaine_invalide' });
+    await expect(movePlanningEntry(db, people.editor, workspaceId, id, '2026-11-09', NOW)).rejects.toMatchObject({ code: 'semaine_passee' });
+    await expect(movePlanningEntry(db, people.contributor, workspaceId, id, FAR, NOW)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+
+  it('un sujet déjà rédigé suit son post : la grille le montre à la semaine réelle du post', async () => {
+    const week = '2027-03-01';
+    const moved = '2027-03-15';
+    const id = await addPlanningEntry(db, people.editor, workspaceId, row(), week, 'Sujet rédigé', NOW);
+    const post = await createPost(db, workspaceId, jp, { planning_cell_id: id, scheduled_at: new Date('2027-03-02T11:00:00Z'), week_start: week });
+    await expect(movePlanningEntry(db, people.editor, workspaceId, id, moved, NOW)).rejects.toMatchObject({ code: 'sujet_suit_son_post' });
+
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ scheduled_at: new Date('2027-03-16T11:00:00Z') }).where('id', '=', post).execute());
+    const grid = await planningGrid(db, people.editor, workspaceId, { from: week, weeks: 4 }, NOW);
+    expect(grid.entries[cellKey(row(), week)]?.map((e) => e.id) ?? []).not.toContain(id);
+    expect(grid.entries[cellKey(row(), moved)]?.map((e) => e.id)).toContain(id);
+    expect(await contents(week)).not.toContain('Sujet rédigé');
+    expect(await contents(moved)).toContain('Sujet rédigé');
+    // Un post parti hors de la période affichée n'y apparaît plus.
+    const before = await planningGrid(db, people.editor, workspaceId, { from: week, weeks: 2 }, NOW);
+    expect(Object.values(before.entries).flat().map((e) => e.id)).not.toContain(id);
+
+    // Un post refusé ne fixe plus la place : le sujet revient à sa semaine prévue.
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'refuse' }).where('id', '=', post).execute());
+    expect(await contents(week)).toContain('Sujet rédigé');
+  });
+});
+
 describe('import du planning (PLA-05)', () => {
   it('crée les sujets, sans doublon ni compte étranger', async () => {
     const entries = [
@@ -190,6 +240,36 @@ describe('événements (PLA-04)', () => {
     await expect(saveEvent(db, people.editor, workspaceId, null, { ...base, startsOn: '2026-12-08', endsOn: '2026-12-01' }, NOW)).rejects.toMatchObject({ code: 'date_fin_invalide' });
     await expect(saveEvent(db, people.editor, workspaceId, null, { ...base, startsOn: '2026-12-08', accountIds: [foreignAccount] }, NOW)).rejects.toMatchObject({ code: 'compte_inconnu' });
     await expect(saveEvent(db, people.editor, workspaceId, null, { ...base, title: '', startsOn: '2026-12-08' }, NOW)).rejects.toMatchObject({ code: 'titre_requis' });
+  });
+
+  it('un nouvel événement déjà passé est refusé ; le jour même et un rendez-vous récurrent restent acceptés (A3-22)', async () => {
+    const base = { title: 'Salon passé', accountIds: [] };
+    await expect(saveEvent(db, people.editor, workspaceId, null, { ...base, startsOn: '2026-01-10' }, NOW)).rejects.toMatchObject({ code: 'evenement_date_passee' });
+    await expect(saveEvent(db, people.editor, workspaceId, null, { ...base, startsOn: '2026-11-01', endsOn: '2026-11-15' }, NOW)).rejects.toMatchObject({ code: 'evenement_date_passee' });
+    const ongoing = await saveEvent(db, people.editor, workspaceId, null, { ...base, title: 'Salon en cours', startsOn: '2026-11-10', endsOn: '2026-11-16' }, NOW);
+    await deleteEvent(db, people.editor, workspaceId, ongoing, NOW);
+    const today = await saveEvent(db, people.editor, workspaceId, null, { ...base, title: 'Salon du jour', startsOn: '2026-11-16' }, NOW);
+    await deleteEvent(db, people.editor, workspaceId, today, NOW);
+    const yearly = await saveEvent(db, people.editor, workspaceId, null, { ...base, title: 'Anniversaire', startsOn: '2026-01-10', recurrence: 'yearly' }, NOW);
+    await deleteEvent(db, people.editor, workspaceId, yearly, NOW);
+  });
+
+  it('un lien qui n’est pas http ou https est refusé (A3-24)', async () => {
+    await expect(saveEvent(db, people.editor, workspaceId, null, { title: 'Salon', startsOn: '2026-12-08', link: 'javascript:alert(1)', accountIds: [] }, NOW)).rejects.toMatchObject({ code: 'lien_invalide' });
+  });
+
+  it('double clic sur « Ajouter » un événement ou un sujet de banque : un seul ajout', async () => {
+    const submission = '44444444-4444-4444-8444-444444444444';
+    const event = () => saveEvent(db, people.editor, workspaceId, null, { title: 'Événement unique', startsOn: '2026-12-20', accountIds: [] }, NOW, { submission });
+    const [a, b] = await Promise.all([event(), event()]);
+    expect(a).toBe(b);
+    expect((await listEvents(db, people.editor, workspaceId)).events.filter((e) => e.title === 'Événement unique')).toHaveLength(1);
+    await deleteEvent(db, people.editor, workspaceId, a, NOW);
+    const subject = () => saveSubject(db, people.editor, workspaceId, null, { accountId: null, subject: 'Sujet unique', theme: null, angle: null, format: null, offer: null, audience: null }, NOW, { submission });
+    const [c, d] = await Promise.all([subject(), subject()]);
+    expect(c).toBe(d);
+    expect((await listSubjects(db, people.editor, workspaceId)).subjects.filter((s) => s.subject === 'Sujet unique')).toHaveLength(1);
+    await deleteSubject(db, people.editor, workspaceId, c, NOW);
   });
 });
 

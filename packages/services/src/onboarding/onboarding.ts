@@ -68,6 +68,10 @@ export interface Onboarding {
   readonly canManage: boolean;
   /** Dernier post d'exemple rédigé à partir du site (jamais publié). */
   readonly samplePost: SamplePost | null;
+  /** Une ligne éditoriale attend sa relecture : on la rouvre sans rappeler l'IA. */
+  readonly hasEditorialDraft: boolean;
+  /** Peut désigner les personnes qui valident (propriétaire et administrateurs). */
+  readonly canAssignValidators: boolean;
 }
 
 /** Jours conseillés, du meilleur au moins bon, à 9 h (dans les heures autorisées par défaut). */
@@ -91,7 +95,7 @@ async function computeSteps(trx: Tx, workspaceId: string) {
   const ws = encodeURIComponent(workspaceId);
   const workspace = await trx
     .selectFrom('workspaces')
-    .select(['name', 'website', 'sector', 'company_size', 'branding', 'onboarding_done_at', 'sample_post', 'generation_requested_at', 'auto_generation'])
+    .select(['name', 'website', 'sector', 'company_size', 'branding', 'onboarding_done_at', 'sample_post', 'generation_requested_at', 'auto_generation', 'editorial_draft'])
     .where('id', '=', workspaceId)
     .executeTakeFirstOrThrow();
   const accounts = await trx
@@ -108,7 +112,9 @@ async function computeSteps(trx: Tx, workspaceId: string) {
     .where('a.workspace_id', '=', workspaceId)
     .where('a.status', '<>', 'revoked')
     .execute();
-  const editorial = await trx.selectFrom('editorial_lines').select('id').where('workspace_id', '=', workspaceId).limit(1).executeTakeFirst();
+  const editorial = await trx.selectFrom('editorial_lines').select(['positioning', 'offers', 'audiences']).where('workspace_id', '=', workspaceId).where('is_current', '=', true).executeTakeFirst();
+  // Sans ces trois éléments, l'IA n'a pas de quoi écrire sur l'entreprise : l'étape reste à finir.
+  const lineReady = editorial !== undefined && [editorial.positioning, editorial.offers, editorial.audiences].every((value) => value !== null && value.trim() !== '');
   const latestRun = await trx.selectFrom('generation_runs').select(['status', 'started_at']).where('workspace_id', '=', workspaceId).orderBy('started_at', 'desc').limit(1).executeTakeFirst();
   const finishedRun = await trx.selectFrom('generation_runs').select('id').where('workspace_id', '=', workspaceId).where('status', '=', 'done').limit(1).executeTakeFirst();
 
@@ -153,9 +159,13 @@ async function computeSteps(trx: Tx, workspaceId: string) {
     {
       key: 'ligne',
       title: 'Ligne éditoriale',
-      done: editorial !== undefined,
-      detail: editorial !== undefined ? 'Enregistrée.' : 'Positionnement, offres, cibles, ton. L’IA la propose à partir de votre site et de vos posts ; vous corrigez puis validez.',
-      href: editorial !== undefined ? `/ligne/${ws}` : `/ligne/${ws}#proposer`,
+      done: lineReady,
+      detail: lineReady
+        ? 'Enregistrée.'
+        : editorial !== undefined
+          ? 'À compléter : qui vous êtes, ce que vous proposez et à qui vous parlez.'
+          : 'Positionnement, offres, cibles, ton. L’IA la propose à partir de votre site, de vos posts ou de vos réponses ; vous corrigez puis validez.',
+      href: lineReady ? `/ligne/${ws}` : `/ligne/${ws}#proposer`,
     },
     {
       key: 'creneaux',
@@ -207,6 +217,8 @@ export async function getOnboarding(db: Database, userId: string, workspaceId: s
       closed: workspace.onboarding_done_at !== null,
       canManage: canManageContent(role),
       samplePost: parseSamplePost(workspace.sample_post),
+      hasEditorialDraft: workspace.editorial_draft !== null,
+      canAssignValidators: role === 'owner' || role === 'admin',
     };
   });
 }
@@ -249,6 +261,30 @@ export async function applySuggestedSlots(db: Database, userId: string, workspac
   const missing = accountsToFinish.filter((account) => account.needsSlots);
   for (const account of missing) await saveAccountProfile(db, userId, account.id, { usualSlots: account.suggestedSlots }, now);
   return missing.length;
+}
+
+/**
+ * ONB-03, étape 4 : la personne devient validatrice des comptes qui n'en ont aucun, typiquement
+ * une page d'entreprise qu'elle vient de connecter. Les comptes qui ont déjà quelqu'un ne
+ * changent pas. Rend le nombre de comptes concernés.
+ */
+export async function validateAccountsMyself(db: Database, userId: string, workspaceId: string, now: Date): Promise<number> {
+  return asUser(db, userId, async (trx) => {
+    const role = await requireRole(trx, userId, workspaceId);
+    if (role !== 'owner' && role !== 'admin') throw new ForbiddenError('setDelegates');
+    const { accountsToFinish } = await computeSteps(trx, workspaceId);
+    const missing = accountsToFinish.filter((account) => account.needsValidator);
+    if (missing.length === 0) return 0;
+    // Un propriétaire d'organisation n'est pas forcément membre de cet espace : un validateur doit l'être.
+    await trx.insertInto('workspace_members').values({ workspace_id: workspaceId, user_id: userId, role: 'admin', created_at: now }).onConflict((oc) => oc.columns(['workspace_id', 'user_id']).doNothing()).execute();
+    await trx
+      .insertInto('account_delegates')
+      .values(missing.map((account) => ({ account_id: account.id, workspace_id: workspaceId, user_id: userId })))
+      .onConflict((oc) => oc.columns(['account_id', 'user_id']).doNothing())
+      .execute();
+    await audit(trx, { workspaceId, actorUserId: userId, action: 'compte.delegues', entity: 'workspace', entityId: workspaceId, details: { accounts: missing.map((account) => account.id), delegate: userId }, at: now });
+    return missing.length;
+  });
 }
 
 /**

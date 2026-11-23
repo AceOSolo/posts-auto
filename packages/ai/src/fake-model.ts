@@ -96,10 +96,14 @@ function demoEditorialProposal(task: string): unknown {
   const company = /^Propose la ligne éditoriale LinkedIn de (.+?)(?: \(secteur|\.$)/m.exec(task)?.[1] ?? 'l’entreprise';
   const page = /<document type="page_du_site"[^>]*>\n([\s\S]*?)\n<\/document>/.exec(task)?.[1] ?? '';
   const firstLines = page.split('\n').filter((l) => l.trim().length > 3).slice(0, 3);
+  const answers = /<document type="reponses_du_dirigeant"[^>]*>\n([\s\S]*?)\n<\/document>/.exec(task)?.[1] ?? '';
+  const answer = (label: string) => new RegExp(`^${label} : (.+)$`, 'm').exec(answers)?.[1]?.trim();
+  const offer = answer('Ce que vend l’entreprise');
+  const audience = answer('À qui elle s’adresse');
   return {
-    positioning: `(Démonstration, sans IA) ${company} : ${firstLines[0] ?? 'positionnement à préciser'}.`,
-    offers: firstLines.slice(1).join('\n'),
-    audiences: 'Dirigeants de PME\nResponsables de la prévention',
+    positioning: `(Démonstration, sans IA) ${company} : ${offer ?? firstLines[0] ?? 'positionnement à préciser'}.`,
+    offers: offer ?? firstLines.slice(1).join('\n'),
+    audiences: audience ?? 'Dirigeants de PME\nResponsables de la prévention',
     allowedProofs: '',
     tone: 'Vouvoiement, « nous », ton professionnel et concret.',
     bannedPhrases: [],

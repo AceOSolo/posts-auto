@@ -5,7 +5,7 @@
  * Fonctions pures : elles lisent le tableau et proposent un aperçu ; la personne choisit
  * le compte de chaque ligne avant l'import.
  */
-import { subjectsOfCell, weekFromHeader } from './csv.ts';
+import { headerHasYear, subjectsOfCell, weekFromHeader } from './csv.ts';
 
 export interface WeekColumn {
   readonly index: number;
@@ -34,9 +34,20 @@ export function readPamLayout(table: readonly (readonly string[])[], year: numbe
   if (headerIndex === -1) return null;
   const header = table[headerIndex] as readonly string[];
   const weekColumns: WeekColumn[] = [];
+  // Un plan à cheval sur deux années : quand les semaines redescendent (S52 puis S1), on passe à l'année suivante.
+  let currentYear = year;
   header.forEach((cell, index) => {
-    const weekStart = weekFromHeader(cell, year);
-    if (weekStart !== null && !weekColumns.some((w) => w.weekStart === weekStart)) weekColumns.push({ index, header: cell.trim(), weekStart });
+    let weekStart = weekFromHeader(cell, currentYear);
+    if (weekStart === null) return;
+    const previous = weekColumns.at(-1)?.weekStart;
+    if (previous !== undefined && weekStart <= previous && !headerHasYear(cell)) {
+      const nextYear = weekFromHeader(cell, currentYear + 1);
+      if (nextYear !== null && nextYear > previous) {
+        currentYear += 1;
+        weekStart = nextYear;
+      }
+    }
+    if (!weekColumns.some((w) => w.weekStart === weekStart)) weekColumns.push({ index, header: cell.trim(), weekStart });
   });
   const weekIndexes = new Set(weekColumns.map((w) => w.index));
   const labelIndex = header.findIndex((_, index) => !weekIndexes.has(index));

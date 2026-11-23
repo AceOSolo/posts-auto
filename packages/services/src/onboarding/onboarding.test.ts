@@ -57,7 +57,7 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
     expect((await getOnboarding(db, owner, workspaceId)).steps.find((s) => s.key === 'creneaux')?.detail).toMatch(/1 compte sans créneau/);
     await asSystem(db, async (trx) => {
       await trx.insertInto('account_profiles').values({ account_id: account, workspace_id: workspaceId, usual_slots: JSON.stringify([{ weekday: 2, time: '12:00' }]) }).execute();
-      await trx.insertInto('editorial_lines').values({ workspace_id: workspaceId, version: 1, rules: '{}' }).execute();
+      await trx.insertInto('editorial_lines').values({ workspace_id: workspaceId, version: 1, positioning: 'Menuiserie sur mesure', offers: 'Portes et fenêtres', audiences: 'Particuliers', rules: '{}' }).execute();
       await trx.updateTable('workspaces').set({ branding: JSON.stringify({ primary: '#123456' }) }).where('id', '=', workspaceId).execute();
     });
     expect(await doneKeys()).toEqual(['entreprise', 'comptes', 'ligne', 'creneaux']);

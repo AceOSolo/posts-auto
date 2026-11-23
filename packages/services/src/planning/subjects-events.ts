@@ -8,6 +8,7 @@ import { type Database, type Tx, asUser } from '@posts-auto/db';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { once } from '../guards.ts';
 import { isMonday } from './planning.ts';
 
 async function requireRole(trx: Tx, userId: string, workspaceId: string) {
@@ -91,28 +92,39 @@ function subjectValues(input: BankSubjectInput) {
   };
 }
 
-export async function saveSubject(db: Database, userId: string, workspaceId: string, subjectId: string | null, input: BankSubjectInput, now: Date): Promise<string> {
+export async function saveSubject(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  subjectId: string | null,
+  input: BankSubjectInput,
+  now: Date,
+  options: { readonly submission?: string | null } = {},
+): Promise<string> {
   const values = subjectValues(input);
   return asUser(db, userId, async (trx) => {
     await requireEditor(trx, userId, workspaceId);
     await requireAccounts(trx, workspaceId, input.accountId === null ? [] : [input.accountId]);
-    let id: string;
-    if (subjectId === null) {
-      const max = await trx.selectFrom('subject_bank').select((eb) => eb.fn.max('position').as('max')).where('workspace_id', '=', workspaceId).executeTakeFirst();
-      id = (
-        await trx
-          .insertInto('subject_bank')
-          .values({ workspace_id: workspaceId, position: Number(max?.max ?? 0) + 1, created_by: userId, ...values })
-          .returning('id')
-          .executeTakeFirstOrThrow()
-      ).id;
-    } else {
-      const row = await trx.updateTable('subject_bank').set(values).where('id', '=', subjectId).where('workspace_id', '=', workspaceId).returning('id').executeTakeFirst();
-      if (row === undefined) throw new NotFoundError('Sujet');
-      id = row.id;
-    }
-    await audit(trx, { workspaceId, actorUserId: userId, action: subjectId === null ? 'banque.sujet_ajoute' : 'banque.sujet_modifie', entity: 'subject_bank', entityId: id, details: {}, at: now });
-    return id;
+    const save = async () => {
+      let id: string;
+      if (subjectId === null) {
+        const max = await trx.selectFrom('subject_bank').select((eb) => eb.fn.max('position').as('max')).where('workspace_id', '=', workspaceId).executeTakeFirst();
+        id = (
+          await trx
+            .insertInto('subject_bank')
+            .values({ workspace_id: workspaceId, position: Number(max?.max ?? 0) + 1, created_by: userId, ...values })
+            .returning('id')
+            .executeTakeFirstOrThrow()
+        ).id;
+      } else {
+        const row = await trx.updateTable('subject_bank').set(values).where('id', '=', subjectId).where('workspace_id', '=', workspaceId).returning('id').executeTakeFirst();
+        if (row === undefined) throw new NotFoundError('Sujet');
+        id = row.id;
+      }
+      await audit(trx, { workspaceId, actorUserId: userId, action: subjectId === null ? 'banque.sujet_ajoute' : 'banque.sujet_modifie', entity: 'subject_bank', entityId: id, details: {}, at: now });
+      return id;
+    };
+    return subjectId === null ? once(trx, { id: userId }, `banque.sujet:${workspaceId}`, options.submission, values, now, save) : save();
   });
 }
 
@@ -257,7 +269,23 @@ export async function listEvents(db: Database, userId: string, workspaceId: stri
   });
 }
 
-export async function saveEvent(db: Database, userId: string, workspaceId: string, eventId: string | null, input: EventInput, now: Date): Promise<string> {
+/** Adresse d'un lien saisi : http ou https seulement, car elle est reprise telle quelle par la rédaction. */
+export function httpLink(value: string | null | undefined): string | null {
+  const link = cleanText(value, 1000);
+  if (link === null) return null;
+  if (!/^https?:\/\/\S+$/i.test(link)) throw new RefusedError('lien_invalide', 'Le lien doit commencer par http:// ou https://.');
+  return link;
+}
+
+export async function saveEvent(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  eventId: string | null,
+  input: EventInput,
+  now: Date,
+  options: { readonly submission?: string | null } = {},
+): Promise<string> {
   const title = cleanText(input.title, 300);
   if (title === null) throw new RefusedError('titre_requis', 'Donnez un titre à l’événement.');
   if (!validDate(input.startsOn)) throw new RefusedError('date_invalide', 'Date invalide.');
@@ -268,34 +296,43 @@ export async function saveEvent(db: Database, userId: string, workspaceId: strin
   if (!RECURRENCES.includes(recurrence)) throw new RefusedError('recurrence_invalide', 'Récurrence inconnue.');
   const until = recurrence === 'none' || !input.recurrenceUntil ? null : input.recurrenceUntil;
   if (until !== null && (!validDate(until) || until < input.startsOn)) throw new RefusedError('date_fin_invalide', 'La fin de la récurrence doit être après le premier rendez-vous.');
-  const values = { title, starts_on: input.startsOn, ends_on: endsOn, link: cleanText(input.link, 1000), details: cleanText(input.details, 4000), recurrence, recurrence_until: until };
+  const values = { title, starts_on: input.startsOn, ends_on: endsOn, link: httpLink(input.link), details: cleanText(input.details, 4000), recurrence, recurrence_until: until };
   return asUser(db, userId, async (trx) => {
     await requireEditor(trx, userId, workspaceId);
     await requireAccounts(trx, workspaceId, accountIds);
-    let id: string;
-    if (eventId === null) {
-      id = (await trx.insertInto('events').values({ workspace_id: workspaceId, created_by: userId, ...values }).returning('id').executeTakeFirstOrThrow()).id;
-    } else {
-      const existing = await trx.selectFrom('events').select('series_id').where('id', '=', eventId).where('workspace_id', '=', workspaceId).executeTakeFirst();
-      if (existing === undefined) throw new NotFoundError('Événement');
-      // Une occurrence d'une série n'est jamais elle-même récurrente.
-      const set = existing.series_id === null ? values : { ...values, recurrence: 'none', recurrence_until: null };
-      await trx.updateTable('events').set(set).where('id', '=', eventId).execute();
-      id = eventId;
-      await trx.deleteFrom('event_accounts').where('event_id', '=', id).execute();
-      // EDI-08 : les occurrences à venir pas encore relayées sont recréées avec les nouveaux réglages.
-      await trx
-        .deleteFrom('events')
-        .where('series_id', '=', id)
-        .where('starts_on', '>', now.toISOString().slice(0, 10))
-        .where((eb) => eb.not(eb.exists(eb.selectFrom('posts').select('posts.id').whereRef('posts.event_id', '=', 'events.id'))))
-        .execute();
+    if (eventId === null && recurrence === 'none') {
+      // Un nouvel événement déjà terminé ne serait ni relayé ni affiché.
+      const { timezone } = await trx.selectFrom('workspaces').select('timezone').where('id', '=', workspaceId).executeTakeFirstOrThrow();
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: timezone }).format(now);
+      if ((endsOn ?? input.startsOn) < today) throw new RefusedError('evenement_date_passee', 'Cette date est passée : indiquez un événement à venir.');
     }
-    if (accountIds.length > 0) {
-      await trx.insertInto('event_accounts').values(accountIds.map((accountId) => ({ event_id: id, account_id: accountId, workspace_id: workspaceId }))).execute();
-    }
-    await audit(trx, { workspaceId, actorUserId: userId, action: eventId === null ? 'evenement.ajoute' : 'evenement.modifie', entity: 'event', entityId: id, details: { accounts: accountIds.length }, at: now });
-    return id;
+    const save = async () => {
+      let id: string;
+      if (eventId === null) {
+        id = (await trx.insertInto('events').values({ workspace_id: workspaceId, created_by: userId, ...values }).returning('id').executeTakeFirstOrThrow()).id;
+      } else {
+        const existing = await trx.selectFrom('events').select('series_id').where('id', '=', eventId).where('workspace_id', '=', workspaceId).executeTakeFirst();
+        if (existing === undefined) throw new NotFoundError('Événement');
+        // Une occurrence d'une série n'est jamais elle-même récurrente.
+        const set = existing.series_id === null ? values : { ...values, recurrence: 'none', recurrence_until: null };
+        await trx.updateTable('events').set(set).where('id', '=', eventId).execute();
+        id = eventId;
+        await trx.deleteFrom('event_accounts').where('event_id', '=', id).execute();
+        // EDI-08 : les occurrences à venir pas encore relayées sont recréées avec les nouveaux réglages.
+        await trx
+          .deleteFrom('events')
+          .where('series_id', '=', id)
+          .where('starts_on', '>', now.toISOString().slice(0, 10))
+          .where((eb) => eb.not(eb.exists(eb.selectFrom('posts').select('posts.id').whereRef('posts.event_id', '=', 'events.id'))))
+          .execute();
+      }
+      if (accountIds.length > 0) {
+        await trx.insertInto('event_accounts').values(accountIds.map((accountId) => ({ event_id: id, account_id: accountId, workspace_id: workspaceId }))).execute();
+      }
+      await audit(trx, { workspaceId, actorUserId: userId, action: eventId === null ? 'evenement.ajoute' : 'evenement.modifie', entity: 'event', entityId: id, details: { accounts: accountIds.length }, at: now });
+      return id;
+    };
+    return eventId === null ? once(trx, { id: userId }, `evenement:${workspaceId}`, options.submission, { ...values, accountIds }, now, save) : save();
   });
 }
 

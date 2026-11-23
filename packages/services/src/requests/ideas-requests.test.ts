@@ -57,6 +57,24 @@ describe('idées (IDE-01)', () => {
     await expect(saveIdea(db, people.editor, workspaceId, id, { title: 'x', accountIds: [] }, NOW)).rejects.toMatchObject({ code: 'idee_utilisee' });
   });
 
+  it('double clic : une seule idée ; un lien qui n’est pas http ou https est refusé (A3-10, A3-24)', async () => {
+    const submission = '55555555-5555-4555-8555-555555555555';
+    const send = () => saveIdea(db, people.contributor, workspaceId, null, { title: 'Idée en double clic', accountIds: [] }, NOW, { submission });
+    const [a, b] = await Promise.all([send(), send()]);
+    expect(a).toBe(b);
+    expect((await listIdeas(db, people.contributor, workspaceId)).ideas.filter((i) => i.title === 'Idée en double clic')).toHaveLength(1);
+    await expect(saveIdea(db, people.contributor, workspaceId, null, { title: 'Lien piégé', link: 'javascript:alert(1)', accountIds: [] }, NOW)).rejects.toMatchObject({ code: 'lien_invalide' });
+  });
+
+  it('double clic sur une demande : une seule demande, donc un seul post et un seul crédit (A3-10)', async () => {
+    const submission = '66666666-6666-4666-8666-666666666666';
+    const send = () => createPostRequest(db, media, people.other, workspaceId, { rawText: 'Demande en double clic', accountIds: [jp], submission }, NOW);
+    const [a, b] = await Promise.all([send(), send()]);
+    expect(a).toBe(b);
+    const { requests } = await listPostRequests(db, people.other, workspaceId, { mine: true });
+    expect(requests.filter((r) => r.rawText === 'Demande en double clic')).toHaveLength(1);
+  });
+
   it('contrôles : lecteur, dates, semaine, compte étranger, autre client', async () => {
     await expect(saveIdea(db, people.viewer, workspaceId, null, { title: 'x', accountIds: [] }, NOW)).rejects.toBeInstanceOf(ForbiddenError);
     await expect(saveIdea(db, people.editor, workspaceId, null, { title: ' ', accountIds: [] }, NOW)).rejects.toMatchObject({ code: 'titre_requis' });
