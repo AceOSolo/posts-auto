@@ -10,6 +10,7 @@
 import {
   ASSIST_INSTRUCTIONS,
   type AssistKind,
+  MarkerLossError,
   PROMPT_VERSION,
   ReviewSchema,
   type TextModel,
@@ -25,7 +26,7 @@ import {
   renderVerifyTask,
   writePost,
 } from '@posts-auto/ai';
-import { LINKEDIN_MAX_CHARACTERS, characterCount, checkPostText, findBlockingMarkers, hasBlockingMarkers } from '@posts-auto/core';
+import { LINKEDIN_MAX_CHARACTERS, characterCount, checkPostText, hasBlockingMarkers } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -83,21 +84,6 @@ async function consumeAssistBudget(db: Database, userId: string, post: EditableP
     if (Number(recent.n) >= ASSIST_MAX_PER_HOUR) throw new RefusedError('trop_de_retouches', 'Trop de retouches demandées : réessayez dans une heure.');
     await audit(trx, { workspaceId: post.workspace_id, actorUserId: userId, action: 'post.retouche_ia', entity: 'post', entityId: post.id, details: { kind }, at: now });
   });
-}
-
-const markerKey = (marker: string) => marker.replace(/\s+/g, ' ').trim().toLowerCase();
-
-/** VAL-03 : marqueurs du texte d'origine absents du nouveau texte. */
-function lostMarkers(before: string, after: string): string[] {
-  const kept = findBlockingMarkers(after).map((m) => markerKey(m.text));
-  return findBlockingMarkers(before)
-    .map((m) => m.text)
-    .filter((marker) => {
-      const index = kept.indexOf(markerKey(marker));
-      if (index === -1) return true;
-      kept.splice(index, 1);
-      return false;
-    });
 }
 
 /** Contexte du compte pour l'IA (même contenu que pour la rédaction hebdomadaire). */
@@ -184,6 +170,7 @@ async function runAssist(db: Database, model: TextModel, userId: string, post: E
       .where('p.scheduled_at', '>=', new Date(now.getTime() - 56 * 86_400_000))
       .execute(),
   );
+  // VAL-03 : un marqueur ne disparaît que par une action humaine.
   const outcome = await writePost(model, {
     context,
     task: renderAssistTask(post.body, kind),
@@ -193,11 +180,11 @@ async function runAssist(db: Database, model: TextModel, userId: string, post: E
     externalContents: [],
     otherPosts: others.map((o) => ({ postId: o.id, text: o.body })),
     allowedLinks: extractLinks(post.body),
+    keepMarkersOf: post.body,
+  }).catch((error: unknown) => {
+    if (error instanceof MarkerLossError) throw new RefusedError('retouche_marqueur', 'La retouche aurait effacé un passage à compléter : traitez-le d’abord, puis relancez la retouche.');
+    throw error;
   });
-  // VAL-03 : un marqueur ne disparaît que par une action humaine.
-  if (lostMarkers(post.body, outcome.body).length > 0) {
-    throw new RefusedError('retouche_marqueur', 'La retouche aurait effacé un passage à compléter : traitez-le d’abord, puis relancez la retouche.');
-  }
   await asSystem(db, async (trx) => {
     // Le post a pu changer pendant la rédaction : on ne retouche qu'un post encore « à valider », à la même révision.
     const current = await trx
@@ -309,7 +296,7 @@ export async function applyHook(db: Database, userId: string, postId: string, in
   const post = await loadEditable(db, userId, postId);
   const paragraphs = post.body.split(/\n\s*\n/);
   // VAL-03 : une accroche ne doit pas faire disparaître un marqueur sans que la personne l'ait traité.
-  if (hasBlockingMarkers(paragraphs[0] ?? '')) throw new RefusedError('blocking_markers', 'Le premier paragraphe contient [À COMPLÉTER] ou [À VÉRIFIER] : traitez-le avant de changer l’accroche.');
+  if (hasBlockingMarkers((paragraphs[0] ?? '').normalize('NFC'))) throw new RefusedError('blocking_markers', 'Le premier paragraphe contient [À COMPLÉTER] ou [À VÉRIFIER] : traitez-le avant de changer l’accroche.');
   const body = [hook, ...paragraphs.slice(1)].join('\n\n');
   if (characterCount(body) > LINKEDIN_MAX_CHARACTERS) throw new RefusedError('body_too_long', `Le texte dépasserait ${LINKEDIN_MAX_CHARACTERS} caractères (limite LinkedIn).`);
   await asUser(db, userId, async (trx) => {

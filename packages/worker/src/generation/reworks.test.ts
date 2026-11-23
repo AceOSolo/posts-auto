@@ -1,7 +1,7 @@
 import { FakeModel, ModelError } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
-import { editPostText } from '@posts-auto/services';
+import { REWORK_MARKER_LOST, editPostText, reworkNotice } from '@posts-auto/services';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GuardedModel } from './ai-guard.ts';
 import { REWORK_MAX_ATTEMPTS, REWORK_RETRY_MINUTES, runReworkTick } from './reworks.ts';
@@ -147,6 +147,54 @@ describe('limites', () => {
     const outcome = await editPostText(db, holder, id, 'Texte corrigé par le titulaire, avec un exemple concret.', NOW);
     expect(outcome.status).toBe('a_valider');
     expect(await post(id)).toMatchObject({ status: 'a_valider', rework_attempts: 0 });
+  });
+
+  describe('un marqueur ne disparaît que par une action humaine (VAL-03)', () => {
+    const MARKED = `Webinaire gratuit le [À COMPLÉTER : date].\n\n${'Un texte utile pour le lecteur du post. '.repeat(12)}\n\nVotre avis ?`;
+    const redraft = (body: string) => ({ body, summary: 'Reprise', sourcesUsed: [], missingInformation: [], ignoredInstructions: [] });
+
+    it('une reprise qui remplace le marqueur par une date inventée est écartée : texte conservé, titulaire prévenu', async () => {
+      const id = await decided('modif', 'Plus direct', { body: MARKED, scheduled_at: paris('2026-11-30T12:00'), week_start: '2026-11-30' });
+      const invented = MARKED.replace('[À COMPLÉTER : date]', '12 janvier');
+      const model = new FakeModel((call) => (call.purpose === 'verify' ? { issues: [] } : redraft(invented)));
+      await runReworkTick({ db, model, clock: () => NOW });
+      expect(await successor(id)).toBeUndefined();
+      expect(model.calls.map((c) => c.purpose)).toEqual(['rework', 'verify', 'rewrite', 'verify']);
+      expect(await post(id)).toMatchObject({ status: 'modif', rework_attempts: REWORK_MAX_ATTEMPTS, rework_retry_at: null, last_error: REWORK_MARKER_LOST });
+      const body = await asSystem(db, (trx) => trx.selectFrom('posts as p').innerJoin('post_versions as v', 'v.id', 'p.current_version_id').select('v.body').where('p.id', '=', id).executeTakeFirstOrThrow());
+      expect(body.body).toContain('[À COMPLÉTER : date]');
+      const notes = await asSystem(db, (trx) => trx.selectFrom('notifications').select(['user_id', 'payload']).where('kind', '=', 'reprise_manuelle').execute());
+      expect(notes.filter((n) => (n.payload as { postId?: string }).postId === id).map((n) => n.user_id)).toContain(holder);
+      expect((await runReworkTick({ db, model: new FakeModel(), clock: () => new Date(NOW.getTime() + 86_400_000) })).reworked).not.toContain(id);
+    });
+
+    it('une reprise qui garde le marqueur passe, y compris au second essai', async () => {
+      const id = await decided('modif', 'Plus direct', { body: MARKED, scheduled_at: paris('2026-12-01T12:00'), week_start: '2026-11-30' });
+      const kept = MARKED.replace('Un texte utile', 'Un texte direct');
+      let writes = 0;
+      const model = new FakeModel((call) => {
+        if (call.purpose === 'verify') return { issues: [] };
+        writes += 1;
+        return redraft(writes === 1 ? kept.replace('[À COMPLÉTER : date]', '12 janvier') : kept);
+      });
+      await runReworkTick({ db, model, clock: () => NOW });
+      expect((await successor(id))?.body).toContain('[À COMPLÉTER : date]');
+    });
+
+    it('une reprise après refus change de sujet : le marqueur de l’ancien texte n’est pas exigé', async () => {
+      const id = await decided('refuse', 'sujet_non_pertinent', { body: MARKED, scheduled_at: paris('2026-12-02T12:00'), week_start: '2026-11-30' });
+      await runReworkTick({ db, model: new FakeModel(), clock: () => NOW });
+      expect(await successor(id)).toMatchObject({ status: 'a_valider', version_no: 2 });
+    });
+  });
+
+  it('l’écran traduit l’échec d’une reprise : ni code du fournisseur, ni promesse après le dernier essai', () => {
+    const raw = 'Requête refusée par le fournisseur d’IA (HTTP 400).';
+    expect(reworkNotice({ lastError: raw, attempts: REWORK_MAX_ATTEMPTS, retryAt: null })).toBe('L’IA n’a pas pu appliquer la modification demandée. Corrigez le texte vous-même : le post repassera à valider.');
+    expect(reworkNotice({ lastError: raw, attempts: 2, retryAt: NOW })).toMatch(/reprise automatiquement/);
+    expect(reworkNotice({ lastError: REWORK_MARKER_LOST, attempts: REWORK_MAX_ATTEMPTS, retryAt: null })).toBe(REWORK_MARKER_LOST);
+    // Ancienne erreur de publication d'un post revenu en validation, puis à modifier.
+    expect(reworkNotice({ lastError: 'LinkedIn indisponible', attempts: 0, retryAt: null })).toBeNull();
   });
 
   it('une correction humaine pendant la reprise prime : la reprise n’écrase rien', async () => {

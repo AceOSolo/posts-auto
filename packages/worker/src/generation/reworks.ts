@@ -13,7 +13,7 @@
  *   échouent, le titulaire est prévenu : il peut corriger le texte lui-même, ce qui ramène le
  *   post « à valider ». Pendant une suspension de l'IA, la reprise attend sans consommer d'essai.
  */
-import { ModelError, PROMPT_VERSION, type BriefDocument, type PostBrief, asDocument, extractLinks, inlineLabel, renderBrief, renderReworkBrief, writePost } from '@posts-auto/ai';
+import { MarkerLossError, ModelError, PROMPT_VERSION, type BriefDocument, type PostBrief, asDocument, extractLinks, inlineLabel, renderBrief, renderReworkBrief, writePost } from '@posts-auto/ai';
 import {
   ABANDON_REASONS,
   type AbandonReason,
@@ -27,7 +27,7 @@ import {
   subjectOrigin,
 } from '@posts-auto/core';
 import { type Tx, asSystem, weekStartOf } from '@posts-auto/db';
-import { currentEditorialLine, offerItems, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
+import { REWORK_DELAYED, REWORK_MARKER_LOST, currentEditorialLine, offerItems, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { notify } from '../notifications/recipients.ts';
 import { storeVisual } from '../visuals/prepare.ts';
@@ -337,6 +337,8 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       externalContents: [...documents.map((d) => d.content), ...(post.status === 'modif' ? [post.decision_note ?? ''] : []), ...(post.origin === 'external_source' ? [post.source_note ?? ''] : [])],
       otherPosts,
       allowedLinks,
+      // VAL-03 : même sujet, même texte de départ. Un autre sujet (après refus) ne reprend pas ce texte.
+      ...(post.status === 'modif' && { keepMarkersOf: post.body }),
     });
     // 1c : reprise « à modifier » → le visuel reprend les nouveaux mots, avec sa photo et son
     // modèle (aucune nouvelle image) ; reprise après refus → autre sujet, nouveau visuel.
@@ -416,7 +418,15 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
     const message = error instanceof Error ? error.message : String(error);
     // Suspension de l'IA : la reprise attend sa levée, sans consommer d'essai.
     if (error instanceof ModelError && error.suspendsTasks) {
-      await asSystem(db, (trx) => trx.updateTable('posts').set({ rework_lease_until: null, last_error: message }).where('id', '=', postId).execute());
+      await asSystem(db, (trx) => trx.updateTable('posts').set({ rework_lease_until: null, last_error: REWORK_DELAYED }).where('id', '=', postId).execute());
+      return 'retrying';
+    }
+    // VAL-03 : la version de l'IA est écartée, le texte et son marqueur restent. Seule une personne peut compléter.
+    if (error instanceof MarkerLossError) {
+      await asSystem(db, async (trx) => {
+        await trx.updateTable('posts').set({ rework_lease_until: null, rework_attempts: REWORK_MAX_ATTEMPTS, rework_retry_at: null, last_error: REWORK_MARKER_LOST }).where('id', '=', postId).execute();
+        await notifyEditors(trx, post, 'reprise_manuelle', { postId: post.id, accountName, reason: REWORK_MARKER_LOST, panne: true }, await accountPeople(trx, post.account_id));
+      });
       return 'retrying';
     }
     const attempts = post.rework_attempts + 1;
@@ -429,7 +439,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
         .set({ rework_lease_until: null, rework_attempts: retryable ? attempts : REWORK_MAX_ATTEMPTS, rework_retry_at: exhausted ? null : addMinutes(clock(), delay), last_error: message })
         .where('id', '=', postId)
         .execute();
-      if (exhausted) await notifyEditors(trx, post, 'reprise_manuelle', { postId: post.id, accountName, reason: message, panne: true }, await accountPeople(trx, post.account_id));
+      if (exhausted) await notifyEditors(trx, post, 'reprise_manuelle', { postId: post.id, accountName, reason: 'L’IA n’a pas pu appliquer la modification demandée.', panne: true }, await accountPeople(trx, post.account_id));
     });
     return 'retrying';
   }

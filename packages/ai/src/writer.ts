@@ -13,10 +13,12 @@ import {
   LINKEDIN_MAX_CHARACTERS,
   characterCount,
   checkPostText,
+  findBlockingMarkers,
   findRepeatedSentences,
 } from '@posts-auto/core';
 import { z } from 'zod';
 import { detectInjection } from './injection.ts';
+import { MarkerLossError, lostMarkers } from './marker-guard.ts';
 import type { ModelUsage, Purpose, TextModel } from './model.ts';
 import { VERIFIER_SYSTEM, WRITER_SYSTEM, renderRewriteTask, renderVerifyTask } from './prompts.ts';
 
@@ -66,6 +68,11 @@ export interface WriteRequest {
    * contexte du compte. Un lien trouvé seulement dans un article externe n'en fait pas partie.
    */
   readonly allowedLinks?: readonly string[];
+  /**
+   * VAL-03 : texte existant que l'IA réécrit (retouche, reprise). Chacun de ses marqueurs doit
+   * se retrouver dans le résultat, sinon `writePost` lève `MarkerLossError`.
+   */
+  readonly keepMarkersOf?: string;
 }
 
 export interface WriteReport {
@@ -128,8 +135,13 @@ export function withReviewMarker(body: string, problems: readonly string[]): str
   const summary = problems.join(' ; ').replace(/[[\]]/g, '');
   const marker = `[À VÉRIFIER : ${summary.length > MARKER_MAX ? `${summary.slice(0, MARKER_MAX - 1)}…` : summary}]`;
   const room = LINKEDIN_MAX_CHARACTERS - characterCount(marker) - 2;
-  const text = characterCount(body) > room ? [...body].slice(0, room - 1).join('') + '…' : body;
-  return `${marker}\n\n${text}`;
+  if (characterCount(body) <= room) return `${marker}\n\n${body}`;
+  // Texte coupé pour tenir : les marqueurs qui tomberaient dans la coupe restent, en tête.
+  const markers = findBlockingMarkers(body.normalize('NFC')).map((m) => m.text);
+  const reserved = markers.length === 0 ? 0 : characterCount(markers.join('\n')) + 2;
+  const cut = `${[...body].slice(0, Math.max(0, room - reserved - 1)).join('')}…`;
+  const lost = lostMarkers(body, cut);
+  return [marker, ...(lost.length > 0 ? [lost.join('\n')] : []), cut].join('\n\n');
 }
 
 export async function writePost(model: TextModel, request: WriteRequest): Promise<WriteOutcome> {
@@ -139,13 +151,16 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
   const suspicious = new Set(request.externalContents.flatMap(detectInjection));
   const checks = request.allowedLinks === undefined ? request : { ...request, allowedLinks: [...request.allowedLinks, ...extractLinks(request.context)] };
 
+  const toKeep = request.keepMarkersOf ?? '';
+
   const review = async (draft: Draft): Promise<{ blocking: string[]; warnings: string[] }> => {
     const measured = measurableProblems(draft.body, checks);
+    const erased = lostMarkers(toKeep, draft.body).map((marker) => `Marqueur retiré : recopie « ${marker} » tel quel, sans le remplacer.`);
     const verified = await model.call({ purpose: 'verify', system: VERIFIER_SYSTEM, context: request.context, task: renderVerifyTask(request.task, draft.body), schema: ReviewSchema });
     record('verify', verified);
     for (const issue of verified.value.issues) if (issue.kind === 'consigne_suivie') suspicious.add(issue.excerpt.slice(0, 200));
     const reviewed = verified.value.issues.filter((i) => i.blocking).map((i) => `${i.explanation} (« ${i.excerpt.slice(0, 120)} »)`);
-    return { blocking: [...measured.blocking, ...reviewed], warnings: measured.warnings };
+    return { blocking: [...erased, ...measured.blocking, ...reviewed], warnings: measured.warnings };
   };
 
   const first = await model.call({ purpose: request.purpose, system: WRITER_SYSTEM, context: request.context, task: request.task, schema: DraftSchema });
@@ -165,13 +180,18 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
       schema: DraftSchema,
     });
     record('rewrite', second);
-    draft = second.value;
-    for (const instruction of draft.ignoredInstructions) suspicious.add(instruction.slice(0, 200));
-    checked = await review(draft);
+    for (const instruction of second.value.ignoredInstructions) suspicious.add(instruction.slice(0, 200));
+    // Le second essai corrige : il ne fait pas disparaître un marqueur posé par le premier.
+    if (lostMarkers(draft.body, second.value.body).length === 0) {
+      draft = second.value;
+      checked = await review(draft);
+    }
   }
 
   const remaining = checked.blocking;
   const body = remaining.length > 0 ? withReviewMarker(draft.body, remaining) : draft.body;
+  const erased = lostMarkers(toKeep, body);
+  if (erased.length > 0) throw new MarkerLossError(erased);
   return {
     body,
     summary: draft.summary.trim().slice(0, 300) || 'Sujet non résumé',
