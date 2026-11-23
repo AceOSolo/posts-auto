@@ -85,7 +85,7 @@ describe('conseil dâ€™un compte, lu dans la base', () => {
     member = await createUser(db, 'membre-moments');
     outsider = await createUser(db, 'etranger-moments');
     await addMember(db, workspaceId, member, 'viewer');
-    accountId = await createAccount(db, workspaceId);
+    accountId = await createAccount(db, workspaceId, { kind: 'page' });
     const plan: [Date, number][] = [
       [at(0), 40],
       [at(7), 40],

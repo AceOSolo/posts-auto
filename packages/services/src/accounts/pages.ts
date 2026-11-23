@@ -8,12 +8,12 @@
  * jeton (liée au compte), comme un profil. Mêmes règles qu'un profil : une page n'appartient
  * qu'à un espace actif (LNK-06), et l'essai gratuit limite le nombre de comptes (ONB-06).
  *
- * Réservé à la gestion du contenu de l'espace (matrice 3.3).
+ * Réservé au propriétaire et aux administrateurs de l'espace (matrice 3.3).
  */
 import { addMinutes } from '@posts-auto/core';
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth, type LinkedInPages, PAGE_PUBLISH_SCOPE } from '@posts-auto/linkedin';
-import { canManageContent, workspaceRole } from '../access.ts';
+import { canManageAccounts, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { TRIAL_MAX_ACCOUNTS, canConnectAccount, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
@@ -36,11 +36,12 @@ export interface PageChoice {
   readonly elsewhere: boolean;
 }
 
-async function requireManager(db: Database, userId: string, workspaceId: string): Promise<void> {
+/** Vérifié avant d'envoyer la personne chez LinkedIn, puis de nouveau à chaque étape. */
+export async function requireCanConnectPages(db: Database, userId: string, workspaceId: string): Promise<void> {
   await asUser(db, userId, async (trx) => {
     const role = await workspaceRole(trx, userId, workspaceId);
     if (role === null) throw new NotFoundError('Espace');
-    if (!canManageContent(role)) throw new ForbiddenError('connectPages');
+    if (!canManageAccounts(role)) throw new ForbiddenError('connectPages');
   });
 }
 
@@ -51,7 +52,7 @@ export async function startPageConnection(
   input: { readonly userId: string; readonly workspaceId: string; readonly code: string },
   now: Date,
 ): Promise<string> {
-  await requireManager(db, input.userId, input.workspaceId);
+  await requireCanConnectPages(db, input.userId, input.workspaceId);
   const tokens = await deps.oauth.exchangeCode(input.code, now);
   if (!tokens.scopes.includes(PAGE_PUBLISH_SCOPE)) {
     throw new RefusedError('publication_pages_non_autorisee', 'La permission de publier au nom des pages n’a pas été accordée sur LinkedIn.');
@@ -92,7 +93,7 @@ export async function startPageConnection(
 
 /** Pages proposées, pour l'écran de choix ; null si l'attente a expiré ou n'est pas à cette personne. */
 export async function pendingPageConnection(db: Database, userId: string, workspaceId: string, pendingId: string, now: Date): Promise<PageChoice[] | null> {
-  await requireManager(db, userId, workspaceId);
+  await requireCanConnectPages(db, userId, workspaceId);
   return asSystem(db, async (trx) => {
     const pending = await trx
       .selectFrom('page_connections')
@@ -125,7 +126,7 @@ export async function confirmPageConnection(
   input: { readonly userId: string; readonly workspaceId: string; readonly pendingId: string; readonly urns: readonly string[] },
   now: Date,
 ): Promise<number> {
-  await requireManager(db, input.userId, input.workspaceId);
+  await requireCanConnectPages(db, input.userId, input.workspaceId);
   if (input.urns.length === 0) throw new RefusedError('aucune_page_choisie', 'Cochez au moins une page.');
   return asSystem(db, async (trx) => {
     const pending = await trx

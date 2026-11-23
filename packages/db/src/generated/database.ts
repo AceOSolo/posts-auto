@@ -248,6 +248,15 @@ export interface EditorialLines {
   workspace_id: string;
 }
 
+export interface EmailChangeRequests {
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  new_email: string;
+  token_hash: string;
+  used_at: Timestamp | null;
+  user_id: string;
+}
+
 export interface EventAccounts {
   account_id: string;
   event_id: string;
@@ -424,7 +433,13 @@ export interface OfferItems {
 }
 
 export interface Organizations {
+  closure_previous_status: string | null;
+  closure_requested_by: string | null;
   created_at: Generated<Timestamp>;
+  erasure_due_at: Timestamp | null;
+  erasure_last_notice_at: Timestamp | null;
+  erasure_notices: Generated<string[]>;
+  erasure_reason: string | null;
   id: Generated<string>;
   kind: string;
   name: string;
@@ -710,6 +725,8 @@ export interface SignupRequests {
   org_kind: string;
   org_name: string;
   requested_ip: string | null;
+  terms_accepted_at: Timestamp | null;
+  terms_version: string | null;
   token_hash: string;
   used_at: Timestamp | null;
 }
@@ -821,6 +838,17 @@ export interface Templates {
   workspace_id: string;
 }
 
+export interface TermsAcceptances {
+  accepted_at: Timestamp;
+  context: string;
+  document: string;
+  id: Generated<Int8>;
+  ip: string | null;
+  org_id: string | null;
+  user_id: string | null;
+  version: string;
+}
+
 export interface TotpRecoveryCodes {
   code_hash: string;
   used_at: Timestamp | null;
@@ -836,6 +864,9 @@ export interface UsageAlerts {
 
 export interface Users {
   created_at: Generated<Timestamp>;
+  deletion_due_at: Timestamp | null;
+  deletion_notices: Generated<string[]>;
+  deletion_paused_accounts: Generated<string[]>;
   email: string;
   full_name: string | null;
   id: Generated<string>;
@@ -848,6 +879,8 @@ export interface UserTotp {
   confirmed_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   last_step: Generated<Int8>;
+  pending_created_at: Timestamp | null;
+  pending_secret_encrypted: Buffer | null;
   secret_encrypted: Buffer;
   user_id: string;
 }
@@ -900,6 +933,10 @@ export interface Workspaces {
   branding: Json | null;
   company_size: string | null;
   created_at: Generated<Timestamp>;
+  deletion_due_at: Timestamp | null;
+  deletion_notices: Generated<string[]>;
+  deletion_previous_status: string | null;
+  deletion_requested_by: string | null;
   generation_cron: Generated<string>;
   generation_requested_at: Timestamp | null;
   holidays_calendar: Generated<string>;
@@ -940,6 +977,7 @@ export interface DB {
   content_sources: ContentSources;
   demo_requests: DemoRequests;
   editorial_lines: EditorialLines;
+  email_change_requests: EmailChangeRequests;
   event_accounts: EventAccounts;
   events: Events;
   gallery_entries: GalleryEntries;
@@ -984,6 +1022,7 @@ export interface DB {
   subscriptions: Subscriptions;
   support_grants: SupportGrants;
   templates: Templates;
+  terms_acceptances: TermsAcceptances;
   totp_recovery_codes: TotpRecoveryCodes;
   usage_alerts: UsageAlerts;
   user_totp: UserTotp;

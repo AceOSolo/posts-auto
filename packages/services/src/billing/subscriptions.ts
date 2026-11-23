@@ -88,7 +88,8 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
     const sub = await trx.selectFrom('subscriptions as s').innerJoin('plans as p', 'p.key', 's.plan_key').selectAll('s').select('p.name as plan_name').where('s.org_id', '=', orgId).executeTakeFirst();
     const plans = await trx.selectFrom('plans').selectAll().where('active', '=', true).orderBy('position').execute();
     const packs = await trx.selectFrom('quota_pack_offers').selectAll().where('active', '=', true).orderBy('key').execute();
-    const workspaces = await trx.selectFrom('workspaces').select(['id', 'name']).where('org_id', '=', orgId).orderBy('created_at').execute();
+    // ROL-02 : hors propriétaire, on ne voit que son espace, jamais le nom ni l'usage des autres clients.
+    const workspaces = await trx.selectFrom('workspaces').select(['id', 'name']).where('org_id', '=', orgId).$if(!owner, (q) => q.where('id', '=', workspaceId)).orderBy('created_at').execute();
     const usage: WorkspaceUsage[] = [];
     for (const w of workspaces) {
       const accounts = await trx
@@ -113,7 +114,8 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
               planName: sub.plan_name,
               status: sub.status,
               interval: sub.billing_interval as 'month' | 'year',
-              quantity: sub.quantity,
+              // Hors propriétaire : la quantité totale révélerait la taille des autres clients.
+              quantity: owner ? sub.quantity : usage.reduce((total, u) => total + u.accounts, 0),
               periodEnd: sub.current_period_end,
               cancelAtPeriodEnd: sub.cancel_at_period_end,
               overagePolicy: sub.overage_policy as 'suspend' | 'packs',
@@ -133,7 +135,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
       })),
       packs: packs.map((p) => ({ key: p.key, name: p.name, available: p.stripe_price !== null, priceCents: p.price_cents })),
       usage,
-      billableAccounts: await billableAccounts(trx, orgId),
+      billableAccounts: owner ? await billableAccounts(trx, orgId) : usage.reduce((total, u) => total + u.accounts, 0),
     };
   });
 }
@@ -372,39 +374,6 @@ export async function dueDunningNotices(db: Database, now: Date): Promise<Dunnin
       notices.push({ orgId: sub.org_id, step: step.key, ownerIds: owners.map((o) => o.user_id) });
     }
     return notices;
-  });
-}
-
-/** FAC-06 : données conservées 90 jours après la suspension, puis supprimées. */
-export const SUSPENDED_DATA_RETENTION_DAYS = 90;
-
-/**
- * Supprime les organisations suspendues pour impayé depuis plus de 90 jours (tout part en
- * cascade). Renvoie les fichiers de médias à effacer, que l'appelant supprime du stockage.
- */
-export async function purgeExpiredSuspensions(db: Database, now: Date): Promise<{ readonly orgId: string; readonly orgName: string; readonly storageKeys: readonly string[] }[]> {
-  const limit = new Date(now.getTime() - (UNPAID_SUSPENSION_DAYS + SUSPENDED_DATA_RETENTION_DAYS) * 86_400_000);
-  return asSystem(db, async (trx) => {
-    const doomed = await trx
-      .selectFrom('subscriptions as s')
-      .innerJoin('organizations as o', 'o.id', 's.org_id')
-      .select(['o.id', 'o.name'])
-      .where('o.status', '=', 'suspended')
-      .where('s.status', 'in', ['past_due', 'unpaid', 'canceled'])
-      .where('s.past_due_since', '<=', limit)
-      .execute();
-    const purged: { orgId: string; orgName: string; storageKeys: string[] }[] = [];
-    for (const org of doomed) {
-      const media = await trx
-        .selectFrom('media_assets as m')
-        .innerJoin('workspaces as w', 'w.id', 'm.workspace_id')
-        .select('m.storage_key')
-        .where('w.org_id', '=', org.id)
-        .execute();
-      await trx.deleteFrom('organizations').where('id', '=', org.id).execute();
-      purged.push({ orgId: org.id, orgName: org.name, storageKeys: media.map((m) => m.storage_key) });
-    }
-    return purged;
   });
 }
 

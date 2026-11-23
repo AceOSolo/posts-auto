@@ -16,7 +16,7 @@ const media = new MemoryMediaStore();
 
 beforeAll(async () => {
   db = await openTestDatabase();
-  const request = await requestSignup(db, { email: 'factu@exemple.fr', fullName: 'Factu', orgName: 'Factu SARL', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'factu@exemple.fr', fullName: 'Factu', orgName: 'Factu SARL', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');

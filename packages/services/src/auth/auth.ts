@@ -17,6 +17,8 @@ import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { sql } from 'kysely';
 
 export const LOGIN_LINK_TTL_MINUTES = 15;
+/** Une invitation attend souvent plusieurs jours avant d'être ouverte. */
+export const INVITATION_LINK_DAYS = 7;
 export const LOGIN_LINKS_PER_WINDOW = 5;
 export const LOGIN_RATE_WINDOW_MINUTES = 15;
 export const SESSION_TTL_DAYS = 30;
@@ -70,6 +72,35 @@ export async function requestLoginLink(db: Database, rawEmail: string, now: Date
       .values({ token_hash: hashToken(token), email, expires_at: expiresAt, created_at: now, requested_ip: ip ?? null })
       .execute();
     return user === undefined ? { kind: 'silent' } : { kind: 'send', email, token, expiresAt };
+  });
+}
+
+export type InvitationLink =
+  | { readonly kind: 'send'; readonly token: string; readonly expiresAt: Date; readonly validDays: number | null }
+  | { readonly kind: 'rate_limited' };
+
+/**
+ * Lien joint à une invitation. Valable 7 jours pour une personne qui ne s'est jamais connectée ;
+ * une personne qui a déjà un compte actif reçoit un lien de connexion ordinaire de 15 minutes
+ * (un lien long ne doit pas ouvrir un compte déjà en service).
+ */
+export async function issueInvitationLink(db: Database, rawEmail: string, now: Date): Promise<InvitationLink> {
+  const email = normalizeEmail(rawEmail);
+  if (email === null) return { kind: 'rate_limited' };
+  return asSystem(db, async (trx) => {
+    const recent = await trx
+      .selectFrom('login_tokens')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('email', '=', email)
+      .where('created_at', '>', addMinutes(now, -LOGIN_RATE_WINDOW_MINUTES))
+      .executeTakeFirstOrThrow();
+    if (Number(recent.n) >= LOGIN_LINKS_PER_WINDOW) return { kind: 'rate_limited' };
+    const user = await trx.selectFrom('users').select('last_login_at').where('email', '=', email).executeTakeFirstOrThrow();
+    const firstVisit = user.last_login_at === null;
+    const token = newToken();
+    const expiresAt = addMinutes(now, firstVisit ? INVITATION_LINK_DAYS * 24 * 60 : LOGIN_LINK_TTL_MINUTES);
+    await trx.insertInto('login_tokens').values({ token_hash: hashToken(token), email, expires_at: expiresAt, created_at: now }).execute();
+    return { kind: 'send', token, expiresAt, validDays: firstVisit ? INVITATION_LINK_DAYS : null };
   });
 }
 

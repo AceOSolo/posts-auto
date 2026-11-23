@@ -7,9 +7,9 @@
  * l'identité de la personne (RLS), puis l'écriture des jetons se fait en contexte système.
  */
 import { AUTO_VALIDATION_REASON, type Actor, applyPostCommand } from '@posts-auto/core';
-import { type Database, asSystem, asUser } from '@posts-auto/db';
+import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth } from '@posts-auto/linkedin';
-import { loadAccess } from '../access.ts';
+import { canConnectOwnProfile, loadAccess, workspaceRole } from '../access.ts';
 import { TRIAL_MAX_ACCOUNTS, canConnectAccount, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
@@ -38,17 +38,28 @@ export interface ConnectedAccount {
   readonly reconnected: boolean;
 }
 
+/**
+ * Matrice 3.3 : un lecteur ne connecte pas de compte (il deviendrait facturable). Il garde le
+ * droit de renouveler un profil dont il est déjà titulaire.
+ */
+export async function requireCanConnectProfile(db: Database, userId: string, workspaceId: string): Promise<void> {
+  await asUser(db, userId, async (trx) => {
+    const role = await workspaceRole(trx, userId, workspaceId);
+    if (role === null) throw new NotFoundError('Espace');
+    if (canConnectOwnProfile(role)) return;
+    const held = await trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspaceId).where('holder_user_id', '=', userId).where('kind', '=', 'profile').executeTakeFirst();
+    if (held === undefined) throw new ForbiddenError('connectProfile');
+  });
+}
+
 export async function connectProfile(
   db: Database,
   deps: { readonly oauth: LinkedInOAuth; readonly cipher: TokenEncryptor },
   input: ConnectProfileInput,
   now: Date,
 ): Promise<ConnectedAccount> {
-  // La personne doit appartenir à l'espace (vérifié sous son identité, avant tout appel à LinkedIn).
-  const visible = await asUser(db, input.userId, (trx) =>
-    trx.selectFrom('workspaces').select('id').where('id', '=', input.workspaceId).executeTakeFirst(),
-  );
-  if (visible === undefined) throw new NotFoundError('Espace');
+  // Droit vérifié sous l'identité de la personne, avant tout appel à LinkedIn.
+  await requireCanConnectProfile(db, input.userId, input.workspaceId);
 
   const tokens = await deps.oauth.exchangeCode(input.code, now);
   if (!tokens.scopes.includes('w_member_social')) {
@@ -184,6 +195,31 @@ export async function connectProfile(
 }
 
 const DISCONNECTED_REASON = 'Compte LinkedIn déconnecté : nouvelle validation nécessaire après reconnexion (LNK-05)';
+const PENDING_STATUSES = ['brouillon', 'a_valider', 'modif', 'refuse', 'valide'] as const;
+
+/**
+ * Coupe un compte dont le titulaire n'est plus là, dans la transaction système de l'appelant :
+ * jeton supprimé, consentements retirés, posts non partis sortis du circuit. Un post déjà en
+ * cours d'envoi à LinkedIn n'est pas interrompu. Renvoie le nombre de posts retirés.
+ */
+export async function stopAccountInTx(trx: Tx, workspaceId: string, accountId: string, details: string, now: Date): Promise<number> {
+  await trx.deleteFrom('social_tokens').where('account_id', '=', accountId).execute();
+  await trx.updateTable('social_accounts').set({ status: 'revoked' }).where('id', '=', accountId).execute();
+  await trx.updateTable('account_consents').set({ revoked_at: now }).where('account_id', '=', accountId).where('revoked_at', 'is', null).execute();
+  const pending = await trx.selectFrom('posts').select(['id', 'status']).where('account_id', '=', accountId).where('status', 'in', [...PENDING_STATUSES]).forUpdate().execute();
+  let withdrawn = 0;
+  for (const post of pending) {
+    const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, { type: 'abandon', reason: 'compte_deconnecte', details }, { kind: 'system' }, now);
+    if (!result.ok) continue;
+    await trx.updateTable('posts').set({ status: result.status }).where('id', '=', post.id).execute();
+    await trx
+      .insertInto('post_status_history')
+      .values({ workspace_id: workspaceId, post_id: post.id, from_status: result.change.from, to_status: result.change.to, actor_kind: 'system', reason: result.change.reason, at: now })
+      .execute();
+    withdrawn += 1;
+  }
+  return withdrawn;
+}
 
 /** LNK-05 : jeton supprimé, compte révoqué, consentements retirés, posts validés repassés « à valider ». */
 export async function disconnectAccount(db: Database, userId: string, accountId: string, now: Date): Promise<void> {

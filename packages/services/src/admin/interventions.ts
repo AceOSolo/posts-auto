@@ -114,6 +114,26 @@ export async function suspendOrganization(db: Database, adminId: string, orgId: 
   });
 }
 
+/**
+ * Personne qui a perdu son téléphone et ses codes de secours : le support retire sa double
+ * authentification, après vérification de son identité. Ses sessions sont fermées ; elle la
+ * remettra en place à la prochaine connexion. L'intervention est inscrite au journal du client.
+ */
+export async function resetMfaBySupport(db: Database, adminId: string, orgId: string, userId: string, reason: string, now: Date): Promise<void> {
+  await requirePlatformAdmin(db, adminId);
+  const text = reason.trim();
+  if (text.length < 3 || text.length > 500) throw new RefusedError('motif_mfa_requis', 'Indiquez comment l’identité a été vérifiée (3 à 500 caractères).');
+  await asSystem(db, async (trx) => {
+    const owner = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', orgId).where('user_id', '=', userId).executeTakeFirst();
+    const member = await trx.selectFrom('workspace_members as m').innerJoin('workspaces as w', 'w.id', 'm.workspace_id').select('m.user_id').where('w.org_id', '=', orgId).where('m.user_id', '=', userId).executeTakeFirst();
+    if (owner === undefined && member === undefined) throw new NotFoundError('Personne');
+    await trx.deleteFrom('user_totp').where('user_id', '=', userId).execute();
+    await trx.deleteFrom('totp_recovery_codes').where('user_id', '=', userId).execute();
+    await trx.updateTable('sessions').set({ revoked_at: now }).where('user_id', '=', userId).where('revoked_at', 'is', null).execute();
+    await adminAudit(trx, { orgId, workspaceId: null, adminId, action: 'support.double_authentification_reinitialisee', entity: 'user', entityId: userId, details: { reason: text }, at: now });
+  });
+}
+
 /** Lève la suspension de l'éditeur. Un impayé en cours continue de s'appliquer. */
 export async function reactivateOrganization(db: Database, adminId: string, orgId: string, now: Date): Promise<void> {
   await requirePlatformAdmin(db, adminId);

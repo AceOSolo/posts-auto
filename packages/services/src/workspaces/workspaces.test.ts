@@ -11,7 +11,7 @@ let db: Database;
 const NOW = new Date('2026-11-20T10:00:00Z');
 
 async function signup(email: string, orgKind: 'entreprise' | 'agence') {
-  const request = await requestSignup(db, { email, fullName: email, orgName: `Org ${email}`, orgKind }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email, fullName: email, orgName: `Org ${email}`, orgKind }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');
@@ -33,7 +33,7 @@ describe('espaces de l’organisation (agences)', () => {
     const list = await listOrgWorkspaces(db, agency.userId, agency.workspaceId);
     expect(list).toMatchObject({ orgKind: 'agence', maxWorkspaces: null, canCreate: true });
     expect(list.workspaces.map((w) => w.name)).toEqual(['Boulangerie Martin', 'Premier client']);
-    expect(await ownedOrganizations(db, agency.userId)).toEqual([{ orgId: agency.orgId, kind: 'agence', workspaceId: agency.workspaceId }]);
+    expect(await ownedOrganizations(db, agency.userId)).toMatchObject([{ orgId: agency.orgId, kind: 'agence', workspaceId: agency.workspaceId }]);
 
     // Une personne invitée dans un espace client ne voit pas les autres.
     await inviteMember(db, agency.userId, client, { email: 'client-martin@exemple.fr', role: 'admin' }, NOW);

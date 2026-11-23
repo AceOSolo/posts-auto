@@ -16,6 +16,7 @@ import { type Database, asSystem } from '@posts-auto/db';
 import { LOGIN_LINKS_PER_WINDOW, LOGIN_RATE_WINDOW_MINUTES, type SessionGrant, hashToken, newToken, normalizeEmail, openSession, requestLoginLink } from '../auth/auth.ts';
 import { audit, cleanText } from '../audit.ts';
 import { workspaceDefaults } from '../admin/platform.ts';
+import { SIGNUP_TERMS_VERSION, recordTermsAcceptance } from '../rgpd/terms.ts';
 
 export const SIGNUP_LINK_TTL_MINUTES = 60;
 export const SIGNUPS_PER_IP_PER_HOUR = 10;
@@ -29,6 +30,8 @@ export interface SignupInput {
   readonly fullName: string;
   readonly orgName: string;
   readonly orgKind: string;
+  /** Case « J'accepte les CGU et les CGV », cochée par la personne. */
+  readonly termsAccepted: boolean;
 }
 
 export type SignupRequest =
@@ -38,7 +41,7 @@ export type SignupRequest =
   | { readonly kind: 'login'; readonly email: string; readonly token: string }
   | { readonly kind: 'rate_limited' }
   /** Champ manquant ou invalide. */
-  | { readonly kind: 'invalid'; readonly field: 'email' | 'nom' | 'organisation' | 'type' };
+  | { readonly kind: 'invalid'; readonly field: 'email' | 'nom' | 'organisation' | 'type' | 'conditions' };
 
 export async function requestSignup(db: Database, input: SignupInput, now: Date, ip?: string): Promise<SignupRequest> {
   const email = normalizeEmail(input.email);
@@ -48,6 +51,7 @@ export async function requestSignup(db: Database, input: SignupInput, now: Date,
   const orgName = cleanText(input.orgName, 120);
   if (orgName === null) return { kind: 'invalid', field: 'organisation' };
   if (input.orgKind !== 'entreprise' && input.orgKind !== 'agence') return { kind: 'invalid', field: 'type' };
+  if (input.termsAccepted !== true) return { kind: 'invalid', field: 'conditions' };
 
   const known = await asSystem(db, (trx) => trx.selectFrom('users').select('id').where('email', '=', email).executeTakeFirst());
   if (known !== undefined) {
@@ -72,7 +76,7 @@ export async function requestSignup(db: Database, input: SignupInput, now: Date,
     const expiresAt = addMinutes(now, SIGNUP_LINK_TTL_MINUTES);
     await trx
       .insertInto('signup_requests')
-      .values({ token_hash: hashToken(token), email, full_name: fullName, org_name: orgName, org_kind: input.orgKind as OrgKind, expires_at: expiresAt, requested_ip: ip ?? null, created_at: now })
+      .values({ token_hash: hashToken(token), email, full_name: fullName, org_name: orgName, org_kind: input.orgKind as OrgKind, expires_at: expiresAt, requested_ip: ip ?? null, created_at: now, terms_version: SIGNUP_TERMS_VERSION, terms_accepted_at: now })
       .execute();
     return { kind: 'confirm', email, fullName, token, expiresAt };
   });
@@ -106,7 +110,7 @@ export async function confirmSignup(db: Database, token: string, now: Date, meta
       .where('token_hash', '=', hashToken(token))
       .where('used_at', 'is', null)
       .where('expires_at', '>', now)
-      .returning(['email', 'full_name', 'org_name', 'org_kind'])
+      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_accepted_at', 'requested_ip'])
       .executeTakeFirst();
     if (request === undefined) return { ok: false };
 
@@ -139,6 +143,10 @@ export async function confirmSignup(db: Database, token: string, now: Date, meta
       .returning('id')
       .executeTakeFirstOrThrow();
     await trx.insertInto('workspace_members').values({ workspace_id: workspace.id, user_id: user.id, role: 'admin', created_at: now }).execute();
+    // Preuve d'acceptation : l'accord a été donné à la demande, avant la création du compte.
+    if (request.terms_accepted_at !== null) {
+      await recordTermsAcceptance(trx, { userId: user.id, orgId: org.id, documents: ['cgu', 'cgv'], context: 'inscription', acceptedAt: request.terms_accepted_at, ip: request.requested_ip });
+    }
     const session = await openSession(trx, user.id, now, meta);
     await audit(trx, { workspaceId: workspace.id, actorUserId: user.id, action: 'inscription', entity: 'organization', entityId: org.id, details: { kind: request.org_kind }, at: now });
     return { ok: true, session, workspaceId: workspace.id, created: true };

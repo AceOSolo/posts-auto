@@ -43,7 +43,8 @@ export async function loadAccess(trx: Tx, userId: string, workspaceId: string, a
     .executeTakeFirst();
 
   const role: WorkspaceRole | null = ownership ? 'owner' : ((membership?.role as WorkspaceRole | undefined) ?? null);
-  const relation = account?.holder_user_id === userId ? 'holder' : delegate ? 'delegate' : 'none';
+  // Matrice 3.3 : un lecteur ne valide pas, même s'il a été coché comme délégué.
+  const relation = account?.holder_user_id === userId ? 'holder' : delegate !== undefined && role !== 'viewer' ? 'delegate' : 'none';
   return {
     userId,
     role,
@@ -89,4 +90,29 @@ export function canManageContent(role: WorkspaceRole | null): boolean {
 /** Proposer une idée ou une demande de post : tout le monde, sauf les lecteurs (matrice 3.3). */
 export function canPropose(role: WorkspaceRole | null): boolean {
   return role !== null && role !== 'viewer';
+}
+
+/** Connecter son propre profil LinkedIn (matrice 3.3) : tout membre, sauf les lecteurs. */
+export function canConnectOwnProfile(role: WorkspaceRole | null): boolean {
+  return role !== null && role !== 'viewer';
+}
+
+/** Connecter une page, régler les validateurs, suspendre un compte (matrice 3.3). */
+export function canManageAccounts(role: WorkspaceRole | null): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+/**
+ * Comptes dont la personne peut voir les statistiques (matrice 3.3, règles LinkedIn, section 8.2).
+ *
+ * - Profil personnel : son titulaire et ses validateurs délégués, personne d'autre.
+ * - Page : propriétaire, administrateur, éditeur, lecteur, et les personnes liées à la page.
+ * - Contributeur : uniquement les comptes auxquels il est lié.
+ */
+export async function statsVisibleAccounts(trx: Tx, userId: string, workspaceId: string, role: WorkspaceRole | null): Promise<ReadonlySet<string>> {
+  const accounts = await trx.selectFrom('social_accounts').select(['id', 'kind', 'holder_user_id']).where('workspace_id', '=', workspaceId).execute();
+  const delegated = await trx.selectFrom('account_delegates').select('account_id').where('workspace_id', '=', workspaceId).where('user_id', '=', userId).execute();
+  const delegatedIds = new Set(role === 'viewer' ? [] : delegated.map((row) => row.account_id));
+  const seesPages = role === 'owner' || role === 'admin' || role === 'editor' || role === 'viewer';
+  return new Set(accounts.filter((a) => a.holder_user_id === userId || delegatedIds.has(a.id) || (a.kind === 'page' && seesPages)).map((a) => a.id));
 }

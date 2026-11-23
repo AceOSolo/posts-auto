@@ -28,7 +28,7 @@ beforeAll(async () => {
   await asSystem(db, async (trx) => {
     await trx.insertInto('platform_admins').values({ user_id: admin }).execute();
   });
-  const request = await requestSignup(db, { email: 'client-adm@exemple.fr', fullName: 'Client', orgName: 'Client ADM', orgKind: 'agence' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'client-adm@exemple.fr', fullName: 'Client', orgName: 'Client ADM', orgKind: 'agence' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');

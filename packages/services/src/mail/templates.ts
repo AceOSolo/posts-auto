@@ -85,20 +85,46 @@ export function signupMail(ctx: TemplateContext, url: string): RenderedMail {
   );
 }
 
-/** ONB-07 : invitation dans un espace, avec un lien de connexion (valable 15 minutes). */
-export function invitationMail(ctx: TemplateContext, url: string, workspaceName: string, inviterName: string | null): RenderedMail {
+/** ONB-07 : invitation dans un espace ; `validDays` : durée du lien, null pour un lien de 15 minutes. */
+export function invitationMail(ctx: TemplateContext, url: string, workspaceName: string, inviterName: string | null, validDays: number | null = null): RenderedMail {
   return compose(
     ctx,
     `Invitation : posts LinkedIn de ${workspaceName}`,
     [
       `${inviterName ?? 'Un administrateur'} vous invite à rejoindre l’espace « ${workspaceName} », où sont préparés les posts LinkedIn de votre entreprise.`,
       'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans validation.',
-      'Ce lien de connexion est valable 15 minutes. Passé ce délai, demandez-en un nouveau sur la page de connexion, avec cette adresse e-mail.',
+      validDays === null
+        ? 'Ce lien de connexion est valable 15 minutes. Passé ce délai, demandez-en un nouveau sur la page de connexion, avec cette adresse e-mail.'
+        : `Ce lien est valable ${validDays} jours et ne sert qu’une fois. Passé ce délai, demandez-en un nouveau sur la page de connexion, avec cette adresse e-mail.`,
     ],
     { label: 'Rejoindre l’espace', url },
     null,
   );
 }
+
+/** Confirmation d'une nouvelle adresse e-mail (lien valable 1 heure), envoyée à cette adresse. */
+export function emailChangeMail(ctx: TemplateContext, url: string): RenderedMail {
+  return compose(
+    ctx,
+    'Confirmez votre nouvelle adresse e-mail',
+    ['Pour utiliser cette adresse sur votre compte Rostra, confirmez-la avec le bouton ci-dessous. Le lien est valable une heure et ne sert qu’une fois.', 'Si vous n’avez rien demandé, ignorez cet e-mail : rien ne changera.'],
+    { label: 'Confirmer cette adresse', url },
+    null,
+  );
+}
+
+/** Prévient l'ancienne adresse qu'elle n'est plus celle du compte. */
+export function emailChangedMail(ctx: TemplateContext, newEmail: string): RenderedMail {
+  return compose(
+    ctx,
+    'L’adresse e-mail de votre compte a changé',
+    [`Votre compte Rostra utilise désormais l’adresse ${newEmail}. Vos sessions ont été fermées.`, 'Si vous n’êtes pas à l’origine de ce changement, contactez le support sans attendre.'],
+    null,
+    null,
+  );
+}
+
+const longDate = (iso: unknown): string => (typeof iso === 'string' ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(iso)) : '');
 
 /** E-mail d'une notification enregistrée par les tâches de fond, ou null si ce type ne s'envoie pas par e-mail. */
 export function notificationMail(kind: string, payload: Record<string, unknown>, ctx: TemplateContext): RenderedMail | null {
@@ -239,6 +265,34 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
             billingAction,
             footer,
           );
+    }
+    case 'suppression_programmee': {
+      // Préavis avant une suppression définitive : la date, ce qui disparaît, comment l'éviter.
+      const date = longDate(payload['dueAt']);
+      const scope = payload['scope'];
+      const name = str(payload['name'], 'votre organisation');
+      const reason = payload['reason'];
+      const what = scope === 'compte' ? 'Votre compte et vos données personnelles' : scope === 'espace' ? `L’espace « ${name} » et ses données` : `Les données de « ${name} »`;
+      const why =
+        reason === 'resiliation'
+          ? 'Votre abonnement est terminé. Nous conservons les données 90 jours après la fin de l’abonnement.'
+          : reason === 'essai'
+            ? 'Votre essai gratuit est terminé. Nous conservons les données 90 jours après la fin de l’essai.'
+            : reason === 'impaye'
+              ? 'Votre abonnement est suspendu pour impayé. Nous conservons les données 90 jours après la suspension.'
+              : 'Cette suppression a été demandée depuis Rostra.';
+      const avoid =
+        reason === 'demande'
+          ? 'Vous pouvez l’annuler jusqu’à cette date, et télécharger vos données avant.'
+          : 'Pour les conserver, souscrivez ou réglez votre abonnement avant cette date. Vous pouvez aussi télécharger vos données.';
+      const target = scope === 'compte' ? `${ctx.appUrl}/moi` : scope === 'espace' ? `${ctx.appUrl}/espaces/${encodeURIComponent(workspaceId)}` : reason === 'demande' ? `${ctx.appUrl}/espaces/${encodeURIComponent(workspaceId)}` : `${ctx.appUrl}/abonnement/${encodeURIComponent(workspaceId)}`;
+      return compose(
+        ctx,
+        `Suppression définitive prévue le ${date}`,
+        [`${what} seront définitivement supprimés le ${date}.`, why, avoid],
+        { label: reason === 'demande' ? 'Annuler ou exporter' : 'Conserver mes données', url: target },
+        null,
+      );
     }
     case 'quota_alerte': {
       // FAC-04, RÈG-20 : alerte à 80 %, puis au plafond.

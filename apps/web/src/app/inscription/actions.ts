@@ -20,7 +20,7 @@ export async function requestSignupAction(formData: FormData): Promise<void> {
   const text = (name: string) => String(formData.get(name) ?? '');
   const result = await requestSignup(
     database(),
-    { email: text('email'), fullName: text('nom'), orgName: text('organisation'), orgKind: text('type') },
+    { email: text('email'), fullName: text('nom'), orgName: text('organisation'), orgKind: text('type'), termsAccepted: text('conditions') === 'oui' },
     new Date(),
     await clientIp(),
   );
