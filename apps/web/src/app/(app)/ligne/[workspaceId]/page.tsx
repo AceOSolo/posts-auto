@@ -1,7 +1,8 @@
-import { type EditorialProposal, NotFoundError, type OfferItem, editorialHistory, getEditorialLine, getOnboarding, listOffer, listSources } from '@posts-auto/services';
+import { type EditorialProposal, NotFoundError, type OfferItem, aiPauseFor, editorialHistory, getEditorialLine, getOnboarding, listOffer, listSources } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { AiPaused } from '../../../../components/ai-paused.tsx';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
 import { database, mediaStore } from '../../../../server/context.ts';
@@ -104,7 +105,9 @@ export default async function EditorialLinePage({
   const isEditing = (key: string) => canEdit && (editAll || modifier === key);
   const anyEditing = editAll || isEditing('format') || sections.some((section) => isEditing(section.key));
   const editHref = (key: string) => `/ligne/${workspaceId}?modifier=${key}#champ-${key}`;
-  const showProposer = canEdit && proposal === null && (proposer === '1' || line.version === 0);
+  const aiPause = canEdit ? await aiPauseFor(db, userId, workspaceId, new Date()) : null;
+  const wantsProposer = canEdit && proposal === null && (proposer === '1' || line.version === 0);
+  const showProposer = wantsProposer && aiPause === null;
   const { rules } = line;
   const formatSummary = [
     `${rules.minLength} à ${rules.maxLength} caractères`,
@@ -204,7 +207,7 @@ export default async function EditorialLinePage({
         title="Ligne éditoriale"
         description="Ce que l’IA sait de vous pour écrire vos posts. Elle n’invente rien : ce qui manque lui est signalé."
         action={
-          canEdit && line.version > 0 ? (
+          canEdit && line.version > 0 && aiPause === null ? (
             <Link href={`/ligne/${workspaceId}?proposer=1#proposer`} className="button">
               Proposer avec l’IA
             </Link>
@@ -214,6 +217,11 @@ export default async function EditorialLinePage({
       />
       <Flash code={message} />
 
+      {wantsProposer && aiPause !== null && (
+        <section className="card" id="proposer" aria-label="Proposition par l’IA">
+          <AiPaused pause={aiPause} primary />
+        </section>
+      )}
       {showProposer && (
         <section className="card" id="proposer" aria-labelledby="proposer-titre">
           <h2 id="proposer-titre">Proposer avec l’IA</h2>

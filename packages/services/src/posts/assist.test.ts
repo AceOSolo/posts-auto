@@ -1,7 +1,7 @@
-import { FakeModel } from '@posts-auto/ai';
+import { FakeModel, type TextModel } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ForbiddenError } from '../errors.ts';
 import { requestVisualRedo } from '../visuals/visual-requests.ts';
 import { assistPost, pendingHooks, proposeHooks, applyHook } from './assist.ts';
@@ -156,6 +156,39 @@ describe('droit d’utiliser l’IA (A5-09)', () => {
     await expect(proposeHooks(db, model, user, postId, NOW)).rejects.toMatchObject({ code: 'ia_non_incluse' });
     await expect(requestVisualRedo(db, user, postId, { photoMode: 'keep' }, NOW)).rejects.toMatchObject({ code: 'ia_non_incluse' });
     expect(model.calls).toHaveLength(0);
+  });
+});
+
+describe('double clic sur une retouche (A3-10)', () => {
+  it('le second envoi est refusé sans appel à l’IA ni retouche comptée', async () => {
+    const postId = await newPost();
+    const inner = new FakeModel((call) => (call.purpose === 'verify' ? { issues: [] } : { body: short, summary: 's', sourcesUsed: [], missingInformation: [], ignoredInstructions: [] }));
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const slow: TextModel = {
+      provider: inner.provider,
+      model: inner.model,
+      call: async (request) => {
+        await gate;
+        return inner.call(request);
+      },
+    };
+    const first = assistPost(db, slow, holder, postId, 'raccourcir', NOW);
+    await vi.waitFor(async () => {
+      const lock = await asSystem(db, (trx) => trx.selectFrom('action_guards').select('key').where('key', '=', `verrou:retouche:${postId}`).executeTakeFirst());
+      expect(lock).toBeDefined();
+    });
+    await expect(assistPost(db, slow, holder, postId, 'ton_direct', NOW)).rejects.toMatchObject({ code: 'ia_en_cours' });
+    await expect(proposeHooks(db, slow, holder, postId, NOW)).rejects.toMatchObject({ code: 'ia_en_cours' });
+    release();
+    await expect(first).resolves.toEqual({ remaining: [] });
+    expect(await versions(postId)).toHaveLength(2);
+    const counted = await asSystem(db, (trx) => trx.selectFrom('audit_log').select('id').where('action', '=', 'post.retouche_ia').where('entity_id', '=', postId).execute());
+    expect(counted).toHaveLength(1);
+    // Le verrou est rendu : une retouche suivante repart normalement.
+    await expect(assistPost(db, inner, holder, postId, 'ton_direct', NOW)).resolves.toEqual({ remaining: [] });
   });
 });
 

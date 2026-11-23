@@ -1,8 +1,9 @@
-import { COMPANY_SIZES, type GenerationPhase, type GenerationProgress, NotFoundError, type Onboarding, type OnboardingStepKey, getOnboarding, listMyPosts } from '@posts-auto/services';
+import { type AiPause, COMPANY_SIZES, type GenerationPhase, type GenerationProgress, NotFoundError, type Onboarding, type OnboardingStepKey, aiPauseFor, getOnboarding, listMyPosts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
+import { AiPaused } from '../../../../components/ai-paused.tsx';
 import { Flash } from '../../../../components/flash.tsx';
 import { PostPreview } from '../../../../components/post-preview.tsx';
 import { SubmitButton } from '../../../../components/submit-button.tsx';
@@ -175,7 +176,7 @@ function LineQuestions({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-function LineStep({ onboarding, siteUnreadable, withoutSite }: { onboarding: Onboarding; siteUnreadable: boolean; withoutSite: boolean }) {
+function LineStep({ onboarding, siteUnreadable, withoutSite, aiPause }: { onboarding: Onboarding; siteUnreadable: boolean; withoutSite: boolean; aiPause: AiPause | null }) {
   const { workspaceId, company, hasEditorialDraft } = onboarding;
   if (hasEditorialDraft) {
     return (
@@ -190,6 +191,16 @@ function LineStep({ onboarding, siteUnreadable, withoutSite }: { onboarding: Onb
             <SubmitButton className="link">Repartir de zéro</SubmitButton>
           </form>
         </details>
+      </>
+    );
+  }
+  if (aiPause !== null) {
+    return (
+      <>
+        <AiPaused pause={aiPause} primary />
+        <form action={writeLineMyselfAction.bind(null, workspaceId)}>
+          <SubmitButton className="link">Écrire ma ligne moi-même</SubmitButton>
+        </form>
       </>
     );
   }
@@ -275,11 +286,12 @@ function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
 
 const GENERATION_PHASE: Partial<Record<GenerationProgress, GenerationPhase>> = { demandee: 'requested', en_cours: 'running', relance: 'retrying', en_pause: 'held', echec: 'failed' };
 
-function GenerationStep({ onboarding }: { onboarding: Onboarding }) {
+function GenerationStep({ onboarding, aiPause }: { onboarding: Onboarding; aiPause: AiPause | null }) {
   const { workspaceId, generation, generationRetryAt, generationPosts, weeklyOnLaunch } = onboarding;
   const phase = GENERATION_PHASE[generation];
   const notice = phase === undefined ? null : <GenerationNotice phase={phase} retryAt={generationRetryAt} postsInRun={generationPosts} {...(phase !== 'failed' && { className: styles.waiting })} />;
   if (generation === 'demandee' || generation === 'en_cours' || generation === 'en_pause') return notice;
+  if (aiPause !== null) return <AiPaused pause={aiPause} primary />;
   const retry = generation === 'echec' || generation === 'relance' || generation === 'sans_post';
   return (
     <>
@@ -380,7 +392,7 @@ function GettingStarted({ onboarding, firstPostId }: { onboarding: Onboarding; f
   );
 }
 
-function SampleAndOptions({ onboarding, step }: { onboarding: Onboarding; step: OnboardingStepKey }) {
+function SampleAndOptions({ onboarding, step, aiPause }: { onboarding: Onboarding; step: OnboardingStepKey; aiPause: AiPause | null }) {
   const { workspaceId, company, samplePost, canManage, closed, current, brandDone } = onboarding;
   return (
     <div className={styles.extras}>
@@ -396,9 +408,13 @@ function SampleAndOptions({ onboarding, step }: { onboarding: Onboarding; step: 
               {samplePost.suspicious.length > 0 && <p className="hint">{`Consignes trouvées sur le site et ignorées : ${samplePost.suspicious.join(' · ')}`}</p>}
             </>
           )}
-          <form action={samplePostAction.bind(null, workspaceId)}>
-            <SubmitButton pendingLabel="L’IA rédige l’exemple…">{samplePost === null ? 'Rédiger un post d’exemple à partir de mon site' : 'Rédiger un autre exemple'}</SubmitButton>
-          </form>
+          {aiPause !== null ? (
+            <AiPaused pause={aiPause} />
+          ) : (
+            <form action={samplePostAction.bind(null, workspaceId)}>
+              <SubmitButton pendingLabel="L’IA rédige l’exemple…">{samplePost === null ? 'Rédiger un post d’exemple à partir de mon site' : 'Rédiger un autre exemple'}</SubmitButton>
+            </form>
+          )}
         </details>
       )}
       {canManage && (
@@ -455,6 +471,7 @@ export default async function OnboardingPage({
     throw error;
   }
   const { steps, current, canManage } = onboarding;
+  const aiPause = await aiPauseFor(database(), userId, workspaceId, new Date());
 
   // Une étape déjà faite se rouvre ; une étape à venir attend son tour.
   const asked = steps.find((step) => step.key === etape && (step.done || step.key === current));
@@ -497,14 +514,14 @@ export default async function OnboardingPage({
             ) : activeStep.key === 'comptes' ? (
               <AccountsStep workspaceId={workspaceId} />
             ) : activeStep.key === 'ligne' ? (
-              <LineStep onboarding={onboarding} siteUnreadable={message === 'site_illisible'} withoutSite={sansSite === '1'} />
+              <LineStep onboarding={onboarding} siteUnreadable={message === 'site_illisible'} withoutSite={sansSite === '1'} aiPause={aiPause} />
             ) : activeStep.key === 'creneaux' ? (
               <SlotsStep onboarding={onboarding} />
             ) : (
-              <GenerationStep onboarding={onboarding} />
+              <GenerationStep onboarding={onboarding} aiPause={aiPause} />
             )}
           </section>
-          <SampleAndOptions onboarding={onboarding} step={activeStep.key} />
+          <SampleAndOptions onboarding={onboarding} step={activeStep.key} aiPause={aiPause} />
         </>
       )}
     </div>

@@ -22,7 +22,7 @@ import {
   reportContent,
   requestVisualRedo,
   reschedulePost,
-  retryPublication,
+  retryPublicationOutcome,
   makeCarousel,
   resolvePageMention,
   setFirstComment,
@@ -184,8 +184,8 @@ export async function withdrawAction(postId: string, formData: FormData): Promis
 export async function retryAction(postId: string, formData: FormData): Promise<void> {
   const confirmedAbsent = formData.get('absent') === 'oui';
   await run(postId, formData, async (userId, now) => {
-    await retryPublication(database(), userId, postId, now, { confirmedAbsent });
-    return 'reessai';
+    const { postponedTo } = await retryPublicationOutcome(database(), userId, postId, now, { confirmedAbsent });
+    return postponedTo === null ? 'reessai' : 'reessai-reporte';
   });
 }
 

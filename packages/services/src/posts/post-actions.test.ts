@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { sql } from 'kysely';
 import { contentStamp } from './content-stamp.ts';
-import { declarePublished, decidePost, editPostText, reschedulePost, retryPublication, withdrawPost } from './post-actions.ts';
+import { declarePublished, decidePost, editPostText, reschedulePost, retryPublication, retryPublicationOutcome, withdrawPost } from './post-actions.ts';
 import { MAX_PHOTOS_PER_POST, addPostPhotos } from './post-media.ts';
 import { getPostDetail, listMyPosts, publicationSuspensions } from './post-queries.ts';
 
@@ -142,6 +142,46 @@ describe('retour en validation annoncé (A2-12, A2-13)', () => {
     await editPostText(db, people.holder, postId, 'Une correction', NOW);
     expect((await row(postId)).status).toBe('valide');
     expect(await reviewAlerts(postId)).toEqual([]);
+  });
+});
+
+describe('créneau repris pendant qu’un post était en erreur', () => {
+  /** Un post en erreur et un autre post du même compte sur exactement le même créneau. */
+  async function takenSlot(at: Date, values: Parameters<typeof createPost>[3] = {}) {
+    const failed = await createPost(db, workspaceId, accountId, { status: 'erreur', scheduled_at: at, week_start: '2026-11-09', last_error: 'LinkedIn indisponible', ...values });
+    const other = await createPost(db, workspaceId, accountId, { status: 'a_valider', scheduled_at: at, week_start: '2026-11-09' });
+    return { failed, other };
+  }
+
+  it('dans la semaine et aux heures permises : il part tout de suite, sans erreur serveur', async () => {
+    const { failed, other } = await takenSlot(new Date('2026-11-16T08:03:00Z'));
+    expect(await retryPublicationOutcome(db, people.holder, failed, NOW)).toEqual({ status: 'en_publication', postponedTo: null });
+    expect(await row(failed)).toMatchObject({ status: 'en_publication', scheduled_at: NOW, next_publish_attempt_at: NOW });
+    expect((await row(other)).scheduled_at).toEqual(new Date('2026-11-16T08:03:00Z'));
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'abandonne' }).where('id', 'in', [failed, other]).execute());
+  });
+
+  it('créneau d’une semaine passée : il prend le prochain créneau libre et le dit', async () => {
+    const { failed } = await takenSlot(new Date('2026-11-10T11:07:00Z'));
+    const outcome = await retryPublicationOutcome(db, people.holder, failed, NOW);
+    expect(outcome.status).toBe('erreur');
+    expect(outcome.postponedTo?.getTime()).toBeGreaterThanOrEqual(NOW.getTime());
+    expect(await row(failed)).toMatchObject({ status: 'erreur', scheduled_at: outcome.postponedTo, next_publish_attempt_at: outcome.postponedTo, last_error: expect.stringContaining('prochain créneau libre') });
+  });
+
+  it('un lecteur ne peut pas reporter la relance', async () => {
+    const { failed } = await takenSlot(new Date('2026-11-10T11:14:00Z'));
+    await expect(retryPublicationOutcome(db, people.viewer, failed, NOW)).rejects.toBeInstanceOf(ForbiddenError);
+    expect((await row(failed)).scheduled_at).toEqual(new Date('2026-11-10T11:14:00Z'));
+  });
+
+  it('un post en reprise corrigé à la main change de créneau au lieu de provoquer une erreur', async () => {
+    const at = new Date('2026-11-10T11:21:00Z');
+    const { failed: reworked } = await takenSlot(at, { status: 'modif', last_error: null });
+    expect((await editPostText(db, people.holder, reworked, 'Texte corrigé', NOW)).status).toBe('a_valider');
+    const after = await row(reworked);
+    expect(after.status).toBe('a_valider');
+    expect(after.scheduled_at.getTime()).toBeGreaterThan(NOW.getTime());
   });
 });
 

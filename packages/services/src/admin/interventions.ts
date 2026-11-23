@@ -12,6 +12,7 @@ import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { allowanceForWorkspace } from '../billing/allowance.ts';
 import { NotFoundError, RefusedError } from '../errors.ts';
+import { postponedRetry, recoverSlot, refusingSlotRace } from '../posts/slot-recovery.ts';
 import { requirePlatformAdmin } from './platform.ts';
 
 const DAY = 86_400_000;
@@ -181,6 +182,7 @@ function errorPosts(trx: Tx) {
     .select([
       'p.id',
       'p.workspace_id',
+      'p.account_id',
       'p.scheduled_at',
       'p.must_publish_by',
       'p.last_error',
@@ -262,10 +264,13 @@ export async function listPublicationsInError(db: Database, adminId: string, now
   });
 }
 
-/** Relance un post dont l'échec est certain ; la file de publication le reprend à la minute. */
-export async function retryPublicationAsSupport(db: Database, adminId: string, postId: string, now: Date): Promise<void> {
+/**
+ * Relance un post dont l'échec est certain ; la file de publication le reprend à la minute.
+ * Si son créneau a été repris, il prend le prochain créneau libre : la date est rendue.
+ */
+export async function retryPublicationAsSupport(db: Database, adminId: string, postId: string, now: Date): Promise<{ readonly postponedTo: Date | null }> {
   await requirePlatformAdmin(db, adminId);
-  await asSystem(db, async (trx) => {
+  return refusingSlotRace(() => asSystem(db, async (trx) => {
     const post = await errorPosts(trx).where('p.id', '=', postId).forUpdate('p').executeTakeFirst();
     if (post === undefined) throw new RefusedError('publication_plus_en_erreur', 'Ce post n’est plus en erreur.');
     const allowance = await allowanceForWorkspace(trx, post.workspace_id, now);
@@ -275,9 +280,19 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
     const from: PostStatus = 'erreur';
     const result = applyPostCommand({ status: from, hasBlockingMarkers: false }, { type: 'retry' }, actor, now);
     if (!result.ok) throw new RefusedError('publication_plus_en_erreur', 'Ce post n’est plus en erreur.');
+    const slot = await recoverSlot(trx, post, now, { mayLeaveNow: true });
+    if (slot.kind === 'later') {
+      await trx.updateTable('posts').set(postponedRetry(slot)).where('id', '=', post.id).execute();
+      await trx
+        .insertInto('post_status_history')
+        .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: from, to_status: from, actor_kind: 'user', actor_user_id: adminId, reason: `Relance par le support : créneau repris, nouvel essai le ${slot.at.toISOString()}`, at: now })
+        .execute();
+      await adminAudit(trx, { orgId: post.org_id, workspaceId: post.workspace_id, adminId, action: 'support.publication_relancee', entity: 'post', entityId: post.id, details: { postponedTo: slot.at.toISOString() }, at: now });
+      return { postponedTo: slot.at };
+    }
     await trx
       .updateTable('posts')
-      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null, publish_resume_until: null })
+      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null, publish_resume_until: null, ...(slot.kind === 'now' && { scheduled_at: slot.at, week_start: slot.weekStart }) })
       .where('id', '=', post.id)
       .execute();
     await trx
@@ -285,7 +300,8 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
       .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: from, to_status: result.status, actor_kind: 'user', actor_user_id: adminId, reason: 'Relance par le support de l’éditeur', at: now })
       .execute();
     await adminAudit(trx, { orgId: post.org_id, workspaceId: post.workspace_id, adminId, action: 'support.publication_relancee', entity: 'post', entityId: post.id, details: {}, at: now });
-  });
+    return { postponedTo: null };
+  }));
 }
 
 // ---------------------------------------------------------------------------

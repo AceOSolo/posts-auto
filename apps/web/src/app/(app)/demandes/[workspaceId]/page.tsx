@@ -1,11 +1,13 @@
-import { NotFoundError, type RequestStatus, generationStatus, getOnboarding, listPostRequests, listWorkspaceAccounts } from '@posts-auto/services';
+import { NotFoundError, type RequestStatus, aiPauseFor, generationStatus, getOnboarding, listPostRequests, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { AiPaused } from '../../../../components/ai-paused.tsx';
 import { Flash } from '../../../../components/flash.tsx';
 import { NextStep } from '../../../../components/next-step.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
 import { StatusBadge } from '../../../../components/status-badge.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { SubmitToken } from '../../../../components/submit-token.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
@@ -47,6 +49,7 @@ export default async function RequestsPage({
   }
   const [{ requests, canPropose }, accountList, onboarding, generation] = data;
   const canManage = generation.canLaunch;
+  const aiPause = await aiPauseFor(database(), userId, workspaceId, new Date());
   const quotaReached = generation.blocker?.code === 'redaction_quota' ? generation.blocker : null;
   const nameOf = new Map(accountList.map((a) => [a.id, a.name]));
 
@@ -61,7 +64,9 @@ export default async function RequestsPage({
       {canPropose && accountList.length > 0 && (
         <section aria-labelledby="nouvelle">
           <h2 id="nouvelle">Nouvelle demande</h2>
-          {quotaReached !== null ? (
+          {aiPause !== null ? (
+            <AiPaused pause={aiPause} primary />
+          ) : quotaReached !== null ? (
             <>
               <p>{quotaReached.message}</p>
               <Link href={quotaReached.href} className="button primary">
@@ -106,9 +111,9 @@ export default async function RequestsPage({
                 {all && request.authorName && ` · demandée par ${request.authorName}`}
               </p>
               {request.followup && <p className="ai-note">Suivi : {request.followup}</p>}
-              {request.status === 'impossible' && canPropose && (request.isMine || canManage) && (
+              {request.status === 'impossible' && aiPause === null && canPropose && (request.isMine || canManage) && (
                 <form action={retryRequestAction.bind(null, workspaceId, request.id)}>
-                  <button type="submit">Réessayer</button>
+                  <SubmitButton pendingLabel="Relance…">Réessayer</SubmitButton>
                 </form>
               )}
               {request.posts.map((post) => (

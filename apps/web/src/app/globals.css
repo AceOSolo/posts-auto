@@ -445,6 +445,8 @@ details.photos summary { cursor: pointer; font-weight: 600; min-height: 32px; di
 .next-step > div { flex: 1 1 260px; min-width: 0; }
 .next-step h2 { margin: 0 0 4px; font-size: 1.1rem; }
 .next-step p { margin: 0; }
+.ai-paused { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.ai-paused p { flex: 1 1 240px; min-width: 0; margin: 0; }
 
 /* Planning (PLA-01, PLA-02) : tableau qui défile horizontalement sur téléphone, première colonne fixe. */
 /* Filtres d'une page : un sélecteur compact, jamais un second menu. */

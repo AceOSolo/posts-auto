@@ -14,6 +14,7 @@ import { type Access, canEditPost, loadAccess } from '../access.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
+import { recoverSlot } from './slot-recovery.ts';
 
 export const MAX_PHOTOS_PER_POST = 9;
 const EXTENSIONS: Record<ImageMime, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif' };
@@ -55,7 +56,7 @@ export async function editablePost(
   now: Date,
   reason = 'Photos modifiées par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)',
 ): Promise<{ post: EditablePost; access: Access }> {
-  const post = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status']).where('id', '=', postId).forUpdate().executeTakeFirst();
+  const post = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'scheduled_at', 'must_publish_by']).where('id', '=', postId).forUpdate().executeTakeFirst();
   if (post === undefined) throw new NotFoundError('Post');
   const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
   if (!canEditPost(access)) throw new ForbiddenError('editMedia');
@@ -63,7 +64,13 @@ export async function editablePost(
   if (!edit.allowed) throw new RefusedError('not_editable', 'Ce post ne peut plus être modifié ici (déjà parti ou sorti du circuit).');
   if (edit.statusChange !== null) {
     if (post.status === 'erreur') await refuseReviewWhileUncertain(trx, post.id);
-    await trx.updateTable('posts').set({ status: edit.statusChange.to }).where('id', '=', post.id).execute();
+    // En erreur ou en reprise, le post n'occupait plus son créneau : il a pu être repris.
+    const slot = post.status === 'erreur' || post.status === 'modif' ? await recoverSlot(trx, post, now, { mayLeaveNow: false }) : ({ kind: 'free' } as const);
+    await trx
+      .updateTable('posts')
+      .set({ status: edit.statusChange.to, ...(slot.kind !== 'free' && { scheduled_at: slot.at, week_start: slot.weekStart }) })
+      .where('id', '=', post.id)
+      .execute();
     await trx
       .insertInto('post_status_history')
       .values({

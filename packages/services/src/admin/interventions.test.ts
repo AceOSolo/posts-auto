@@ -195,13 +195,21 @@ describe('relance d’une publication', () => {
     if (outcome !== null) {
       await asSystem(db, (trx) => trx.insertInto('publish_attempts').values({ workspace_id: ws, post_id: post, attempt: 1, idempotency_key: `${post}:1`, started_at: hours(-2), finished_at: hours(-2), outcome }).execute());
     }
-    return { org, ws, post };
+    return { org, ws, post, account };
   }
+
+  it('créneau repris par un autre post du compte : aucune erreur serveur', async () => {
+    const { ws, post, account } = await failedPost('not_created');
+    await createPost(db, ws, account, { status: 'a_valider', scheduled_at: hours(-2) });
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).resolves.toBeDefined();
+    const row = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'scheduled_at']).where('id', '=', post).executeTakeFirstOrThrow());
+    expect(row.scheduled_at.getTime()).toBeGreaterThanOrEqual(NOW.getTime());
+  });
 
   it('relance un échec certain et le trace', async () => {
     const { org, post } = await failedPost('not_created');
     expect((await listPublicationsInError(db, admin, NOW)).find((p) => p.postId === post)).toMatchObject({ blockedBy: null, error: 'LinkedIn indisponible' });
-    await retryPublicationAsSupport(db, admin, post, NOW);
+    expect(await retryPublicationAsSupport(db, admin, post, NOW)).toEqual({ postponedTo: null });
     const row = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'publish_retries_left', 'next_publish_attempt_at', 'publish_lease_until']).where('id', '=', post).executeTakeFirstOrThrow());
     expect(row).toEqual({ status: 'en_publication', publish_retries_left: 3, next_publish_attempt_at: NOW, publish_lease_until: null });
     const history = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select(['from_status', 'to_status', 'actor_user_id']).where('post_id', '=', post).execute());

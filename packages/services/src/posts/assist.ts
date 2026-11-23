@@ -36,6 +36,7 @@ import { assertAiAllowed } from '../billing/allowance.ts';
 import { accountProfileForSystem, referencePostsOf } from '../editorial/account-profiles.ts';
 import { currentEditorialLine, offerItems } from '../editorial/editorial-line.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { withActionLock } from '../guards.ts';
 
 export const ASSIST_KINDS = Object.keys(ASSIST_INSTRUCTIONS) as AssistKind[];
 /** Les accroches proposées restent affichées une heure. */
@@ -164,6 +165,12 @@ export async function assistPost(
   if (!ASSIST_KINDS.includes(kind)) throw new RefusedError('retouche_inconnue', 'Retouche inconnue.');
   const post = await loadEditable(db, userId, postId);
   await assertAiAllowed(db, post.workspace_id, now);
+  // A3-10 : un double clic ne paie pas deux appels, et ne compte pas deux retouches.
+  return withActionLock(db, `retouche:${post.id}`, now, () => runAssist(db, model, userId, post, kind, now, usdToEur));
+}
+
+async function runAssist(db: Database, model: TextModel, userId: string, post: EditablePost, kind: AssistKind, now: Date, usdToEur: number): Promise<{ remaining: readonly string[] }> {
+  const postId = post.id;
   await consumeAssistBudget(db, userId, post, kind, now);
   const { context, editorial } = await asSystem(db, (trx) => contextFor(trx, post.workspace_id, post.account_id));
   const others = await asSystem(db, (trx) =>
@@ -231,6 +238,11 @@ const withHook = (body: string, hook: string) => [hook, ...body.split(/\n\s*\n/)
 export async function proposeHooks(db: Database, model: TextModel, userId: string, postId: string, now: Date, usdToEur = 0.86): Promise<readonly string[]> {
   const post = await loadEditable(db, userId, postId);
   await assertAiAllowed(db, post.workspace_id, now);
+  return withActionLock(db, `retouche:${post.id}`, now, () => runHooks(db, model, userId, post, now, usdToEur));
+}
+
+async function runHooks(db: Database, model: TextModel, userId: string, post: EditablePost, now: Date, usdToEur: number): Promise<readonly string[]> {
+  const postId = post.id;
   await consumeAssistBudget(db, userId, post, 'accroches', now);
   const { context, editorial } = await asSystem(db, (trx) => contextFor(trx, post.workspace_id, post.account_id));
   const result = await model.call({ purpose: 'rework', system: WRITER_SYSTEM, context, task: renderHooksTask(post.body), schema: HooksSchema, maxTokens: 4000 });

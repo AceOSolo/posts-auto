@@ -1,7 +1,8 @@
-import { type Idea, type IdeaStatus, NotFoundError, getOnboarding, inboundConfigFromEnv, inboundEmailSettings, listIdeas, listWorkspaceAccounts } from '@posts-auto/services';
+import { type Idea, type IdeaStatus, NotFoundError, aiPauseFor, getOnboarding, inboundConfigFromEnv, inboundEmailSettings, listIdeas, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { AiPaused } from '../../../../components/ai-paused.tsx';
 import { DictationButton } from '../../../../components/dictation-button.tsx';
 import { Flash } from '../../../../components/flash.tsx';
 import { NextStep } from '../../../../components/next-step.tsx';
@@ -88,6 +89,7 @@ export default async function IdeasPage({
     throw error;
   }
   const [{ ideas, canPropose, canManage }, accountList, inbound, onboarding] = data;
+  const aiPause = await aiPauseFor(database(), userId, workspaceId, new Date());
   const accounts = accountList.map((a) => ({ id: a.id, name: a.name }));
   const nameOf = new Map(accounts.map((a) => [a.id, a.name]));
   const hasInboundAddress = inbound.available && inbound.address !== null;
@@ -130,7 +132,8 @@ export default async function IdeasPage({
       {(canPropose || hasInboundAddress) && view === 'ouvertes' && (
         <details>
           <summary>Autres façons d’ajouter des idées</summary>
-          {canPropose && (
+          {canPropose && aiPause !== null && <AiPaused pause={aiPause} />}
+          {canPropose && aiPause === null && (
             <form action={repurposeAction.bind(null, workspaceId)} className="stack">
               <label htmlFor="article">Décliner un article (votre blog, un média, une page de votre site)</label>
               <input id="article" name="article" type="url" inputMode="url" required maxLength={1000} placeholder="https://…" aria-describedby="article-aide" />

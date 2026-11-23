@@ -1,13 +1,15 @@
 import { REFUSAL_REASONS, markerQuestions } from '@posts-auto/core';
-import { CONTENT_REPORT_DELAY, NotFoundError, getPostDetail, listMyPosts, pendingHooks } from '@posts-auto/services';
+import { CONTENT_REPORT_DELAY, NotFoundError, aiPauseFor, getPostDetail, listMyPosts, pendingHooks } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { AiPaused } from '../../../../components/ai-paused.tsx';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
 import decision from '../../../../components/post-decision.module.css';
 import { PostPreview } from '../../../../components/post-preview.tsx';
 import { STATUS_LABELS, StatusBadge } from '../../../../components/status-badge.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { SubmitOnce } from '../../../../components/submit-once.tsx';
 import { database } from '../../../../server/context.ts';
 import { logDeniedAccess } from '../../../../server/security-log.ts';
@@ -35,6 +37,7 @@ import {
   validateAction,
   withdrawAction,
 } from '../actions.ts';
+import { PostPhotosForm } from '../post-photos-form.tsx';
 import styles from '../post-page.module.css';
 
 export const metadata: Metadata = { title: 'Post' };
@@ -116,6 +119,8 @@ export default async function PostPage({
   const republishOpen = post.uncertain && can.has('retry') && query['action'] === 'republier';
   const carousel = post.media.some((item) => item.isDocument);
   const hooks = post.actions.canEdit && post.status === 'a_valider' ? await pendingHooks(database(), userId, post.id, now) : [];
+  // Essai terminé, résiliation ou suspension : les boutons d'IA laissent place à l'explication.
+  const aiPause = await aiPauseFor(database(), userId, post.workspaceId, now);
 
   // Les posts qui attendent encore une décision, pour enchaîner sans repasser par la liste.
   const queue = (await listMyPosts(database(), userId, now)).filter((item) => item.status === 'a_valider');
@@ -210,16 +215,19 @@ export default async function PostPage({
                   <input type="hidden" name="statut" value={post.status} />
                   <label htmlFor="texte">Corriger le texte moi-même</label>
                   <textarea id="texte" name="texte" defaultValue={post.body} rows={12} maxLength={3000} required />
-                  <button type="submit">Enregistrer le texte</button>
+                  <SubmitButton>Enregistrer le texte</SubmitButton>
                 </form>
               )}
-              {can.has('requestChanges') && (
-                <form action={requestChangesAction.bind(null, post.id)} className="stack">
-                  <label htmlFor="note">Ou demander à l’IA de le refaire</label>
-                  <textarea id="note" name="note" rows={3} required placeholder="Ex. : raccourcir, citer le salon de mars, ton plus personnel…" />
-                  <button type="submit">Envoyer la demande</button>
-                </form>
-              )}
+              {can.has('requestChanges') &&
+                (aiPause !== null ? (
+                  <AiPaused pause={aiPause} />
+                ) : (
+                  <form action={requestChangesAction.bind(null, post.id)} className="stack">
+                    <label htmlFor="note">Ou demander à l’IA de le refaire</label>
+                    <textarea id="note" name="note" rows={3} required placeholder="Ex. : raccourcir, citer le salon de mars, ton plus personnel…" />
+                    <SubmitButton pendingLabel="Envoi de la demande…">Envoyer la demande</SubmitButton>
+                  </form>
+                ))}
             </div>
           )}
         </div>
@@ -234,7 +242,7 @@ export default async function PostPage({
             <form action={rescheduleAction.bind(null, post.id)} className="stack">
               <label htmlFor="creneau">Nouveau créneau (heure de {post.timeZone === 'Europe/Paris' ? 'Paris' : post.timeZone})</label>
               <input id="creneau" name="creneau" type="datetime-local" required defaultValue={localInputValue(post.scheduledAt, post.timeZone)} />
-              <button type="submit">Changer le créneau</button>
+              <SubmitButton>Changer le créneau</SubmitButton>
             </form>
           )}
 
@@ -259,7 +267,7 @@ export default async function PostPage({
             <form action={setManualUrlAction.bind(null, post.id)} className="stack">
               <label htmlFor="lien">Lien du post publié sur LinkedIn</label>
               <input id="lien" name="lien" type="url" inputMode="url" placeholder="https://www.linkedin.com/posts/…" required />
-              <button type="submit">Enregistrer le lien</button>
+              <SubmitButton>Enregistrer le lien</SubmitButton>
             </form>
           )}
 
@@ -272,7 +280,7 @@ export default async function PostPage({
                   <input id={`complement-${index}`} name="complement" required maxLength={300} />
                 </div>
               ))}
-              <button type="submit">Compléter le post</button>
+              <SubmitButton>Compléter le post</SubmitButton>
             </form>
           )}
 
@@ -323,16 +331,16 @@ export default async function PostPage({
                 {Object.entries(REFUSAL_REASONS)
                   .filter(([value]) => value !== 'autre')
                   .map(([value, label]) => (
-                    <button key={value} type="submit" name="motif" value={value}>
+                    <SubmitButton key={value} name="motif" value={value}>
                       {label}
-                    </button>
+                    </SubmitButton>
                   ))}
               </form>
               <form action={refuseAction.bind(null, post.id)} className="stack">
                 <input type="hidden" name="motif" value="autre" />
                 <label htmlFor="precision">Autre raison</label>
                 <textarea id="precision" name="precision" rows={2} required />
-                <button type="submit">Refuser</button>
+                <SubmitButton>Refuser</SubmitButton>
               </form>
               <Link href={`/posts/${post.id}#decision`} className={decision.close}>
                 Annuler
@@ -372,7 +380,7 @@ export default async function PostPage({
           )}
           {can.has('withdraw') && (
             <form action={withdrawAction.bind(null, post.id)}>
-              <button type="submit">Retirer la validation</button>
+              <SubmitButton>Retirer la validation</SubmitButton>
             </form>
           )}
           {nextAfterDecision !== undefined && (
@@ -428,7 +436,8 @@ export default async function PostPage({
                   )}
                 </>
               )}
-              {post.actions.canRedoVisual && task?.status !== 'pending' && (
+              {post.actions.canRedoVisual && task?.status !== 'pending' && aiPause !== null && <AiPaused pause={aiPause} />}
+              {post.actions.canRedoVisual && task?.status !== 'pending' && aiPause === null && (
                 <form action={redoVisualAction.bind(null, post.id)} className="stack">
                   <label htmlFor="consigne">Consigne (facultative)</label>
                   <textarea id="consigne" name="consigne" rows={2} maxLength={1000} placeholder="Ex. : titre plus court, mettre le chiffre en avant, photo d’atelier…" />
@@ -440,14 +449,14 @@ export default async function PostPage({
                       </label>
                     ))}
                   </fieldset>
-                  <button type="submit">{visual === null ? 'Préparer un visuel' : 'Refaire le visuel'}</button>
+                  <SubmitButton pendingLabel="Envoi de la demande…">{visual === null ? 'Préparer un visuel' : 'Refaire le visuel'}</SubmitButton>
                   <p className="hint">Le nouveau visuel prend la place de l’ancien. Pour mettre votre propre image, ajoutez-la dans « Photos » et retirez le visuel.</p>
                 </form>
               )}
               {/* VIS-10 : carrousel PDF à partir des points clés du visuel. */}
               {post.actions.canRedoVisual && visual !== null && !visual.isDocument && (
                 <form action={carouselAction.bind(null, post.id)}>
-                  <button type="submit">Faire un carrousel PDF</button>
+                  <SubmitButton pendingLabel="Préparation du carrousel…">Faire un carrousel PDF</SubmitButton>
                   <p className="hint">Une page de couverture puis une page par point clé, aux couleurs de la charte. Le carrousel remplace le visuel ; « Refaire le visuel » revient à une image.</p>
                 </form>
               )}
@@ -457,24 +466,30 @@ export default async function PostPage({
           {post.actions.canEdit && post.status === 'a_valider' && (
             <details className="assist" open={assistOpen}>
               <summary>Retravailler avec l’IA</summary>
-              <p className="hint">Une nouvelle version du texte est rédigée et vérifiée ; cela prend jusqu’à une minute. L’ancienne reste dans l’historique.</p>
-              <div className="actions">
-                {ASSIST_BUTTONS.map(([kind, label]) => (
-                  <form key={kind} action={assistAction.bind(null, post.id, kind)}>
-                    <button type="submit">{label}</button>
-                  </form>
-                ))}
-                <form action={hooksAction.bind(null, post.id)}>
-                  <button type="submit">Proposer 3 accroches</button>
-                </form>
-              </div>
+              {aiPause !== null ? (
+                <AiPaused pause={aiPause} />
+              ) : (
+                <>
+                  <p className="hint">Une nouvelle version du texte est rédigée et vérifiée ; cela prend jusqu’à une minute. L’ancienne reste dans l’historique.</p>
+                  <div className="actions">
+                    {ASSIST_BUTTONS.map(([kind, label]) => (
+                      <form key={kind} action={assistAction.bind(null, post.id, kind)}>
+                        <SubmitButton pendingLabel="L’IA retravaille le texte…">{label}</SubmitButton>
+                      </form>
+                    ))}
+                    <form action={hooksAction.bind(null, post.id)}>
+                      <SubmitButton pendingLabel="L’IA cherche des accroches…">Proposer 3 accroches</SubmitButton>
+                    </form>
+                  </div>
+                </>
+              )}
               {hooks.length > 0 && (
                 <ol className="hooks">
                   {hooks.map((hook, index) => (
                     <li key={hook}>
                       <span>{hook}</span>
                       <form action={applyHookAction.bind(null, post.id, index)}>
-                        <button type="submit">Utiliser cette accroche</button>
+                        <SubmitButton>Utiliser cette accroche</SubmitButton>
                       </form>
                     </li>
                   ))}
@@ -494,32 +509,26 @@ export default async function PostPage({
                       <img src={`/media/${item.assetId}`} alt={item.altText ?? `Photo ${index + 1}`} width={72} height={72} />
                       <span>{index === 0 ? 'Couverture' : `Photo ${index + 1}`}</span>
                       <form action={movePhotoAction.bind(null, post.id, item.assetId, 'up')}>
-                        <button type="submit" disabled={index === 0} aria-label={`Avancer la photo ${index + 1}`}>
+                        <SubmitButton pendingLabel="…" disabled={index === 0} aria-label={`Avancer la photo ${index + 1}`}>
                           ↑
-                        </button>
+                        </SubmitButton>
                       </form>
                       <form action={movePhotoAction.bind(null, post.id, item.assetId, 'down')}>
-                        <button type="submit" disabled={index === post.media.length - 1} aria-label={`Reculer la photo ${index + 1}`}>
+                        <SubmitButton pendingLabel="…" disabled={index === post.media.length - 1} aria-label={`Reculer la photo ${index + 1}`}>
                           ↓
-                        </button>
+                        </SubmitButton>
                       </form>
                       <form action={removePhotoAction.bind(null, post.id, item.assetId)}>
-                        <button type="submit" aria-label={`Retirer la photo ${index + 1}`}>
+                        <SubmitButton aria-label={`Retirer la photo ${index + 1}`}>
                           Retirer
-                        </button>
+                        </SubmitButton>
                       </form>
                     </li>
                   ))}
                 </ol>
               )}
               {carousel && <p className="hint">Ce post est un carrousel PDF : retirez-le pour ajouter des photos.</p>}
-              {post.media.length < 9 && !carousel && (
-                <form action={addPhotosAction.bind(null, post.id)} className="stack">
-                  <label htmlFor="photos">Ajouter des photos (JPG, PNG ou GIF, 10 Mo au plus chacune)</label>
-                  <input id="photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif" multiple required />
-                  <button type="submit">Ajouter</button>
-                </form>
-              )}
+              {post.media.length < 9 && !carousel && <PostPhotosForm action={addPhotosAction.bind(null, post.id)} maxFiles={9 - post.media.length} />}
             </details>
           )}
 
@@ -534,7 +543,7 @@ export default async function PostPage({
                 <form action={setFirstCommentAction.bind(null, post.id)} className="stack">
                   <label htmlFor="commentaire-texte">Publié automatiquement juste après le post (un lien, un complément). Vide : pas de commentaire.</label>
                   <textarea id="commentaire-texte" name="commentaire" rows={3} maxLength={1250} defaultValue={post.firstComment ?? ''} />
-                  <button type="submit">Enregistrer le commentaire</button>
+                  <SubmitButton>Enregistrer le commentaire</SubmitButton>
                 </form>
               ) : (
                 <p className="pre">{post.firstComment}</p>
@@ -555,7 +564,7 @@ export default async function PostPage({
               <form action={mentionAction.bind(null, post.id)} className="stack">
                 <label htmlFor="mention-page">Adresse de la page</label>
                 <input id="mention-page" name="page" type="url" inputMode="url" placeholder="https://www.linkedin.com/company/…" required />
-                <button type="submit">Préparer la mention</button>
+                <SubmitButton>Préparer la mention</SubmitButton>
               </form>
             </details>
           )}
@@ -590,7 +599,7 @@ export default async function PostPage({
               </p>
               <label htmlFor="motif">Ce qui pose problème</label>
               <textarea id="motif" name="motif" rows={3} required maxLength={2000} />
-              <button type="submit">Envoyer le signalement</button>
+              <SubmitButton>Envoyer le signalement</SubmitButton>
             </form>
           </details>
         </div>

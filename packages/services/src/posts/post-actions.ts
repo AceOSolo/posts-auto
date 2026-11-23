@@ -31,6 +31,7 @@ import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { currentContentStamp } from './content-stamp.ts';
 import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
 import { lastAttemptOutcome, refuseReviewWhileUncertain } from './post-media.ts';
+import { postponedRetry, recoverSlot, refusingSlotRace } from './slot-recovery.ts';
 
 const MAX_BODY_LENGTH = 3000;
 /** Un second clic sur « Valider » dans ce délai est le même geste : il réussit sans rien refaire. */
@@ -282,6 +283,11 @@ export async function editPostText(db: Database, userId: string, postId: string,
     await trx.updateTable('posts').set({ current_version_id: version.id }).where('id', '=', post.id).execute();
     if (edit.statusChange !== null) {
       status = edit.statusChange.to;
+      // En erreur ou en reprise, le post n'occupait plus son créneau : il a pu être repris.
+      if (post.status === 'erreur' || post.status === 'modif') {
+        const slot = await recoverSlot(trx, post, now, { mayLeaveNow: false });
+        if (slot.kind !== 'free') await trx.updateTable('posts').set({ scheduled_at: slot.at, week_start: slot.weekStart }).where('id', '=', post.id).execute();
+      }
       // Une reprise en attente n'a plus d'objet : la personne a corrigé le texte elle-même.
       await trx
         .updateTable('posts')
@@ -369,12 +375,25 @@ export async function withdrawPost(db: Database, userId: string, postId: string,
   });
 }
 
+export interface RetryOutcome {
+  readonly status: PostStatus;
+  /** Créneau repris par un autre post : nouvel essai programmé à cette date. */
+  readonly postponedTo: Date | null;
+}
+
+/** PUB-04 : « réessayer » ; le statut seul, pour les appels qui n'ont pas besoin du détail. */
+export async function retryPublication(db: Database, userId: string, postId: string, now: Date, options: { readonly confirmedAbsent?: boolean } = {}): Promise<PostStatus> {
+  return (await retryPublicationOutcome(db, userId, postId, now, options)).status;
+}
+
 /**
  * PUB-04 : bouton « réessayer » après une erreur de publication. Après une issue incertaine, le
  * post est peut-être déjà en ligne : republier exige que la personne confirme son absence (PUB-03).
+ * Si un autre post du compte a repris son créneau, il part tout de suite quand c'est permis,
+ * sinon au prochain créneau libre.
  */
-export async function retryPublication(db: Database, userId: string, postId: string, now: Date, options: { readonly confirmedAbsent?: boolean } = {}): Promise<PostStatus> {
-  return asUser(db, userId, async (trx) => {
+export async function retryPublicationOutcome(db: Database, userId: string, postId: string, now: Date, options: { readonly confirmedAbsent?: boolean } = {}): Promise<RetryOutcome> {
+  return refusingSlotRace(() => asUser(db, userId, async (trx) => {
     const post = await loadPost(trx, postId);
     const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
     const workspace = await trx.selectFrom('workspaces').select(['org_id', 'status']).where('id', '=', post.workspace_id).executeTakeFirstOrThrow();
@@ -395,15 +414,33 @@ export async function retryPublication(db: Database, userId: string, postId: str
         throw new RefusedError('confirmation_republication', 'Vérifiez sur LinkedIn que le post n’y est pas, puis confirmez.');
       }
     }
+    // Sans le droit de relancer, le moteur refuse juste après : aucun créneau n'est cherché.
+    const slot = post.status === 'erreur' && canRetry(post, access) ? await recoverSlot(trx, post, now, { mayLeaveNow: true }) : ({ kind: 'free' } as const);
+    if (slot.kind === 'later') {
+      // Rien ne part avant ce créneau : le post reste en erreur, la reprise automatique le prendra.
+      await trx.updateTable('posts').set(postponedRetry(slot)).where('id', '=', post.id).execute();
+      await trx
+        .insertInto('post_status_history')
+        .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: 'erreur', to_status: 'erreur', actor_kind: 'user', actor_user_id: userId, reason: `Créneau repris par un autre post : nouvel essai le ${slot.at.toISOString()}`, at: now })
+        .execute();
+      await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true, postponedTo: slot.at }, now);
+      return { status: 'erreur' as const, postponedTo: slot.at };
+    }
     const status = await applyAndRecord(trx, post, access, { type: 'retry' }, now, {
       publish_retries_left: 3,
       next_publish_attempt_at: now,
       publish_lease_until: null,
       publish_resume_until: null,
+      ...(slot.kind === 'now' && { scheduled_at: slot.at, week_start: slot.weekStart }),
     });
     await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true }, now);
-    return status;
-  });
+    return { status, postponedTo: null };
+  }));
+}
+
+/** Même droit que la commande « retry » du moteur, sans changer le statut. */
+function canRetry(post: LoadedPost, access: Access): boolean {
+  return applyPostCommand({ status: post.status, hasBlockingMarkers: post.has_blocking_markers }, { type: 'retry' }, access.actor, new Date()).ok;
 }
 
 /**

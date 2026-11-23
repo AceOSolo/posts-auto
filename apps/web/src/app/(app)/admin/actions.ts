@@ -152,8 +152,8 @@ export async function reactivateOrganizationAction(orgId: string): Promise<void>
 export async function retryPublicationAction(postId: string): Promise<void> {
   await run('/admin/supervision', async (adminId, now) => {
     if (!UUID.test(postId)) throw new RefusedError('publication_plus_en_erreur', 'Post inconnu.');
-    await retryPublicationAsSupport(database(), adminId, postId, now);
-    return 'publication-relancee';
+    const { postponedTo } = await retryPublicationAsSupport(database(), adminId, postId, now);
+    return postponedTo === null ? 'publication-relancee' : 'publication-reportee';
   });
 }
 

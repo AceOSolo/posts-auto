@@ -51,8 +51,8 @@ export interface Allowance {
 const quota = (used: number, limit: number | null): Quota => ({ used, limit, remaining: limit === null ? null : Math.max(0, limit - used) });
 const UNLIMITED: Quota = { used: 0, limit: null, remaining: null };
 const EDITOR_SUSPENDED = 'Service suspendu par l’éditeur : la rédaction et la publication sont arrêtées, vos données sont conservées. Contactez le support.';
-const SUSPENDED = 'Abonnement impayé : la rédaction et la publication sont suspendues jusqu’au règlement. Les données sont conservées 90 jours.';
-const CANCELED_UNPAID = 'Abonnement résilié pour impayé : la rédaction et la publication sont suspendues. Les données sont conservées 90 jours.';
+const SUSPENDED = 'Abonnement impayé : la rédaction et la publication sont suspendues jusqu’au règlement. Les données sont conservées 90 jours après la suspension.';
+const CANCELED_UNPAID = 'Abonnement résilié pour impayé : la rédaction et la publication sont suspendues. Les données sont conservées 90 jours après la suspension.';
 const CANCELED = 'Abonnement résilié : la rédaction est arrêtée ; les posts déjà validés partent toujours.';
 const CLOSING = 'Fermeture demandée : la rédaction et la publication sont arrêtées. Annulez la fermeture pour reprendre.';
 const TRIAL_OVER = 'Essai gratuit terminé : la rédaction reprendra avec l’abonnement.';
@@ -120,6 +120,38 @@ export function canUseAi(allowance: Pick<Allowance, 'mode'>): boolean {
 export async function assertAiAllowed(db: Database, workspaceId: string, now: Date): Promise<void> {
   const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
   if (!canUseAi(allowance)) throw new RefusedError('ia_non_incluse', allowance.reason ?? 'L’IA est en pause sur cet espace.');
+}
+
+/** IA indisponible sur cet espace : pourquoi, et le lien utile à cette personne. */
+export interface AiPause {
+  readonly message: string;
+  readonly action: string | null;
+  readonly href: string | null;
+}
+
+const CLOSING_FOR_MEMBER = 'Fermeture demandée : la rédaction et la publication sont arrêtées. Le propriétaire de l’organisation peut l’annuler.';
+
+/** Ce qu'on affiche à la place d'un bouton d'IA ; null quand l'IA est disponible. */
+export function aiPauseOf(allowance: Pick<Allowance, 'mode' | 'reason'>, workspaceId: string, isOwner: boolean): AiPause | null {
+  if (canUseAi(allowance)) return null;
+  const ws = encodeURIComponent(workspaceId);
+  const message = allowance.reason ?? 'L’IA est en pause sur cet espace.';
+  if (allowance.mode === 'editor_suspended') {
+    if (allowance.reason !== CLOSING) return { message, action: null, href: null };
+    return isOwner ? { message, action: 'Annuler la fermeture', href: `/espaces/${ws}` } : { message: CLOSING_FOR_MEMBER, action: null, href: null };
+  }
+  if (!isOwner) return { message, action: 'Voir l’abonnement', href: `/abonnement/${ws}` };
+  return { message, action: allowance.mode === 'suspended' ? 'Régler' : 'Choisir une formule', href: `/abonnement/${ws}` };
+}
+
+/** Même décision que `assertAiAllowed`, pour remplacer les boutons avant le clic. */
+export async function aiPauseFor(db: Database, userId: string, workspaceId: string, now: Date): Promise<AiPause | null> {
+  return asSystem(db, async (trx) => {
+    const allowance = await allowanceForWorkspace(trx, workspaceId, now);
+    if (canUseAi(allowance)) return null;
+    const owner = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', allowance.orgId).where('user_id', '=', userId).where('role', '=', 'owner').executeTakeFirst();
+    return aiPauseOf(allowance, workspaceId, owner !== undefined);
+  });
 }
 
 /** Même règle que `canUseAi`, dans la requête des tâches de fond. */
