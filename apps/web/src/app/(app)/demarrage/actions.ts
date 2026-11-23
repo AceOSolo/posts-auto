@@ -123,7 +123,8 @@ export async function applySlotsAction(workspaceId: string): Promise<void> {
 export async function launchFirstRunAction(workspaceId: string): Promise<void> {
   await run(workspaceId, `/demarrage/${workspaceId}`, async (userId, now) => {
     await launchFirstGeneration(database(), userId, workspaceId, now);
-    return 'redaction-demandee';
+    // L'écran affiche l'état réel : un message dans l'adresse y resterait après la fin.
+    return null;
   });
 }
 

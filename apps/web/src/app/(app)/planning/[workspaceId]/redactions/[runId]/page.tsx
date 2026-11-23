@@ -62,10 +62,14 @@ export default async function GenerationReportPage({ params }: { params: Promise
       </p>
       <h1>Rapport de rédaction</h1>
       <p className="muted">
-        {dateTime.format(run.startedAt)} · semaines du {run.weeks.map(mondayLabel).join(' et du ')} · modèle {run.model ?? 'inconnu'}, consignes{' '}
-        {run.promptVersion ?? '?'}
+        {dateTime.format(run.startedAt)} · semaines du {run.weeks.map(mondayLabel).join(' et du ')}
       </p>
-      {run.error && <p className="flash error">Rédaction interrompue : {run.error}</p>}
+      {run.status === 'failed' && (
+        <p className="flash error">
+          Cette rédaction n’a pas abouti. Vos sujets sont conservés. <Link href={`/planning/${workspaceId}/redactions`}>Voir où elle en est</Link>
+        </p>
+      )}
+      {run.emptyReason && <p className="hint">{run.emptyReason}</p>}
 
       {toCheck.length > 0 && (
         <section aria-labelledby="a-verifier">

@@ -3,7 +3,7 @@
 import { DEFAULT_WORKSPACE_CALENDAR, atLocal } from '@posts-auto/core';
 import { asUser } from '@posts-auto/db';
 import { ModelError } from '@posts-auto/ai';
-import { ForbiddenError, NotFoundError, RefusedError, type UploadedPhoto, createPostRequest, interpretPostRequest } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, type UploadedPhoto, createPostRequest, interpretPostRequest, retryPostRequest } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { database, mediaStore, model, usdToEur } from '../../../server/context.ts';
@@ -51,6 +51,23 @@ export async function createRequestAction(workspaceId: string, form: FormData): 
       now,
     );
     message = 'demande-envoyee';
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    if (error instanceof ForbiddenError) message = 'interdit';
+    else if (error instanceof RefusedError) message = error.code;
+    else throw error;
+  }
+  revalidatePath(`/demandes/${workspaceId}`);
+  redirect(`/demandes/${workspaceId}?message=${encodeURIComponent(message)}`);
+}
+
+/** « Réessayer » sur une demande qui n'a pas abouti, sans rien ressaisir. */
+export async function retryRequestAction(workspaceId: string, requestId: string): Promise<void> {
+  if (!UUID.test(workspaceId) || !UUID.test(requestId)) notFound();
+  const userId = await requireUserId();
+  let message = 'demande-relancee';
+  try {
+    await retryPostRequest(database(), userId, workspaceId, requestId, new Date());
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     if (error instanceof ForbiddenError) message = 'interdit';

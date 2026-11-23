@@ -1,4 +1,4 @@
-import { COMPANY_SIZES, NotFoundError, type Onboarding, type OnboardingStepKey, getOnboarding, listMyPosts } from '@posts-auto/services';
+import { COMPANY_SIZES, type GenerationPhase, type GenerationProgress, NotFoundError, type Onboarding, type OnboardingStepKey, getOnboarding, listMyPosts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -7,8 +7,8 @@ import { Flash } from '../../../../components/flash.tsx';
 import { PostPreview } from '../../../../components/post-preview.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
+import { GenerationNotice } from '../../planning/generation-notice.tsx';
 import { applySlotsAction, closeOnboardingAction, launchFirstRunAction, openStepAction, prepareLineAction, samplePostAction, saveCompanyAction } from '../actions.ts';
-import { AutoRefresh } from './auto-refresh.tsx';
 import styles from './demarrage.module.css';
 
 export const metadata: Metadata = { title: 'Démarrage' };
@@ -190,27 +190,26 @@ function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
   );
 }
 
+const GENERATION_PHASE: Partial<Record<GenerationProgress, GenerationPhase>> = { demandee: 'requested', en_cours: 'running', relance: 'retrying', en_pause: 'held', echec: 'failed' };
+
 function GenerationStep({ onboarding }: { onboarding: Onboarding }) {
-  const { workspaceId, generation, weeklyOnLaunch } = onboarding;
-  if (generation === 'demandee' || generation === 'en_cours') {
-    return (
-      <p className={styles.waiting} role="status">
-        <AutoRefresh seconds={15} />
-        <strong>{generation === 'en_cours' ? 'L’IA rédige vos posts.' : 'Votre rédaction va démarrer.'}</strong> Cela prend quelques minutes. Vous pouvez quitter cette page : vous serez prévenu à la fin.
-      </p>
-    );
-  }
+  const { workspaceId, generation, generationRetryAt, generationPosts, weeklyOnLaunch } = onboarding;
+  const phase = GENERATION_PHASE[generation];
+  const notice = phase === undefined ? null : <GenerationNotice phase={phase} retryAt={generationRetryAt} postsInRun={generationPosts} {...(phase !== 'failed' && { className: styles.waiting })} />;
+  if (generation === 'demandee' || generation === 'en_cours' || generation === 'en_pause') return notice;
+  const retry = generation === 'echec' || generation === 'relance' || generation === 'sans_post';
   return (
     <>
-      {generation === 'echec' && (
+      {notice}
+      {generation === 'sans_post' && (
         <p className="flash error" role="alert">
-          La dernière rédaction n’a pas abouti. Vous pouvez la relancer.
+          La rédaction s’est terminée sans aucun post. <Link href={`/planning/${workspaceId}/redactions`}>Voir pourquoi</Link>
         </p>
       )}
       {weeklyOnLaunch && <p className="hint">Ensuite, Rostra préparera vos posts chaque semaine. Vous pourrez l’arrêter à tout moment dans Créer, onglet Rédaction.</p>}
       <form action={launchFirstRunAction.bind(null, workspaceId)}>
         <button type="submit" className="primary">
-          {generation === 'echec' ? 'Relancer la rédaction' : 'Lancer ma première rédaction'}
+          {retry ? 'Réessayer' : 'Lancer ma première rédaction'}
         </button>
       </form>
     </>

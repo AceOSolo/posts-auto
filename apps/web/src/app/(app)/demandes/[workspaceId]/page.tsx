@@ -1,4 +1,4 @@
-import { NotFoundError, type RequestStatus, listPostRequests, listWorkspaceAccounts } from '@posts-auto/services';
+import { NotFoundError, type RequestStatus, generationStatus, listPostRequests, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -8,7 +8,7 @@ import { StatusBadge } from '../../../../components/status-badge.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { IdeasBack } from '../../planning/planning-ui.tsx';
-import { createRequestAction, interpretRequestAction } from '../actions.ts';
+import { createRequestAction, interpretRequestAction, retryRequestAction } from '../actions.ts';
 import { RequestForm } from '../request-form.tsx';
 
 export const metadata: Metadata = { title: 'Demandes de post' };
@@ -19,7 +19,7 @@ const STATUS: Record<RequestStatus, string> = {
   new: 'Reçue : rédaction dans l’heure',
   in_progress: 'En cours de rédaction',
   done: 'Traitée',
-  impossible: 'Impossible à traiter',
+  impossible: 'Non aboutie',
 };
 const dateTime = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
 
@@ -38,12 +38,14 @@ export default async function RequestsPage({
   const all = toutes === '1';
   let data;
   try {
-    data = await Promise.all([listPostRequests(database(), userId, workspaceId, { mine: !all }), listWorkspaceAccounts(database(), userId, workspaceId)]);
+    data = await Promise.all([listPostRequests(database(), userId, workspaceId, { mine: !all }), listWorkspaceAccounts(database(), userId, workspaceId), generationStatus(database(), userId, workspaceId, new Date())]);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const [{ requests, canPropose }, accountList] = data;
+  const [{ requests, canPropose }, accountList, generation] = data;
+  const canManage = generation.canLaunch;
+  const quotaReached = generation.blocker?.code === 'redaction_quota' ? generation.blocker : null;
   const nameOf = new Map(accountList.map((a) => [a.id, a.name]));
 
   return (
@@ -55,11 +57,20 @@ export default async function RequestsPage({
       {canPropose && (
         <section aria-labelledby="nouvelle">
           <h2 id="nouvelle">Nouvelle demande</h2>
-          <RequestForm
-            accounts={accountList.map((a) => ({ id: a.id, name: a.name }))}
-            action={createRequestAction.bind(null, workspaceId)}
-            interpret={interpretRequestAction.bind(null, workspaceId)}
-          />
+          {quotaReached !== null ? (
+            <>
+              <p>{quotaReached.message}</p>
+              <Link href={quotaReached.href} className="button primary">
+                {quotaReached.action}
+              </Link>
+            </>
+          ) : (
+            <RequestForm
+              accounts={accountList.map((a) => ({ id: a.id, name: a.name }))}
+              action={createRequestAction.bind(null, workspaceId)}
+              interpret={interpretRequestAction.bind(null, workspaceId)}
+            />
+          )}
         </section>
       )}
 
@@ -90,6 +101,11 @@ export default async function RequestsPage({
                 {all && request.authorName && ` · demandée par ${request.authorName}`}
               </p>
               {request.followup && <p className="ai-note">Suivi : {request.followup}</p>}
+              {request.status === 'impossible' && canPropose && (request.isMine || canManage) && (
+                <form action={retryRequestAction.bind(null, workspaceId, request.id)}>
+                  <button type="submit">Réessayer</button>
+                </form>
+              )}
               {request.posts.map((post) => (
                 <p key={post.id}>
                   <Link href={`/posts/${post.id}`}>

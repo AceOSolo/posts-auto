@@ -357,6 +357,7 @@ details.photos summary { cursor: pointer; font-weight: 600; min-height: 32px; di
 .flash { padding: 10px 14px; border-radius: var(--radius); margin: 12px 0; }
 .flash.success { background: var(--success-bg); color: var(--success-text); }
 .flash.error { background: var(--error-bg); color: var(--error-text); }
+.flash.info { background: var(--surface-2); }
 .hint { color: var(--muted); font-size: 0.9rem; margin: 6px 0 0; }
 .ai-note { color: var(--muted); font-size: 0.85rem; margin: 6px 0 16px; }
 

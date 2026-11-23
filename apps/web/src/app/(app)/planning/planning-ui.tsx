@@ -31,8 +31,11 @@ export function generationSchedule(cron: string): { readonly parsed: boolean; re
 
 /** Où en est la rédaction, en une phrase, en tête du planning. */
 export function generationSummary(status: GenerationStatus): string {
-  if (status.running) return 'Une rédaction est en cours : les posts arrivent au fil de l’eau.';
-  if (status.requestedAt !== null) return 'Rédaction demandée : elle démarre dans les 5 minutes.';
+  if (status.phase === 'running') return 'Une rédaction est en cours : les posts arrivent au fil de l’eau.';
+  if (status.phase === 'requested') return 'Rédaction lancée : elle démarre dans quelques secondes.';
+  if (status.phase === 'retrying') return 'L’IA est momentanément indisponible : un nouvel essai est programmé.';
+  if (status.phase === 'held') return 'Rédaction retardée : elle repartira seule.';
+  if (status.phase === 'failed') return 'La dernière rédaction n’a pas abouti : relancez-la depuis la page Rédaction.';
   const { parsed, day, time } = generationSchedule(status.cron);
   if (!status.autoGeneration || !parsed) return 'La rédaction automatique est désactivée.';
   return `Vos prochains posts seront rédigés ${WEEKDAYS[day]} à ${time.replace(':', 'h').replace(/^0/, '')}.`;
