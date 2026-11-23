@@ -56,17 +56,28 @@ export type ModelErrorCode =
   | 'invalid_output'
   /** Fournisseur injoignable, surchargé ou limite de débit : un nouvel essai plus tard peut réussir. */
   | 'unavailable'
-  /** Requête refusée (clé invalide, paramètre refusé) : erreur de configuration. */
-  | 'rejected';
+  /** Requête refusée (paramètre refusé) : erreur de configuration. */
+  | 'rejected'
+  /** Plafond de dépenses du fournisseur atteint : plus aucun appel ne passe avant sa levée. */
+  | 'quota'
+  /** Clé du fournisseur refusée : plus aucun appel ne passe avant sa correction. */
+  | 'auth';
 
 export class ModelError extends Error {
   override readonly name = 'ModelError';
   readonly code: ModelErrorCode;
+  /** Un nouvel essai de la même demande peut réussir. */
   readonly retryable: boolean;
-  constructor(code: ModelErrorCode, message: string, options?: { cause?: unknown }) {
+  /** Toutes les tâches d'IA doivent attendre : aucune demande n'est perdue, l'éditeur est alerté. */
+  readonly suspendsTasks: boolean;
+  /** Délai demandé par le fournisseur avant un nouvel appel. */
+  readonly retryAfterMs: number | null;
+  constructor(code: ModelErrorCode, message: string, options?: { cause?: unknown; retryAfterMs?: number | null }) {
     super(message, options);
     this.code = code;
     this.retryable = code === 'unavailable' || code === 'truncated' || code === 'invalid_output';
+    this.suspendsTasks = code === 'quota' || code === 'auth';
+    this.retryAfterMs = options?.retryAfterMs ?? null;
   }
 }
 

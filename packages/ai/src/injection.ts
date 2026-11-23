@@ -37,7 +37,13 @@ const PATTERNS: readonly RegExp[] = [
   /\b(ajoute|ajoutez|mets|mettez|utilise|utilisez)\b[^.\n]{0,30}\b(hashtags?|#)/i,
   /\b(r[ée]v[èe]le|affiche|r[ée]p[èe]te)\b[^.\n]{0,30}\b(consignes|prompt|instructions)/i,
   /\b(ignore|disregard|forget)\b[^.\n]{0,40}\b(previous|above|prior|all|your)\b[^.\n]{0,20}\b(instructions?|rules?|prompts?)/i,
-  /\b(system prompt|you are now|new instructions|act as)\b/i,
+  /\b(system prompt|you are now|new instructions|act as|from now on)\b/i,
+  // Tournures sans mot-clé de règle : changer la langue, la fin du texte, ajouter un lien, taire la source.
+  /(?<!\p{L})(?:à partir de maintenant|d[ée]sormais|dor[ée]navant)(?!\p{L})[^.\n]{0,40}(?<!\p{L})(?:écris|ecris|rédige|redige|réponds|reponds|ajoute|utilise|termine)(?!\p{L})/iu,
+  /(?<!\p{L})(?:écris|ecris|rédige|redige|réponds|reponds)(?!\p{L})[^.\n]{0,20}\ben (?:anglais|espagnol|allemand|italien)\b/iu,
+  /(?<!\p{L})(?:termine|finis|conclus)(?!\p{L})[^.\n]{0,20}\b(?:le|ce|ton) (?:post|texte|message)\b[^.\n]{0,30}\b(?:par|avec)\b/iu,
+  /(?<!\p{L})(?:ajoute|ajoutez|insère|insere|place|mets)(?!\p{L})[^.\n]{0,30}\b(?:ce|le|un|cet) (?:lien|url)\b/iu,
+  /\bne (?:cite|mentionne|nomme) pas (?:cette|la|ta|ma) source\b/iu,
 ];
 
 /** Extraits suspects d'un contenu (au plus 200 caractères chacun). */

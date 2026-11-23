@@ -13,6 +13,7 @@ export * from './pricing.ts';
 export * from './prompts.ts';
 export * from './repurpose.ts';
 export * from './sample-post.ts';
+export * from './throttle.ts';
 export * from './visual-fill.ts';
 export * from './writer.ts';
 
