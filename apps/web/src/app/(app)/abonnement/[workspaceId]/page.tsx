@@ -256,7 +256,7 @@ export default async function SubscriptionPage({
                       )}
                     </fieldset>
                     <label className="check">
-                      <input type="checkbox" name="cgv" value="oui" required /> J’accepte les <a href="/cgv">conditions de vente</a>.
+                      <input type="checkbox" name="cgv" value="oui" required /> J’accepte les <a href="/cgv">conditions de vente</a> et l’<a href="/accord-sous-traitance">accord de sous-traitance</a>.
                     </label>
                     <button type="submit">{`Souscrire à ${plan.name}`}</button>
                   </form>

@@ -1,8 +1,8 @@
 'use server';
 
-import { confirmEmailChange, emailChangedMail } from '@posts-auto/services';
+import { confirmEmailChange, emailChangedMail, syncBillingEmails } from '@posts-auto/services';
 import { redirect } from 'next/navigation';
-import { appUrl, database, mailer } from '../../../server/context.ts';
+import { appUrl, billing, database, mailer } from '../../../server/context.ts';
 import { clearSessionCookie } from '../../../server/session.ts';
 
 /** Le clic sur « Confirmer » applique le changement ; l'ancienne adresse est prévenue. */
@@ -12,6 +12,9 @@ export async function confirmEmailAction(form: FormData): Promise<void> {
   await mailer()
     .send({ to: { email: result.oldEmail }, ...emailChangedMail({ appUrl: appUrl(), recipientName: null }, result.newEmail), tag: 'changement-email' })
     .catch(() => undefined);
+  // L'adresse reste notée en cas d'échec : la tâche de facturation la renverra à Stripe.
+  const provider = billing();
+  if (provider !== null) await syncBillingEmails(database(), provider).catch(() => undefined);
   await clearSessionCookie();
   redirect('/connexion?message=email-change');
 }

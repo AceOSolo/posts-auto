@@ -9,11 +9,12 @@ import {
   createWorkspace,
   requestOrgClosure,
   requestWorkspaceDeletion,
+  syncBillingEmails,
   transferOwnership,
 } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
-import { database } from '../../../server/context.ts';
+import { billing, database } from '../../../server/context.ts';
 import { requirePersonalSession, requireUserId } from '../../../server/session.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -86,6 +87,9 @@ export async function transferOwnershipAction(workspaceId: string, form: FormDat
   await run(workspaceId, async (userId, now) => {
     if (!UUID.test(newOwner)) throw new RefusedError('proprietaire_invalide', 'Choisissez une personne.');
     await transferOwnership(database(), userId, workspaceId, newOwner, now);
+    // L'adresse reste notée en cas d'échec : la tâche de facturation la renverra à Stripe.
+    const provider = billing();
+    if (provider !== null) await syncBillingEmails(database(), provider).catch(() => undefined);
     return 'propriete-transmise';
   });
 }

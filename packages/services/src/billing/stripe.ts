@@ -29,6 +29,7 @@ export interface CheckoutRequest {
 export interface BillingProvider {
   readonly name: 'stripe' | 'simulation';
   createCustomer(input: { readonly email: string; readonly name: string; readonly orgId: string }): Promise<string>;
+  updateCustomerEmail(input: { readonly customerId: string; readonly email: string }): Promise<void>;
   createCheckout(request: CheckoutRequest): Promise<{ readonly url: string }>;
   createPortal(input: { readonly customerId: string; readonly returnUrl: string }): Promise<{ readonly url: string }>;
   updateQuantity(input: { readonly subscriptionId: string; readonly quantity: number; readonly prorate: boolean }): Promise<void>;
@@ -108,6 +109,10 @@ export class StripeBilling implements BillingProvider {
   async createCustomer(input: { email: string; name: string; orgId: string }): Promise<string> {
     const customer = await this.#call('POST', '/v1/customers', { email: input.email, name: input.name, metadata: { org_id: input.orgId }, preferred_locales: ['fr'] });
     return String(customer['id']);
+  }
+
+  async updateCustomerEmail(input: { customerId: string; email: string }): Promise<void> {
+    await this.#call('POST', `/v1/customers/${encodeURIComponent(input.customerId)}`, { email: input.email });
   }
 
   async createCheckout(request: CheckoutRequest): Promise<{ url: string }> {
@@ -243,6 +248,8 @@ export class FakeBilling implements BillingProvider {
   readonly name = 'simulation';
   readonly #appUrl: string;
   readonly quantities = new Map<string, number>();
+  /** Adresse de chaque client simulé, après mise à jour. */
+  readonly emails = new Map<string, string>();
 
   constructor(appUrl: string) {
     this.#appUrl = appUrl.replace(/\/$/, '');
@@ -250,6 +257,10 @@ export class FakeBilling implements BillingProvider {
 
   async createCustomer(input: { orgId: string }): Promise<string> {
     return `cus_sim_${input.orgId.replace(/-/g, '').slice(0, 14)}`;
+  }
+
+  async updateCustomerEmail(input: { customerId: string; email: string }): Promise<void> {
+    this.emails.set(input.customerId, input.email);
   }
 
   async createCheckout(request: CheckoutRequest): Promise<{ url: string }> {

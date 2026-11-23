@@ -461,6 +461,7 @@ export interface Organizations {
   name: string;
   status: Generated<string>;
   stripe_customer_id: string | null;
+  stripe_email_pending: string | null;
   trial_ends_at: Timestamp | null;
   trial_reminders_sent: Generated<string[]>;
   updated_at: Generated<Timestamp>;

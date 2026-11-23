@@ -51,6 +51,7 @@ export * from './editorial/sources.ts';
 export * from './posts/assist.ts';
 export * from './planning/week-document.ts';
 export * from './billing/allowance.ts';
+export * from './billing/customer-email.ts';
 export * from './billing/entitlements.ts';
 export * from './billing/offer.ts';
 export * from './billing/stripe.ts';

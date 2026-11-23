@@ -42,6 +42,10 @@ describe('client Stripe', () => {
     await client.updateQuantity({ subscriptionId: 'sub_1', quantity: 2, prorate: false });
     expect(decodeURIComponent(calls.at(-1)?.body ?? '')).toContain('proration_behavior=none');
 
+    await client.updateCustomerEmail({ customerId: 'cus_1', email: 'nouvelle@exemple.test' });
+    expect(calls.at(-1)?.url).toBe('https://api.stripe.com/v1/customers/cus_1');
+    expect(decodeURIComponent(calls.at(-1)?.body ?? '')).toBe('email=nouvelle@exemple.test');
+
     const empty = stripe(() => json({ items: { data: [] } }));
     await expect(empty.client.updateQuantity({ subscriptionId: 's', quantity: 1, prorate: false })).rejects.toThrow(/sans ligne/);
     const noUrl = stripe(() => json({}));

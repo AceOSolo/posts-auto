@@ -300,7 +300,7 @@ describe('vente : droits, packs, événements et quantités', () => {
     await createAccount(db, ws);
     const billing = new FakeBilling('http://localhost:3001');
     const calls: { quantity: number; prorate: boolean }[] = [];
-    const spy: BillingProvider = { ...billing, name: 'simulation', createCustomer: billing.createCustomer.bind(billing), createCheckout: billing.createCheckout.bind(billing), createPortal: billing.createPortal.bind(billing), updateQuantity: async (input) => void calls.push({ quantity: input.quantity, prorate: input.prorate }) };
+    const spy: BillingProvider = { ...billing, name: 'simulation', createCustomer: billing.createCustomer.bind(billing), createCheckout: billing.createCheckout.bind(billing), createPortal: billing.createPortal.bind(billing), updateCustomerEmail: billing.updateCustomerEmail.bind(billing), updateQuantity: async (input) => void calls.push({ quantity: input.quantity, prorate: input.prorate }) };
     await subscribe(org, { quantity: 2 });
     await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'expired' }).where('id', '=', a).execute());
     await syncSubscriptionQuantities(db, spy, NOW);
@@ -337,7 +337,7 @@ describe('vente : droits, packs, événements et quantités', () => {
 
   it('paiement réel : jamais sans l’identité complète de l’éditeur', async () => {
     const { user, ws } = await signup('legal@exemple.fr', 'entreprise');
-    const real = { name: 'stripe', createCustomer: async () => 'cus_x', createCheckout: async () => ({ url: 'https://paiement.exemple/session' }), createPortal: async () => ({ url: '' }), updateQuantity: async () => undefined } satisfies BillingProvider;
+    const real = { name: 'stripe', createCustomer: async () => 'cus_x', createCheckout: async () => ({ url: 'https://paiement.exemple/session' }), updateCustomerEmail: async () => undefined, createPortal: async () => ({ url: '' }), updateQuantity: async () => undefined } satisfies BillingProvider;
     await expect(startSubscription(db, real, user, ws, { planKey: 'essentiel', interval: 'month' }, urls, NOW)).rejects.toMatchObject({ code: 'vente_non_ouverte' });
   });
 

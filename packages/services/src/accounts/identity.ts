@@ -12,6 +12,7 @@ import { sql } from 'kysely';
 import { workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
 import { hashToken, newToken, normalizeEmail } from '../auth/auth.ts';
+import { queueBillingEmail, queueBillingEmailsOfOwner } from '../billing/customer-email.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 
 export const EMAIL_CHANGE_TTL_MINUTES = 60;
@@ -102,6 +103,7 @@ export async function confirmEmailChange(db: Database, token: string, now: Date)
     const user = await trx.selectFrom('users').select('email').where('id', '=', request.user_id).forUpdate().executeTakeFirstOrThrow();
     await trx.updateTable('users').set({ email: request.new_email }).where('id', '=', request.user_id).execute();
     await trx.updateTable('sessions').set({ revoked_at: now }).where('user_id', '=', request.user_id).where('revoked_at', 'is', null).execute();
+    await queueBillingEmailsOfOwner(trx, request.user_id);
     return { userId: request.user_id, oldEmail: user.email, newEmail: request.new_email };
   });
 }
@@ -174,6 +176,7 @@ export async function transferOwnership(db: Database, userId: string, workspaceI
       .values({ org_id: orgId, user_id: newOwnerId, role: 'owner', created_at: now })
       .onConflict((oc) => oc.columns(['org_id', 'user_id']).doUpdateSet({ role: 'owner' }))
       .execute();
+    await queueBillingEmail(trx, orgId);
     await audit(trx, { workspaceId, actorUserId: userId, action: 'organisation.propriete_transmise', entity: 'organization', entityId: orgId, details: { to: newOwnerId }, at: now });
   });
 }

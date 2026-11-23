@@ -11,7 +11,7 @@
  * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueTrialReminders, dueUsageAlerts, runErasureTick, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, dueDunningNotices, dueTrialReminders, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
@@ -34,6 +34,8 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
   const now = (deps.clock ?? (() => new Date()))();
   const { db } = deps;
   const quantities = deps.provider === null ? { updated: [] } : await syncSubscriptionQuantities(db, deps.provider, now);
+  // Adresse du client chez Stripe : reprend ce qu'un changement n'a pas pu transmettre.
+  if (deps.provider !== null) await syncBillingEmails(db, deps.provider);
 
   const dunning = await dueDunningNotices(db, now);
   for (const notice of dunning) {
