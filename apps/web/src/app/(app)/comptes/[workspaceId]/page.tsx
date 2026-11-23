@@ -43,7 +43,7 @@ function accountState(account: AccountSummary): { text: string; tone: 'stateOk' 
   if (account.autoValidate) {
     return { text: 'Pilote automatique : les posts partent sans validation. Seuls ceux qui méritent une relecture restent à valider.', tone: 'stateOk' };
   }
-  if (!account.hasUsualSlots) return { text: 'Compte connecté. Il reste à choisir ses créneaux de publication.', tone: 'stateInfo' };
+  if (!account.hasUsualSlots) return { text: 'Compte connecté. Ses posts partent aux premiers créneaux libres de la semaine ; vous pouvez choisir les vôtres.', tone: 'stateInfo' };
   return { text: 'Tout est en place : vos posts validés partent automatiquement au bon créneau.', tone: 'stateOk' };
 }
 

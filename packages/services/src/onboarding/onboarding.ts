@@ -8,12 +8,12 @@
  * reprend à tout moment, et une étape faite ailleurs dans l'application compte aussi. Seule
  * la fermeture de l'assistant est enregistrée.
  */
-import type { IsoWeekday, UsualSlot } from '@posts-auto/core';
-import { type Database, type Tx, asUser } from '@posts-auto/db';
+import { type IsoWeekday, type UsualSlot, type WorkspaceCalendar, minutesOfDay } from '@posts-auto/core';
+import { type Database, type Tx, asUser, calendarOf } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
-import { saveAccountProfile } from '../editorial/account-profiles.ts';
+import { parseUsualSlots, saveAccountProfile } from '../editorial/account-profiles.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { configureGeneration, generationProgress, requestGeneration } from '../planning/generation.ts';
 import { type SamplePost, parseSamplePost } from './sample-post.ts';
@@ -94,6 +94,52 @@ export function suggestedSlots(postsPerWeek: number): UsualSlot[] {
     .sort((a, b) => a.weekday - b.weekday);
 }
 
+const NINE_AM = 9 * 60;
+const clock = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+
+/** Heures essayées un jour donné, à partir de 9 h quand la plage le permet. */
+function candidateMinutes(weekday: IsoWeekday, calendar: WorkspaceCalendar, step: number): number[] {
+  const minutes: number[] = [];
+  for (const range of calendar.allowedHours[weekday] ?? []) {
+    const start = minutesOfDay(range.start);
+    const end = minutesOfDay(range.end);
+    for (let at = start <= NINE_AM && NINE_AM <= end ? NINE_AM : start; at <= end; at += step) minutes.push(at);
+  }
+  return minutes.sort((a, b) => a - b);
+}
+
+/**
+ * Créneaux proposés à chaque compte, tous tenables ensemble : deux comptes de l'espace ne partent
+ * pas au même moment et respectent l'écart minimal (PUB-06). Ce qui est annoncé est ce qui sera
+ * appliqué. Un compte garde la même heure sur ses jours quand c'est possible.
+ */
+export function suggestedSlotsForAccounts<T extends { readonly id: string; readonly postsPerWeek: number; readonly usualSlots: readonly UsualSlot[] }>(
+  accounts: readonly T[],
+  calendar: WorkspaceCalendar,
+  gapMinutes: number,
+): Map<string, UsualSlot[]> {
+  const gap = Math.max(gapMinutes, 1);
+  const step = Math.max(gapMinutes, calendar.slotStepMinutes);
+  const used = new Map<IsoWeekday, number[]>();
+  const take = (weekday: IsoWeekday, minutes: number) => used.set(weekday, [...(used.get(weekday) ?? []), minutes]);
+  const isFree = (weekday: IsoWeekday, minutes: number) => (used.get(weekday) ?? []).every((other) => Math.abs(other - minutes) >= gap);
+  for (const account of accounts) for (const slot of account.usualSlots) take(slot.weekday, minutesOfDay(slot.time));
+
+  const result = new Map<string, UsualSlot[]>();
+  for (const account of accounts) {
+    if (account.usualSlots.length > 0) continue;
+    const days = suggestedSlots(account.postsPerWeek).map((slot) => slot.weekday);
+    const shared = candidateMinutes(days[0] as IsoWeekday, calendar, step).find((minutes) => days.every((day) => candidateMinutes(day, calendar, step).includes(minutes) && isFree(day, minutes)));
+    const slots = days.map((weekday) => {
+      const minutes = shared ?? candidateMinutes(weekday, calendar, step).find((candidate) => isFree(weekday, candidate)) ?? NINE_AM;
+      take(weekday, minutes);
+      return { weekday, time: clock(minutes) };
+    });
+    result.set(account.id, slots);
+  }
+  return result;
+}
+
 async function requireRole(trx: Tx, userId: string, workspaceId: string) {
   const role = await workspaceRole(trx, userId, workspaceId);
   if (role === null) throw new NotFoundError('Espace');
@@ -104,7 +150,7 @@ async function computeSteps(trx: Tx, workspaceId: string, now: Date) {
   const ws = encodeURIComponent(workspaceId);
   const workspace = await trx
     .selectFrom('workspaces')
-    .select(['name', 'website', 'sector', 'company_size', 'branding', 'onboarding_done_at', 'sample_post', 'generation_requested_at', 'auto_generation', 'editorial_draft'])
+    .select(['name', 'website', 'sector', 'company_size', 'branding', 'onboarding_done_at', 'sample_post', 'generation_requested_at', 'auto_generation', 'editorial_draft', 'timezone', 'allowed_hours', 'holidays_calendar', 'slot_step_minutes', 'min_gap_minutes', 'max_posts_per_account_per_day', 'max_posts_per_slot'])
     .where('id', '=', workspaceId)
     .executeTakeFirstOrThrow();
   const accounts = await trx
@@ -115,6 +161,7 @@ async function computeSteps(trx: Tx, workspaceId: string, now: Date) {
       'a.display_name',
       'a.holder_user_id',
       'p.posts_per_week',
+      'p.usual_slots',
       sql<number>`coalesce(jsonb_array_length(p.usual_slots), 0)`.as('slots'),
       (eb) => eb.exists(eb.selectFrom('account_delegates as d').select('d.user_id').whereRef('d.account_id', '=', 'a.id')).as('has_delegate'),
     ])
@@ -152,13 +199,18 @@ async function computeSteps(trx: Tx, workspaceId: string, now: Date) {
                   ? 'sans_post'
                   : 'aucune';
 
+  const proposals = suggestedSlotsForAccounts(
+    accounts.map((a) => ({ id: a.id, postsPerWeek: a.posts_per_week ?? 1, usualSlots: a.slots > 0 ? parseUsualSlots(a.usual_slots) : [] })),
+    calendarOf(workspace),
+    workspace.min_gap_minutes,
+  );
   const accountsToFinish: AccountToFinish[] = accounts
     .map((a) => ({
       id: a.id,
       name: a.display_name ?? 'Compte LinkedIn',
       needsSlots: a.slots === 0,
       needsValidator: a.holder_user_id === null && !a.has_delegate,
-      suggestedSlots: suggestedSlots(a.posts_per_week ?? 1),
+      suggestedSlots: proposals.get(a.id) ?? suggestedSlots(a.posts_per_week ?? 1),
     }))
     .filter((a) => a.needsSlots || a.needsValidator);
   const unready = accountsToFinish.length;

@@ -108,6 +108,7 @@ function postsQuery(trx: Tx, workspaceId: string) {
       'r.external_ref as replaces_ref',
       'v.body',
       'v.has_blocking_markers',
+      'p.first_comment_has_markers',
       'd.full_name as decided_by_name',
       'p.decided_at',
       'p.decided_as_delegate',
@@ -135,7 +136,7 @@ function toExchangePost(row: PostRow): ExchangePost {
     version: row.version_no,
     remplace: row.replaces_ref,
     texte: row.body ?? '',
-    marqueurs_bloquants: row.has_blocking_markers ?? false,
+    marqueurs_bloquants: (row.has_blocking_markers ?? false) || row.first_comment_has_markers,
     decision:
       row.decided_at === null
         ? null

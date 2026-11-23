@@ -57,6 +57,13 @@ async function newPost(values: Parameters<typeof createPost>[3] = {}) {
   });
 }
 
+let passedSlots = 0;
+/** Un créneau qui vient de passer, unique : une relance ne part jamais avant son créneau (W1-01). */
+function justPassed(): Date {
+  passedSlots += 1;
+  return new Date(NOW.getTime() - passedSlots * 7_000);
+}
+
 const row = (id: string) => asSystem(db, (trx) => trx.selectFrom('posts').selectAll().where('id', '=', id).executeTakeFirstOrThrow());
 
 const PNG = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
@@ -187,7 +194,7 @@ describe('créneau repris pendant qu’un post était en erreur', () => {
 
 describe('issue incertaine : aucun doublon en un clic (A2-05)', () => {
   async function uncertainPost(values: Parameters<typeof createPost>[3] = {}) {
-    const postId = await newPost({ status: 'erreur', last_error: 'Publication incertaine', ...values });
+    const postId = await newPost({ status: 'erreur', scheduled_at: justPassed(), last_error: 'Publication incertaine', ...values });
     await asSystem(db, (trx) =>
       trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: NOW, finished_at: NOW, outcome: 'unknown' }).execute(),
     );
@@ -227,7 +234,7 @@ describe('issue incertaine : aucun doublon en un clic (A2-05)', () => {
   });
 
   it('un échec certain ne peut pas être déclaré en ligne, et se relance sans confirmation', async () => {
-    const postId = await newPost({ status: 'erreur' });
+    const postId = await newPost({ status: 'erreur', scheduled_at: justPassed() });
     await asSystem(db, (trx) =>
       trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: NOW, finished_at: NOW, outcome: 'not_created' }).execute(),
     );
@@ -431,9 +438,159 @@ describe('retrait et nouvel essai', () => {
   });
 
   it('« réessayer » après une erreur remet le post en file avec 3 tentatives (PUB-04)', async () => {
-    const postId = await newPost({ status: 'erreur' });
+    const postId = await newPost({ status: 'erreur', scheduled_at: justPassed() });
     expect(await retryPublication(db, people.holder, postId, NOW)).toBe('en_publication');
     expect(await row(postId)).toMatchObject({ publish_retries_left: 3, publish_lease_until: null });
     await expect(retryPublication(db, people.viewer, postId, NOW)).rejects.toBeInstanceOf(RefusedError); // plus en erreur
+  });
+
+  it('un clic répété avant le créneau annoncé ne change rien (W1-01)', async () => {
+    const slot = new Date(TUESDAY_NOON.getTime() + 40 * 7 * 24 * 3_600_000);
+    const postId = await newPost({ status: 'erreur', scheduled_at: slot });
+    for (const at of [NOW, new Date(NOW.getTime() + 2000)]) {
+      expect(await retryPublicationOutcome(db, people.holder, postId, at)).toEqual({ status: 'erreur', postponedTo: slot, cause: 'creneau_a_venir' });
+      expect(await row(postId)).toMatchObject({ status: 'erreur', scheduled_at: slot, next_publish_attempt_at: slot, last_error: 'Ce post partira à son créneau.' });
+    }
+  });
+
+  it('la nuit, juste après son créneau : la relance attend le matin (W1-01)', async () => {
+    const evening = new Date('2026-11-16T17:00:00Z'); // lundi 18 h à Paris
+    const postId = await newPost({ status: 'erreur', scheduled_at: evening, week_start: '2026-11-16' });
+    const outcome = await retryPublicationOutcome(db, people.holder, postId, new Date(evening.getTime() + 5 * 60_000));
+    expect(outcome).toMatchObject({ status: 'erreur', cause: 'hors_plage' });
+    expect(outcome.postponedTo?.getTime()).toBeGreaterThan(evening.getTime());
+  });
+
+  it('compte déconnecté depuis la validation : « republier » renvoie en validation (W1-02)', async () => {
+    const other = await createAccount(db, workspaceId, { holder_user_id: people.holder, status: 'connected' });
+    const postId = await createPost(db, workspaceId, other, { status: 'erreur', scheduled_at: justPassed(), week_start: '2026-11-16' });
+    await asSystem(db, async (trx) => {
+      await trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: NOW, finished_at: NOW, outcome: 'unknown' }).execute();
+      await trx.updateTable('social_accounts').set({ disconnected_at: new Date(NOW.getTime() + 1000) }).where('id', '=', other).execute();
+    });
+    const later = new Date(NOW.getTime() + 60_000);
+    expect(await retryPublicationOutcome(db, people.holder, postId, later, { confirmedAbsent: true })).toEqual({ status: 'a_valider', postponedTo: null });
+    expect(await row(postId)).toMatchObject({ status: 'a_valider', next_publish_attempt_at: null });
+  });
+});
+
+describe('la décision du titulaire l’emporte tant que le post n’est pas parti (W2-01)', () => {
+  const overridden = (postId: string) =>
+    asSystem(db, (trx) => trx.selectFrom('notifications').select(['user_id', 'channel', 'payload']).where('kind', '=', 'post_a_revalider').where(sql<string>`payload ->> 'postId'`, '=', postId).execute());
+  const refusal = { type: 'refuse', reason: 'sujet_sensible' } as const;
+
+  /** La déléguée valide le post que le titulaire a encore ouvert sur son téléphone. */
+  async function validatedByDelegate() {
+    const postId = await newPost();
+    await decidePost(db, people.delegate, postId, { type: 'validate' }, NOW);
+    return postId;
+  }
+
+  it('reproduction : refus du titulaire après la validation de la déléguée, prévenue', async () => {
+    const postId = await validatedByDelegate();
+    const shown = (await getPostDetail(db, people.holder, postId, NOW)).contentStamp;
+    expect(await decidePost(db, people.holder, postId, { ...refusal, contentStamp: shown }, NOW)).toMatchObject({ status: 'refuse', overrodeValidation: true });
+    expect(await row(postId)).toMatchObject({ status: 'refuse', decided_by: people.holder, decided_as_delegate: false, decision_note: 'sujet_sensible' });
+    const alerts = await overridden(postId);
+    expect(new Set(alerts.map((a) => a.user_id))).toEqual(new Set([people.delegate]));
+    expect(new Set(alerts.map((a) => a.channel))).toEqual(new Set(['email', 'in_app']));
+    expect(alerts[0]?.payload).toMatchObject({ cause: 'titulaire', decision: 'refuse' });
+  });
+
+  it('variante : demande de modification, la reprise repart de zéro', async () => {
+    const postId = await validatedByDelegate();
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ rework_attempts: 2 }).where('id', '=', postId).execute());
+    await decidePost(db, people.holder, postId, { type: 'requestChanges', note: 'Retirer le chiffre' }, NOW);
+    expect(await row(postId)).toMatchObject({ status: 'modif', decision_note: 'Retirer le chiffre', rework_attempts: 0 });
+  });
+
+  it('variante : deux onglets d’une même personne, sans notification à soi-même', async () => {
+    const postId = await newPost();
+    await decidePost(db, people.holder, postId, { type: 'validate' }, NOW);
+    await decidePost(db, people.holder, postId, refusal, new Date(NOW.getTime() + 2000));
+    expect((await row(postId)).status).toBe('refuse');
+    expect(await overridden(postId)).toEqual([]);
+  });
+
+  it('la déléguée peut revenir sur sa propre validation, pas sur celle du titulaire', async () => {
+    const own = await validatedByDelegate();
+    expect((await decidePost(db, people.delegate, own, refusal, NOW)).status).toBe('refuse');
+    const holders = await newPost();
+    await decidePost(db, people.holder, holders, { type: 'validate' }, NOW);
+    await expect(decidePost(db, people.delegate, holders, refusal, NOW)).rejects.toMatchObject({ code: 'deja_valide' });
+    expect((await row(holders)).status).toBe('valide');
+  });
+
+  it('une personne sans lien avec le compte n’annule rien', async () => {
+    const postId = await validatedByDelegate();
+    await expect(decidePost(db, people.editor, postId, refusal, NOW)).rejects.toMatchObject({ code: 'transition_not_allowed' });
+    expect((await row(postId)).status).toBe('valide');
+  });
+
+  it('relance en attente, rien en cours d’envoi : le refus l’arrête', async () => {
+    const postId = await newPost({ status: 'en_publication', scheduled_at: justPassed(), next_publish_attempt_at: new Date(NOW.getTime() + 60_000), publish_retries_left: 2 });
+    expect((await decidePost(db, people.holder, postId, refusal, NOW)).status).toBe('refuse');
+    expect(await row(postId)).toMatchObject({ status: 'refuse', next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null });
+  });
+
+  it('en erreur certaine : le refus l’emporte ; en issue incertaine, il faut d’abord vérifier', async () => {
+    const certain = await newPost({ status: 'erreur', scheduled_at: justPassed(), publish_resume_until: new Date(NOW.getTime() + 3_600_000), next_publish_attempt_at: new Date(NOW.getTime() + 60_000) });
+    await asSystem(db, (trx) => trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: certain, attempt: 1, idempotency_key: `${certain}:1`, started_at: NOW, finished_at: NOW, outcome: 'not_created' }).execute());
+    expect((await decidePost(db, people.holder, certain, refusal, NOW)).status).toBe('refuse');
+    expect(await row(certain)).toMatchObject({ next_publish_attempt_at: null, publish_resume_until: null });
+
+    const unsure = await newPost({ status: 'erreur', scheduled_at: justPassed() });
+    await asSystem(db, (trx) => trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: unsure, attempt: 1, idempotency_key: `${unsure}:1`, started_at: NOW, finished_at: NOW, outcome: 'unknown' }).execute());
+    await expect(decidePost(db, people.holder, unsure, refusal, NOW)).rejects.toMatchObject({ code: 'publication_a_verifier' });
+    expect((await row(unsure)).status).toBe('erreur');
+  });
+
+  it('remis en file après une vérification : une ancienne issue incertaine ne bloque plus le refus', async () => {
+    const postId = await newPost({ status: 'valide', scheduled_at: justPassed() });
+    await asSystem(db, (trx) => trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: NOW, finished_at: NOW, outcome: 'unknown' }).execute());
+    expect((await decidePost(db, people.holder, postId, refusal, NOW)).status).toBe('refuse');
+  });
+
+  it('envoi déjà commencé : message exact, rien n’est changé', async () => {
+    const postId = await newPost({ status: 'en_publication', scheduled_at: justPassed(), publish_lease_until: new Date(NOW.getTime() + 600_000) });
+    await asSystem(db, (trx) => trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: NOW }).execute());
+    await expect(decidePost(db, people.holder, postId, refusal, NOW)).rejects.toMatchObject({ code: 'envoi_en_cours' });
+    await expect(decidePost(db, people.holder, postId, { type: 'requestChanges', note: 'Stop' }, NOW)).rejects.toMatchObject({ code: 'envoi_en_cours' });
+    expect((await row(postId)).status).toBe('en_publication');
+  });
+
+  it('e-mail de publication manuelle déjà parti : même message', async () => {
+    const postId = await newPost({ status: 'en_publication', scheduled_at: justPassed(), published_manually: true, next_publish_attempt_at: null });
+    await expect(decidePost(db, people.holder, postId, refusal, NOW)).rejects.toMatchObject({ code: 'envoi_en_cours' });
+  });
+
+  it('post publié : plus aucune décision possible', async () => {
+    const postId = await newPost({ status: 'publie', scheduled_at: justPassed(), published_at: NOW, published_manually: true });
+    await expect(decidePost(db, people.holder, postId, refusal, NOW)).rejects.toMatchObject({ code: 'transition_not_allowed' });
+  });
+
+  it('matrice 3.3 : un titulaire passé Lecteur garde la décision sur son propre compte', async () => {
+    const reader = await createUser(db, 'titulaire-lecteur');
+    await addMember(db, workspaceId, reader, 'viewer');
+    const account = await createAccount(db, workspaceId, { holder_user_id: reader, status: 'connected' });
+    const postId = await createPost(db, workspaceId, account, { scheduled_at: new Date(TUESDAY_NOON.getTime() + 60_000), week_start: '2026-11-16' });
+    expect((await decidePost(db, reader, postId, { type: 'validate' }, NOW)).status).toBe('valide');
+    expect((await decidePost(db, reader, postId, refusal, NOW)).status).toBe('refuse');
+  });
+});
+
+describe('premier commentaire et marqueurs (W1-03)', () => {
+  it('un marqueur invisible dans le commentaire bloque la validation et se signale', async () => {
+    const postId = await newPost({ first_comment: 'Le lien [À​ COMPLÉTER : adresse]' });
+    const detail = await getPostDetail(db, people.holder, postId, NOW);
+    expect(detail).toMatchObject({ hasBlockingMarkers: true, firstCommentHasMarkers: true, markers: [] });
+    await expect(decidePost(db, people.holder, postId, { type: 'validate' }, NOW)).rejects.toMatchObject({ code: 'blocking_markers' });
+  });
+
+  it('un marqueur invisible dans le texte est refusé à la validation', async () => {
+    const postId = await newPost({ body: 'Le [À⁠ VÉRIFIER] chiffre.' });
+    const detail = await getPostDetail(db, people.holder, postId, NOW);
+    expect(detail.markers).toHaveLength(1);
+    await expect(decidePost(db, people.holder, postId, { type: 'validate' }, NOW)).rejects.toMatchObject({ code: 'blocking_markers' });
   });
 });

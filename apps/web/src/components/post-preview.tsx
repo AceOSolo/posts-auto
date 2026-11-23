@@ -110,7 +110,7 @@ export function PostPreview({
       {firstComment !== null && firstComment !== '' && (
         <aside className="li-comment" aria-label="Premier commentaire">
           <strong>Premier commentaire, publié sous le post</strong>
-          <p>{firstComment}</p>
+          <p>{withMarkers(firstComment, 'c')}</p>
         </aside>
       )}
     </article>

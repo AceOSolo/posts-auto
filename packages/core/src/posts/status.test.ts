@@ -8,6 +8,7 @@ import {
   TRANSITIONS,
   applyPostCommand,
   availableCommands,
+  mayOverrideValidation,
   onTextEdited,
   readableReason,
 } from './status.ts';
@@ -28,6 +29,8 @@ const SAMPLE_COMMANDS: Record<PostCommand['type'], PostCommand> = {
   autoValidate: { type: 'autoValidate' },
   requestChanges: { type: 'requestChanges', note: 'Raccourcir le 2e paragraphe' },
   refuse: { type: 'refuse', reason: 'deja_traite' },
+  overrideRefuse: { type: 'overrideRefuse', reason: 'sujet_sensible' },
+  overrideRequestChanges: { type: 'overrideRequestChanges', note: 'Retirer le chiffre' },
   withdraw: { type: 'withdraw' },
   startPublishing: { type: 'startPublishing' },
   markPublished: { type: 'markPublished' },
@@ -113,6 +116,36 @@ describe('motifs lisibles dans l’historique (V3-09)', () => {
 
   it('laisse un texte libre intact', () => {
     expect(readableReason('Citer le salon (mars 2027)')).toBe('Citer le salon (mars 2027)');
+  });
+});
+
+describe('le titulaire reprend une décision avant le départ (W2-01)', () => {
+  it('son refus et sa demande de modification s’appliquent à un post validé, en file ou en erreur', () => {
+    for (const status of ['valide', 'en_publication', 'erreur'] as const) {
+      expect(applyPostCommand(post(status), { type: 'overrideRefuse', reason: 'sujet_sensible' }, holder, at)).toMatchObject({
+        ok: true,
+        status: 'refuse',
+        decision: { decidedBy: 'jp', asDelegate: false, note: 'sujet_sensible' },
+      });
+      expect(applyPostCommand(post(status), { type: 'overrideRequestChanges', note: ' Retirer le chiffre ' }, holder, at)).toMatchObject({ ok: true, status: 'modif', decision: { note: 'Retirer le chiffre' } });
+    }
+  });
+
+  it('jamais après le départ, et jamais sans motif', () => {
+    for (const status of ['publie', 'remplace', 'abandonne', 'a_valider'] as const) {
+      expect(applyPostCommand(post(status), { type: 'overrideRefuse', reason: 'sujet_sensible' }, holder, at)).toEqual({ ok: false, error: 'transition_not_allowed' });
+    }
+    expect(applyPostCommand(post('valide'), { type: 'overrideRequestChanges', note: ' ' }, holder, at)).toEqual({ ok: false, error: 'note_required' });
+    expect(applyPostCommand(post('valide'), { type: 'overrideRefuse', reason: 'autre' }, holder, at)).toEqual({ ok: false, error: 'details_required' });
+  });
+
+  it('seul le titulaire, ou la personne qui a validé, peut revenir sur la validation', () => {
+    expect(mayOverrideValidation('holder', 'jp', 'alice')).toBe(true);
+    expect(mayOverrideValidation('holder', 'jp', null)).toBe(true);
+    expect(mayOverrideValidation('delegate', 'alice', 'alice')).toBe(true);
+    expect(mayOverrideValidation('delegate', 'alice', 'jp')).toBe(false);
+    expect(mayOverrideValidation('delegate', 'alice', null)).toBe(false);
+    expect(mayOverrideValidation('none', 'alexis', 'alexis')).toBe(false);
   });
 });
 

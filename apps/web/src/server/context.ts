@@ -30,6 +30,16 @@ export function mediaStore(): MediaStore {
   return resources.media;
 }
 
+/** Contenu d'un média ; `null` si son fichier a disparu du stockage. Une autre panne reste une erreur. */
+export async function readMediaIfPresent(storageKey: string): Promise<Uint8Array | null> {
+  try {
+    return await mediaStore().read(storageKey);
+  } catch (error) {
+    if (error instanceof Error && error.name === 'MediaNotFoundError') return null;
+    throw error;
+  }
+}
+
 export function mailer(): Mailer {
   // Brevo si BREVO_API_KEY et MAIL_FROM sont définis, sinon la console.
   resources.mailer ??= mailerFromEnv(process.env);

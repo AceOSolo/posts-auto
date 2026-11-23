@@ -30,6 +30,23 @@ export const BLOCKING_MARKER_SAMPLES: ReadonlyArray<readonly [text: string, bloc
   ['Texte prêt à publier, sans marqueur.', false],
   ['À compléter plus tard (sans crochet)', false],
   ['[Àcompléter] (sans espace)', false],
+  // Caractères invisibles collés dans le marqueur (W1-03) : il se lit pareil, il bloque pareil.
+  ['[À​ COMPLÉTER : date]', true],
+  ['[‍À COMPLÉTER]', true],
+  ['[À ⁠COMPLÉTER]', true],
+  ['[‎À VÉRIFIER]', true],
+  ['[À COM­PLÉTER : date]', true],
+  ['[À VÉ‌RIFIER]', true],
+  ['[A​̀ COMPLÉTER]', true],
+  ['[À͏ COMPLÉTER]', true],
+  ['[À️ VÉRIFIER]', true],
+  ['﻿[À COMPLÉTER]', true],
+  ['[À\u{E0020} VÉRIFIER]', true],
+  // Formes de compatibilité : crochet pleine largeur, ligature.
+  ['［À COMPLÉTER : date］', true],
+  ['[À vériﬁer]', true],
+  ['Texte​ sans marqueur, avec­un caractère invisible.', false],
+  ['[Voir​ le lien]', false],
   ['[Voir le lien]', false],
   ['', false],
 ];

@@ -115,7 +115,7 @@ export default async function PostPage({
   // VAL-03 : un passage qui se résume à une question se complète sans ouvrir tout le texte.
   const questions = post.status === 'a_valider' && post.actions.canEdit ? markerQuestions(post.body) : [];
   // Sans JavaScript : le panneau ouvert est porté par l'adresse. Un passage à relire ouvre la correction.
-  const modifyOpen = canModify && (query['action'] === 'modifier' || (post.hasBlockingMarkers && post.actions.canEdit && questions.length === 0));
+  const modifyOpen = canModify && (query['action'] === 'modifier' || (post.markers.length > 0 && post.actions.canEdit && questions.length === 0));
   const refuseOpen = can.has('refuse') && query['action'] === 'refuser';
   const dateOpen = post.actions.canReschedule && query['action'] === 'date';
   // PUB-03 : issue incertaine : republier est un choix explicite, confirmé sur un second écran.
@@ -165,7 +165,7 @@ export default async function PostPage({
   const visualOpen = task?.status === 'pending' || task?.status === 'failed' || (visual?.visual?.issues.length ?? 0) > 0 || messageCode.startsWith('visuel') || messageCode.startsWith('carrousel');
   const assistOpen = hooks.length > 0 || messageCode.startsWith('accroche');
   const photosOpen = messageCode.startsWith('photo');
-  const commentOpen = post.firstCommentStatus === 'failed' || messageCode.startsWith('commentaire');
+  const commentOpen = post.firstCommentStatus === 'failed' || post.firstCommentHasMarkers || messageCode.startsWith('commentaire');
   const mentionOpen = mention !== null || messageCode.startsWith('mention');
   const moreOpen = (showVisual && visualOpen) || assistOpen || photosOpen || commentOpen || mentionOpen;
   // Toute écriture porte la version affichée : un onglet resté ouvert ne remplace rien.
@@ -267,6 +267,7 @@ export default async function PostPage({
             </form>
           )}
 
+          {post.validatedBy !== null && <p className="hint">Validé par {post.validatedBy}</p>}
           {post.lastError && <p className="flash error">{post.lastError}</p>}
           {post.url && (
             <p>
@@ -342,7 +343,15 @@ export default async function PostPage({
           )}
           {can.has('validate') && post.hasBlockingMarkers && (
             <p id="markers-hint" className="hint">
-              {questions.length > 0 ? 'Complétez ce qui manque pour pouvoir valider.' : `Complétez les passages surlignés avant de valider (${post.markers.length}).`}
+              {post.markers.length === 0 && post.firstCommentHasMarkers ? (
+                <>
+                  Le premier commentaire contient un passage à compléter : <a href="#commentaire">corrigez-le</a> pour pouvoir valider.
+                </>
+              ) : questions.length > 0 ? (
+                'Complétez ce qui manque pour pouvoir valider.'
+              ) : (
+                `Complétez les passages surlignés avant de valider (${post.markers.length}).`
+              )}
             </p>
           )}
 
@@ -398,7 +407,13 @@ export default async function PostPage({
               </Link>
             </div>
           )}
-          {!post.uncertain && can.has('retry') && (
+          {/* Connexion perdue : réessayer ne servirait à rien, l'action utile est de la rétablir. */}
+          {!post.uncertain && can.has('retry') && post.publicationBlock === 'compte_a_reconnecter' && (
+            <Link href={post.canReconnectProfile ? `/comptes/${post.workspaceId}/connecter` : `/comptes/${post.workspaceId}`} className="button primary">
+              {post.canReconnectProfile ? 'Reconnecter ce compte' : 'Voir le compte à reconnecter'}
+            </Link>
+          )}
+          {!post.uncertain && can.has('retry') && post.publicationBlock !== 'compte_a_reconnecter' && (
             <form action={retryAction.bind(null, post.id)}>
               {shown}
               <SubmitOnce className="primary">Réessayer la publication</SubmitOnce>

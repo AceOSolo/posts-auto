@@ -55,6 +55,9 @@ export function describeNotification(kind: string, payload: Record<string, unkno
     case 'post_abandonne':
       return { title: `Un post est sorti du circuit. ${abandonReasonText(payload['reason'])}`, href: post };
     case 'post_a_revalider':
+      if (payload['cause'] === 'titulaire') {
+        return { title: payload['decision'] === 'refuse' ? `Le titulaire a refusé un post de ${account} que vous aviez validé` : `Le titulaire a demandé une modification d’un post de ${account} que vous aviez validé`, href: post };
+      }
       return { title: `Un post validé de ${account} attend de nouveau votre validation`, href: post };
     case 'commentaire_echec':
       return { title: `Le premier commentaire d’un post de ${account} n’est pas parti : à ajouter à la main`, href: post };
