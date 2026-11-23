@@ -6,13 +6,13 @@ export const dynamic = 'force-dynamic';
 
 export const metadata = pageMetadata(
   'Outil LinkedIn pour agences et freelances | Rostra',
-  'Gérez les posts LinkedIn de vos clients : un espace par client, rédaction par IA dans leur ton, validation sans aller-retour et rapport mensuel.',
+  'Gérez les posts LinkedIn de vos clients : un espace par client, rédaction par IA dans leur ton, validation sur téléphone et rapport mensuel.',
   '/agences',
 );
 
 const POINTS: readonly (readonly [string, string])[] = [
   ['Un espace par client', 'Ligne éditoriale, comptes, planning, photos et équipe séparés. Un client ne voit jamais les données d’un autre.'],
-  ['Des validations sans aller-retour','Votre client reçoit ses posts par e-mail et valide depuis son téléphone, sans créer de mot de passe.'],
+  ['Une validation en un geste', 'Votre client reçoit ses posts par e-mail et valide depuis son téléphone, sans mot de passe.'],
   ['Un rapport mensuel prêt à envoyer', 'Publications, statistiques et enseignements du mois, en PDF, pour chaque client.'],
   ['L’usage exporté pour refacturer', 'Posts et images par espace et par mois, sur 12 mois, en CSV.'],
   ['Une voix par compte', 'Le ton de chaque dirigeant et de chaque marque est gardé, et s’affine avec les corrections.'],
@@ -37,7 +37,7 @@ export default function AgenciesPage() {
   return (
     <main className="site-main vitrine">
       <JsonLd data={[breadcrumbSchema(appUrl(), 'Agences', '/agences'), faqSchema(FAQ)]} />
-      <PageIntro crumb="Agences" title="Tous vos clients sur LinkedIn, sans courir après leurs validations" lead="Rostra donne aux agences et aux freelances un espace par client, une rédaction dans le ton de chacun et un circuit de validation que les clients utilisent vraiment." />
+      <PageIntro crumb="Agences" title="Tous vos clients sur LinkedIn, depuis un seul outil" lead="Rostra donne aux agences et aux freelances un espace par client, une rédaction dans le ton de chacun et une validation depuis l’e-mail ou le téléphone." />
 
       <section className="bloc" aria-labelledby="atouts">
         <div className="wrap">

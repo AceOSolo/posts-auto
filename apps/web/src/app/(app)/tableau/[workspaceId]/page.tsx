@@ -53,8 +53,12 @@ export default async function DashboardPage({
         }
         menu={[
           { label: 'Exporter tous les posts (CSV)', href: `/tableau/${workspaceId}/export`, download: true },
-          { label: 'Rapport PDF du mois en cours', href: `/tableau/${workspaceId}/rapport`, download: true },
-          { label: 'Rapport PDF du mois dernier', href: `/tableau/${workspaceId}/rapport?mois=precedent`, download: true },
+          ...(monthly.reportsIncluded
+            ? [
+                { label: 'Rapport PDF du mois en cours', href: `/tableau/${workspaceId}/rapport`, download: true },
+                { label: 'Rapport PDF du mois dernier', href: `/tableau/${workspaceId}/rapport?mois=precedent`, download: true },
+              ]
+            : []),
         ]}
       />
       <Flash code={message} />
@@ -127,7 +131,11 @@ export default async function DashboardPage({
       {/* SUI-03, SUI-04 : statistiques LinkedIn et enseignements. */}
       <section aria-labelledby="statistiques-titre" id="statistiques">
         <h2 id="statistiques-titre">Statistiques LinkedIn du mois</h2>
-        {monthly.totals.withStats === 0 ? (
+        {!monthly.statsIncluded ? (
+          <p className="muted">
+            Les statistiques LinkedIn sont comprises dans les formules Pro et Agence. <Link href={`/abonnement/${workspaceId}`}>Voir les formules</Link>
+          </p>
+        ) : monthly.totals.withStats === 0 ? (
           <p className="muted">
             {(monthly.totals.profilesUnavailable ?? 0) > 0
               ? 'Les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.'
@@ -155,19 +163,23 @@ export default async function DashboardPage({
             Abonnés de {f.name} : {f.start} → {f.end}
           </p>
         ))}
-        <h3>Enseignements du mois dernier</h3>
-        {monthly.lastInsights === null || monthly.lastInsights.insights.length === 0 ? (
-          <p className="muted">Pas encore assez de posts mesurés ou de décisions pour tirer un enseignement fiable.</p>
-        ) : (
+        {monthly.statsIncluded && (
           <>
-            <ul>
-              {monthly.lastInsights.insights.map((i) => (
-                <li key={i.title}>
-                  <strong>{i.title}</strong> · {i.detail}
-                </li>
-              ))}
-            </ul>
-            <p className="hint">Ces enseignements sont transmis à la rédaction du mois en cours.</p>
+            <h3>Enseignements du mois dernier</h3>
+            {monthly.lastInsights === null || monthly.lastInsights.insights.length === 0 ? (
+              <p className="muted">Pas encore assez de posts mesurés ou de décisions pour tirer un enseignement fiable.</p>
+            ) : (
+              <>
+                <ul>
+                  {monthly.lastInsights.insights.map((i) => (
+                    <li key={i.title}>
+                      <strong>{i.title}</strong> · {i.detail}
+                    </li>
+                  ))}
+                </ul>
+                <p className="hint">Ces enseignements sont transmis à la rédaction du mois en cours.</p>
+              </>
+            )}
           </>
         )}
       </section>
@@ -216,7 +228,7 @@ export default async function DashboardPage({
         </details>
 
         {/* SUI-05 : rapport mensuel par e-mail. */}
-        {monthly.canManage && (
+        {monthly.canManage && monthly.reportsIncluded && (
           <details open={typeof message === 'string' && message.startsWith('rapport')}>
             <summary>Rapport mensuel par e-mail</summary>
             <form action={reportEmailAction.bind(null, workspaceId, !monthly.reportByEmail)}>

@@ -13,6 +13,7 @@ import { sql } from 'kysely';
 import { workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { loadLegalIdentity } from '../site/legal.ts';
 import { type Allowance, BILLABLE_ACCOUNT_STATUSES, UNPAID_SUSPENSION_DAYS, allowanceForWorkspace, quotaWindow } from './allowance.ts';
 import type { BillingEvent, BillingProvider } from './stripe.ts';
 
@@ -35,6 +36,8 @@ export interface WorkspaceUsage {
   readonly workspaceName: string;
   readonly accounts: number;
   readonly allowance: Allowance;
+  /** Images possibles ce mois-ci : budget de l'espace (VIS-05) plus les packs achetés. */
+  readonly imageBudget: number;
 }
 
 export interface BillingOverview {
@@ -88,7 +91,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
     const sub = await trx.selectFrom('subscriptions as s').innerJoin('plans as p', 'p.key', 's.plan_key').selectAll('s').select('p.name as plan_name').where('s.org_id', '=', orgId).executeTakeFirst();
     const plans = await trx.selectFrom('plans').selectAll().where('active', '=', true).orderBy('position').execute();
     const packs = await trx.selectFrom('quota_pack_offers').selectAll().where('active', '=', true).orderBy('key').execute();
-    const workspaces = await trx.selectFrom('workspaces').select(['id', 'name']).where('org_id', '=', orgId).orderBy('created_at').execute();
+    const workspaces = await trx.selectFrom('workspaces').select(['id', 'name', 'image_budget_monthly']).where('org_id', '=', orgId).orderBy('created_at').execute();
     const usage: WorkspaceUsage[] = [];
     for (const w of workspaces) {
       const accounts = await trx
@@ -97,7 +100,8 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
         .where('workspace_id', '=', w.id)
         .where('status', 'in', [...BILLABLE_ACCOUNT_STATUSES])
         .executeTakeFirstOrThrow();
-      usage.push({ workspaceId: w.id, workspaceName: w.name, accounts: accounts.n, allowance: await allowanceForWorkspace(trx, w.id, now) });
+      const allowance = await allowanceForWorkspace(trx, w.id, now);
+      usage.push({ workspaceId: w.id, workspaceName: w.name, accounts: accounts.n, allowance, imageBudget: w.image_budget_monthly + allowance.imagePacks });
     }
     return {
       orgId,
@@ -126,12 +130,13 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
         imagesPerAccount: p.images_per_account,
         maxWorkspaces: p.max_workspaces,
         features: p.features,
-        monthly: p.stripe_price_monthly !== null,
-        yearly: p.stripe_price_yearly !== null,
+        // Achetable seulement avec un prix Stripe et un montant affiché.
+        monthly: p.stripe_price_monthly !== null && p.price_monthly_cents !== null,
+        yearly: p.stripe_price_yearly !== null && p.price_yearly_cents !== null,
         priceMonthlyCents: p.price_monthly_cents,
         priceYearlyCents: p.price_yearly_cents,
       })),
-      packs: packs.map((p) => ({ key: p.key, name: p.name, available: p.stripe_price !== null, priceCents: p.price_cents })),
+      packs: packs.map((p) => ({ key: p.key, name: p.name, available: p.stripe_price !== null && p.price_cents !== null, priceCents: p.price_cents })),
       usage,
       billableAccounts: await billableAccounts(trx, orgId),
     };
@@ -167,9 +172,17 @@ export async function startSubscription(
   const orgId = await requireOwner(db, userId, workspaceId);
   const plan = await asSystem(db, (trx) => trx.selectFrom('plans').selectAll().where('key', '=', input.planKey).where('active', '=', true).executeTakeFirst());
   const priceId = input.interval === 'year' ? plan?.stripe_price_yearly : plan?.stripe_price_monthly;
-  if (plan === undefined || !priceId) throw new RefusedError('formule_indisponible', 'Cette formule n’est pas encore proposée à la souscription.');
+  const displayed = input.interval === 'year' ? plan?.price_yearly_cents : plan?.price_monthly_cents;
+  if (plan === undefined || !priceId || displayed === null || displayed === undefined) throw new RefusedError('formule_indisponible', 'Cette formule n’est pas encore proposée à la souscription.');
+  // Paiement réel : jamais sans l'identité de l'éditeur, qui figure sur les CGV et les factures.
+  if (provider.name === 'stripe' && !(await loadLegalIdentity(db)).complete) throw new RefusedError('vente_non_ouverte', 'La souscription en ligne ouvrira très prochainement.');
   const existing = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select('status').where('org_id', '=', orgId).where('status', 'in', ['active', 'past_due', 'unpaid']).executeTakeFirst());
   if (existing !== undefined) throw new RefusedError('deja_abonne', 'L’organisation a déjà un abonnement : changez de formule depuis le portail.');
+  if (plan.max_workspaces !== null) {
+    const max = plan.max_workspaces;
+    const count = await asSystem(db, (trx) => trx.selectFrom('workspaces').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', orgId).executeTakeFirstOrThrow());
+    if (count.n > max) throw new RefusedError('trop_d_espaces', `Votre organisation compte ${count.n} espaces et la formule ${plan.name} en permet ${max} : choisissez la formule Agence.`);
+  }
   const quantity = Math.max(1, await asSystem(db, (trx) => billableAccounts(trx, orgId)));
   const customerId = await customerFor(db, provider, orgId, userId);
   const { url } = await provider.createCheckout({
@@ -216,7 +229,7 @@ export async function buyQuotaPack(
   if (sub === undefined || sub.status !== 'active') throw new RefusedError('pas_abonne', 'Les packs s’ajoutent à un abonnement en cours.');
   if (sub.overage_policy !== 'packs') throw new RefusedError('packs_non_choisis', 'Choisissez d’abord « packs supplémentaires » au plafond.');
   const offer = await asSystem(db, (trx) => trx.selectFrom('quota_pack_offers').selectAll().where('key', '=', offerKey).where('active', '=', true).executeTakeFirst());
-  if (offer === undefined || offer.stripe_price === null) throw new RefusedError('pack_indisponible', 'Ce pack n’est pas encore proposé.');
+  if (offer === undefined || offer.stripe_price === null || offer.price_cents === null) throw new RefusedError('pack_indisponible', 'Ce pack n’est pas encore proposé.');
   const customerId = await customerFor(db, provider, orgId, userId);
   const { url } = await provider.createCheckout({
     mode: 'payment',
@@ -247,15 +260,31 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
           .select('key')
           .where((eb) => eb.or([eb('stripe_price_monthly', '=', event.priceId), eb('stripe_price_yearly', '=', event.priceId)]))
           .executeTakeFirst();
-        const current = await trx.selectFrom('subscriptions').select(['plan_key', 'past_due_since']).where('org_id', '=', org.id).executeTakeFirst();
+        const current = await trx
+          .selectFrom('subscriptions')
+          .select(['plan_key', 'past_due_since', 'stripe_subscription_id', 'status', 'current_period_start', 'quantity', 'paid_quantity'])
+          .where('org_id', '=', org.id)
+          .executeTakeFirst();
+        // Stripe ne garantit pas l'ordre des événements : celui d'un autre abonnement ne remplace
+        // le courant que s'il s'agit d'un abonnement plus récent.
+        if (current?.stripe_subscription_id != null && current.stripe_subscription_id !== event.subscriptionId) {
+          const currentEnded = current.status === 'canceled' || current.status === 'incomplete';
+          const start = event.periodStart.getTime();
+          const currentStart = current.current_period_start.getTime();
+          const replaces = currentEnded ? event.status !== 'canceled' && start >= currentStart : event.status === 'active' && start > currentStart;
+          if (!replaces) return true;
+        }
         const planKey = plan?.key ?? current?.plan_key;
         if (planKey === undefined) return true;
+        const samePeriod = current !== undefined && current.stripe_subscription_id === event.subscriptionId && current.current_period_start.getTime() === event.periodStart.getTime();
         const values = {
           plan_key: planKey,
           stripe_subscription_id: event.subscriptionId,
           status: event.status,
           billing_interval: event.interval,
           quantity: event.quantity,
+          // Déjà payé sur cette période : un compte rétabli n'est pas refacturé.
+          paid_quantity: samePeriod ? Math.max(current.paid_quantity ?? current.quantity, event.quantity) : event.quantity,
           current_period_start: event.periodStart,
           current_period_end: event.periodEnd,
           cancel_at_period_end: event.cancelAtPeriodEnd,
@@ -327,16 +356,26 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
   });
 }
 
-/** FAC-02 : quantité facturée = comptes actifs ; ajout au prorata, retrait à la période suivante. */
+/**
+ * FAC-02 : quantité facturée = comptes en état de publier, un au minimum. Un ajout est au
+ * prorata, un retrait compte à la période suivante, et un compte rétabli dans la période
+ * n'est pas facturé une seconde fois.
+ */
 export async function syncSubscriptionQuantities(db: Database, provider: BillingProvider, now: Date): Promise<{ updated: string[] }> {
-  const subs = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select(['org_id', 'stripe_subscription_id', 'quantity']).where('status', 'in', ['active', 'past_due']).execute());
+  const subs = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select(['org_id', 'stripe_subscription_id', 'quantity', 'paid_quantity']).where('status', 'in', ['active', 'past_due']).execute());
   const updated: string[] = [];
   for (const sub of subs) {
     if (sub.stripe_subscription_id === null) continue;
     const accounts = Math.max(1, await asSystem(db, (trx) => billableAccounts(trx, sub.org_id)));
     if (accounts === sub.quantity) continue;
-    await provider.updateQuantity({ subscriptionId: sub.stripe_subscription_id, quantity: accounts, prorate: accounts > sub.quantity });
-    await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ quantity: accounts, updated_at: now }).where('org_id', '=', sub.org_id).execute());
+    const paid = Math.max(sub.paid_quantity ?? sub.quantity, sub.quantity);
+    if (accounts < sub.quantity) {
+      await provider.updateQuantity({ subscriptionId: sub.stripe_subscription_id, quantity: accounts, prorate: false });
+    } else {
+      if (sub.quantity < paid) await provider.updateQuantity({ subscriptionId: sub.stripe_subscription_id, quantity: Math.min(accounts, paid), prorate: false });
+      if (accounts > paid) await provider.updateQuantity({ subscriptionId: sub.stripe_subscription_id, quantity: accounts, prorate: true });
+    }
+    await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ quantity: accounts, paid_quantity: Math.max(paid, accounts), updated_at: now }).where('org_id', '=', sub.org_id).execute());
     updated.push(sub.org_id);
   }
   return { updated };

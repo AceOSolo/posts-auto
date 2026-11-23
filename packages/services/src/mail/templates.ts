@@ -123,7 +123,7 @@ export function invitationMail(ctx: TemplateContext, url: string, workspaceName:
     `Invitation : posts LinkedIn de ${workspaceName}`,
     [
       `${inviterName ?? 'Un administrateur'} vous invite à rejoindre l’espace « ${workspaceName} », où sont préparés les posts LinkedIn de votre entreprise.`,
-      'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans validation.',
+      'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans votre accord.',
       'Ce lien de connexion est valable 15 minutes. Passé ce délai, demandez-en un nouveau sur la page de connexion, avec cette adresse e-mail.',
     ],
     { label: 'Rejoindre l’espace', url },
@@ -317,6 +317,32 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
               `Sans règlement, la rédaction et la publication seront suspendues ${payload['step'] === 'j7' ? 'dans 7 jours' : 'dans 11 jours'}. Vérifiez votre moyen de paiement.`,
             ],
             billingAction,
+            footer,
+          );
+    }
+    case 'fin_essai': {
+      // Trois jours avant, la veille, puis le jour de la fin de l'essai.
+      const subscribe = { label: 'Choisir ma formule', url: `${ctx.appUrl}/abonnement/${encodeURIComponent(workspaceId)}` };
+      const day = new Intl.DateTimeFormat('fr-FR', { timeZone: ctx.timeZone ?? 'Europe/Paris', day: 'numeric', month: 'long' }).format(new Date(str(payload['endsAt'], new Date().toISOString())));
+      return payload['step'] === 'fin'
+        ? compose(
+            ctx,
+            'Votre essai gratuit est terminé',
+            [
+              'La rédaction de nouveaux posts est en pause. Vos posts déjà validés continuent de partir et vos données sont conservées.',
+              'Choisissez votre formule pour reprendre, ou demandez à être recontacté depuis la page Abonnement.',
+            ],
+            subscribe,
+            footer,
+          )
+        : compose(
+            ctx,
+            payload['step'] === 'j1' ? 'Votre essai gratuit se termine demain' : 'Votre essai gratuit se termine dans 3 jours',
+            [
+              `Votre essai gratuit se termine le ${day}. Ensuite, la rédaction de nouveaux posts s’arrête ; les posts déjà validés partent toujours.`,
+              'Choisissez votre formule pour continuer sans interruption, ou demandez à être recontacté depuis la page Abonnement.',
+            ],
+            subscribe,
             footer,
           );
     }

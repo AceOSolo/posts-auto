@@ -15,7 +15,7 @@ import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth, type LinkedInPages, PAGE_PUBLISH_SCOPE } from '@posts-auto/linkedin';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
-import { TRIAL_MAX_ACCOUNTS, canConnectAccount, trialStateForWorkspace } from '../billing/trial.ts';
+import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { CONSENT_TEXT_VERSION, type TokenEncryptor } from './accounts.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
@@ -156,9 +156,7 @@ export async function confirmPageConnection(
       const existing = await trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', input.workspaceId).where('external_urn', '=', page.urn).executeTakeFirst();
       if (existing === undefined) {
         const allowed = canConnectAccount(await trialStateForWorkspace(trx, input.workspaceId, now));
-        if (!allowed.ok) {
-          throw new RefusedError(allowed.code, allowed.code === 'essai_termine' ? 'L’essai gratuit est terminé.' : `L’essai gratuit est limité à ${TRIAL_MAX_ACCOUNTS} comptes LinkedIn.`);
-        }
+        if (!allowed.ok) throw new RefusedError(allowed.code, connectRefusalMessage(allowed.code));
       }
       const values = { display_name: page.name, profile_url: page.vanityName ? `https://www.linkedin.com/company/${page.vanityName}/` : null, status: 'connected' as const };
       const accountId = existing

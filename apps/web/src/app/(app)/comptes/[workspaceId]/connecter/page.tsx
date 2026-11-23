@@ -37,9 +37,9 @@ export default async function ConnectPage({
         <h2>Ce que vous acceptez</h2>
         <ul>
           <li>
-            <strong>Publication en votre nom.</strong> Des posts préparés avec l’aide de l’IA vous sont proposés. Ils ne partent sur votre profil
-            qu’après validation, par vous ou par une personne que l’administrateur de l’espace a désignée, au créneau indiqué. Vous pouvez toujours les
-            corriger, les refuser ou retirer une validation avant le départ.
+            <strong>Publication en votre nom.</strong> Des posts préparés avec l’aide de l’IA vous sont proposés. Ils partent sur votre profil
+            après validation, par vous ou par une personne que l’administrateur de l’espace a désignée, au créneau indiqué. Vous pouvez toujours les
+            corriger, les refuser ou retirer une validation avant le départ. Vous seul pouvez activer ensuite la publication sans validation pour votre compte, et la retirer à tout moment.
           </li>
           <li>
             <strong>Conservation de votre profil.</strong> Seuls votre identifiant LinkedIn, votre nom et votre photo sont conservés, pour afficher

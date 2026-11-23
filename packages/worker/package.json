@@ -10,7 +10,8 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "tsx src/cli/run.ts",
-    "verifier-integrations": "tsx src/cli/verify-integrations.ts"
+    "verifier-integrations": "tsx src/cli/verify-integrations.ts",
+    "verifier-vente": "tsx src/cli/verify-sale.ts"
   },
   "dependencies": {
     "@posts-auto/ai": "*",

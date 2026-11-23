@@ -118,3 +118,5 @@ Déclarer **deux contrôles** toutes les minutes depuis l'extérieur (UptimeRobo
 | Canva (facultatif) | App du portail développeur Canva, avec capacités API REST (les « intégrations » ont été fondues dans les Apps), à soumettre à la revue de Canva pour les clients extérieurs | `https://app.<domaine>/visuels/canva/retour` |
 
 Une fois les clés en place, `docker compose -f compose.prod.yaml run --rm worker verifier-integrations` vérifie chaque service, sans rien publier. Tant que Stripe est en clés de test, ajouter `--recette` : voir `docs/recette-integrations.md`.
+
+Les prix, les identifiants Stripe et l'identité de l'éditeur se renseignent dans le back-office, page « Offre et éditeur ». `docker compose -f compose.prod.yaml run --rm worker verifier-vente` liste ce qui manque encore pour vendre.

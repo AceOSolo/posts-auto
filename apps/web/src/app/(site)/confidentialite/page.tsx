@@ -1,24 +1,25 @@
-import type { Metadata } from 'next';
 import Link from 'next/link';
-import { LegalPage, Todo } from '../legal.tsx';
+import { Champ, Editeur, LegalPage, legalMetadata } from '../legal.tsx';
 
-export const metadata: Metadata = { title: 'Politique de confidentialité', robots: { index: true, follow: true } };
+export const generateMetadata = () => legalMetadata('Politique de confidentialité', 'Données traitées par Rostra, finalités, durées de conservation, sous-traitants et exercice de vos droits.', '/confidentialite');
 
 /** SIT-04 : politique de confidentialité (RGPD). */
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Politique de confidentialité" updated="20 novembre 2026">
+    <LegalPage title="Politique de confidentialité" updated="23 novembre 2026">
       <h2>Responsables du traitement</h2>
       <p>
-        Pour le site vitrine et la gestion des clients, SimplX est responsable du traitement. Pour les données traitées dans le service pour le compte d’une organisation cliente (posts,
-        membres, comptes LinkedIn), l’organisation est responsable du traitement et SimplX agit comme sous-traitant. Contact : <Todo>adresse e-mail du délégué ou du référent RGPD</Todo>.
+        Pour le site vitrine et la gestion des clients, <Editeur /> est responsable du traitement. Pour les données traitées dans le service pour le compte d’une organisation cliente (posts, membres, comptes LinkedIn), l’organisation est responsable du traitement et <Editeur /> agit comme
+        sous-traitant, dans les conditions de l’<Link href="/accord-sous-traitance">accord de sous-traitance</Link>. Contact : <Champ k="email_rgpd" />.
       </p>
       <h2>Données traitées</h2>
       <ul>
         <li>Compte : nom, adresse e-mail, rôle, historique de connexion (adresse IP, navigateur), double authentification.</li>
         <li>LinkedIn : identifiant, nom et photo du profil ou de la page, jetons d’accès chiffrés, statistiques des posts publiés.</li>
         <li>Contenus : ligne éditoriale, posts, corrections, décisions, photos et visuels.</li>
-        <li>Facturation : coordonnées de facturation et historique des paiements (traités par Stripe ; les données de carte ne sont pas conservées par SimplX).</li>
+        <li>
+          Facturation : coordonnées de facturation et historique des paiements (traités par Stripe ; les données de carte ne sont pas conservées par <Editeur />).
+        </li>
         <li>Demande de démonstration : nom, entreprise, e-mail, téléphone, nombre de comptes.</li>
       </ul>
       <h2>Finalités et bases légales</h2>
@@ -36,8 +37,7 @@ export default function PrivacyPage() {
       </p>
       <h2>Durées de conservation</h2>
       <p>
-        Pendant l’abonnement, puis 90 jours après sa fin ou sa suspension, sauf obligations légales (factures : 10 ans). Demandes de démonstration : 3 ans après le dernier contact.{' '}
-        <Todo>durées à confirmer</Todo>
+        Pendant l’abonnement, puis 90 jours après sa fin ou sa suspension, sauf obligations légales (factures : 10 ans). Demandes de démonstration : 3 ans après le dernier contact.
       </p>
       <h2>Sous-traitants</h2>
       <p>
@@ -46,8 +46,7 @@ export default function PrivacyPage() {
       </p>
       <h2>Vos droits</h2>
       <p>
-        Accès, rectification, effacement, limitation, opposition et portabilité. Chacun peut télécharger toutes ses données depuis « Mon compte ». Pour exercer vos droits : <Todo>adresse de
-        contact</Todo>. Vous pouvez aussi saisir la CNIL (cnil.fr).
+        Accès, rectification, effacement, limitation, opposition et portabilité. Chacun peut télécharger toutes ses données depuis « Mon compte ». Pour exercer vos droits : <Champ k="email_rgpd" />. Vous pouvez aussi saisir la CNIL (cnil.fr).
       </p>
     </LegalPage>
   );

@@ -4,7 +4,7 @@ import { expectAccessible, expectNoHorizontalScroll } from './helpers.ts';
 test.describe('site vitrine (SIT-01 à SIT-09)', () => {
   test('page d’accueil : promesse, étapes, tarifs, FAQ, appels à l’action ; accessible et sans défilement horizontal', async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Réalisez vos posts LinkedIn avec l’IA en quelques minutes seulement.');
     await expect(page.getByRole('heading', { name: 'Comment ça marche' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Questions fréquentes' })).toBeVisible();
     await expect(page.getByRole('link', { name: /Essai gratuit/ }).first()).toBeVisible();

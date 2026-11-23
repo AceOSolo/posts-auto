@@ -12,7 +12,7 @@ export const metadata = pageMetadata(
 
 const ROLES: readonly (readonly [string, string])[] = [
   ['Le dirigeant', 'Il retrouve ses posts sur son téléphone, écrits dans son ton. Il valide, corrige ou refuse, ou désigne une personne de confiance pour le faire.'],
-  ['La communication', 'Elle tient le planning de tous les comptes et voit qui n’a pas répondu, pendant que les rappels partent tout seuls. Elle ne recopie plus rien d’un outil à l’autre.'],
+  ['La communication', 'Elle tient le planning de tous les comptes et voit qui n’a pas répondu, pendant que les rappels partent tout seuls.'],
   ['Les experts et commerciaux', 'Ils proposent une idée, même à la voix, puis reçoivent un post à relire. Leur expertise devient visible sans qu’ils aient à rédiger.'],
 ];
 
@@ -27,7 +27,7 @@ const FAQ: readonly FaqItem[] = [
   { q: 'Nos salariés doivent-ils utiliser leur profil personnel ?', a: 'Seulement s’ils le souhaitent. Chaque titulaire connecte lui-même son profil, valide ses posts et peut retirer son autorisation à tout moment.' },
   { q: 'Peut-on interdire certains sujets ?', a: 'Oui. La ligne éditoriale précise les formules interdites et les preuves autorisées, et chaque compte a ses propres sujets à éviter.' },
   { q: 'Qui voit les statistiques d’un profil personnel ?', a: 'Seuls le titulaire et les personnes qu’il a désignées pour valider à sa place.' },
-  { q: 'Faut-il une personne dédiée ?', a: 'Il faut quelqu’un pour tenir le planning et suivre les validations, le plus souvent la personne en charge de la communication. La rédaction, les rappels et la publication sont pris en charge.' },
+  { q: 'Faut-il une personne dédiée ?', a: 'Non. Rostra rédige, relance et publie. Chaque titulaire valide ses posts en quelques secondes, et la personne en charge de la communication suit l’ensemble depuis le planning.' },
 ];
 
 export default function SmePage() {
@@ -38,7 +38,7 @@ export default function SmePage() {
 
       <section className="bloc" aria-labelledby="roles">
         <div className="wrap">
-          <h2 id="roles">Chacun son rôle, et rien de plus</h2>
+          <h2 id="roles">Le rôle de chacun</h2>
           <ul className="cartes">
             {ROLES.map(([titre, texte]) => (
               <li key={titre}>
@@ -68,7 +68,7 @@ export default function SmePage() {
         <div className="wrap">
           <h2 id="controle">Votre image reste entre vos mains</h2>
           <p className="chapo">
-            Rien ne part sans validation, l’IA n’invente ni chiffre ni référence, et chaque décision est tracée. <Link href="/confiance">Voir nos engagements de sécurité</Link>.
+            Chaque post part avec l’accord de son titulaire ou de la personne désignée, ce qui manque est signalé par un marqueur qui bloque la publication, et chaque décision est tracée. <Link href="/confiance">Voir nos engagements de sécurité</Link>.
           </p>
         </div>
       </section>

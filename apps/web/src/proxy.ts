@@ -18,6 +18,9 @@ export function proxy(request: NextRequest) {
   const headers = new Headers(request.headers);
   headers.set('x-nonce', nonce);
   headers.set('Content-Security-Policy', policy);
+  // Version anglaise : la langue du document est connue dès le rendu serveur.
+  if (pathname === '/en') headers.set('x-rostra-lang', 'en');
+  else headers.delete('x-rostra-lang');
 
   const hasSession = Boolean(request.cookies.get('session')?.value || request.cookies.get('__Host-session')?.value);
   let response: NextResponse;
