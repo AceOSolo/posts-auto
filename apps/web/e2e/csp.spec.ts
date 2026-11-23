@@ -64,6 +64,8 @@ test.describe('politique de sécurité du contenu', () => {
     }
     // Médiathèque de la démonstration : l'image s'affiche et garde sa CSP stricte.
     await page.goto(`/visuels/${workspaceId}/photos`);
+    await expectHydrated(page);
+    await page.waitForLoadState('networkidle');
     const image = page.locator('img[src^="/media/"]').first();
     await image.scrollIntoViewIfNeeded();
     await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
