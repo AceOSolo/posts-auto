@@ -110,7 +110,7 @@ export function PostTextForm({
         </p>
       )}
       <label htmlFor={id}>{label}</label>
-      <textarea id={id} name={name} value={text} onChange={(event) => setText(event.target.value)} rows={rows} maxLength={maxLength} required={required} />
+      <textarea id={id} name={name} value={text} data-draft-original={base.initial} onChange={(event) => setText(event.target.value)} rows={rows} maxLength={maxLength} required={required} />
       <SubmitButton>{conflict !== null && !conflict.sameText ? 'Remplacer par ma version' : submitLabel}</SubmitButton>
     </form>
   );

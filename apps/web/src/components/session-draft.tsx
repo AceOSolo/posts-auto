@@ -67,6 +67,22 @@ function isDraftField(element: Element): element is TextField {
   return element instanceof HTMLInputElement && element.name !== '' && element.name !== 'confirmation' && TEXT_TYPES.has(element.type) && element.autocomplete !== 'one-time-code';
 }
 
+/**
+ * Texte d'origine du champ. Un champ contrôlé par React voit son `defaultValue` suivre la saisie :
+ * il déclare donc sa version de départ dans `data-draft-original`.
+ */
+const originalOf = (field: TextField) => field.dataset['draftOriginal'] ?? field.defaultValue;
+
+/** Vrai quand React a pris en main ce champ : avant, une valeur posée serait écrasée. */
+const isHydrated = (field: TextField) => Object.keys(field).some((key) => key.startsWith('__reactProps$'));
+
+/** Pose la valeur par le mutateur natif, pour que React voie un vrai changement de saisie. */
+function setFieldValue(field: TextField, value: string): void {
+  const prototype = field instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 /** À placer dans la mise en page des pages connectées. */
 export function SessionDraftGuard() {
   const pathname = usePathname();
@@ -76,9 +92,9 @@ export function SessionDraftGuard() {
     const onSubmit = (event: Event) => {
       const form = event.target;
       if (!(form instanceof HTMLFormElement)) return;
-      const fields = [...form.querySelectorAll('textarea, input')].filter(isDraftField).filter((field) => field.value.trim() !== '' && field.value !== field.defaultValue);
+      const fields = [...form.querySelectorAll('textarea, input')].filter(isDraftField).filter((field) => field.value.trim() !== '' && field.value !== originalOf(field));
       if (fields.length === 0) return;
-      writeDraft({ path: normalized(`${window.location.pathname}${window.location.search}`), at: Date.now(), restore: false, fields: fields.map((f) => ({ name: f.name, value: f.value, original: f.defaultValue })) });
+      writeDraft({ path: normalized(`${window.location.pathname}${window.location.search}`), at: Date.now(), restore: false, fields: fields.map((f) => ({ name: f.name, value: f.value, original: originalOf(f) })) });
     };
     document.addEventListener('submit', onSubmit, true);
     return () => document.removeEventListener('submit', onSubmit, true);
@@ -106,7 +122,11 @@ export function SessionDraftGuard() {
     let tries = 0;
     const restore = () => {
       // Le formulaire peut arriver juste après la mise en page : on lui laisse un instant.
-      if (draft.fields.some((saved) => fieldFor(saved.name) === undefined) && tries < 12) {
+      const waiting = draft.fields.some((saved) => {
+        const field = fieldFor(saved.name);
+        return field === undefined || !isHydrated(field);
+      });
+      if (waiting && tries < 12) {
         tries += 1;
         timer = window.setTimeout(restore, 150);
         return;
@@ -115,13 +135,12 @@ export function SessionDraftGuard() {
       const conflicts: string[] = [];
       for (const saved of draft.fields) {
         const field = fieldFor(saved.name);
-        if (field === undefined || field.defaultValue !== saved.original) {
+        if (field === undefined || originalOf(field) !== saved.original) {
           conflicts.push(saved.value);
           continue;
         }
         field.closest('details')?.setAttribute('open', '');
-        field.value = saved.value;
-        field.dispatchEvent(new Event('input', { bubbles: true }));
+        setFieldValue(field, saved.value);
         count += 1;
       }
       clearDraft();
