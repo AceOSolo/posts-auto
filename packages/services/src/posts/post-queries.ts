@@ -523,6 +523,8 @@ export interface WorkspaceSummary {
   readonly id: string;
   readonly name: string;
   readonly role: string | null;
+  /** Une agence : hors propriétaire, l'abonnement n'est pas visible. */
+  readonly orgKind: 'entreprise' | 'agence';
 }
 
 /** Espaces accessibles à la personne (la RLS ne renvoie que ceux-là). */
@@ -531,10 +533,11 @@ export async function listMyWorkspaces(db: Database, userId: string): Promise<Wo
     const rows = await trx
       .selectFrom('workspaces as w')
       .leftJoin('workspace_members as m', (join) => join.onRef('m.workspace_id', '=', 'w.id').on('m.user_id', '=', userId))
-      .select(['w.id', 'w.name', 'm.role'])
+      .leftJoin('organizations as o', 'o.id', 'w.org_id')
+      .select(['w.id', 'w.name', 'm.role', 'o.kind as org_kind'])
       .orderBy('w.name')
       .execute();
-    return rows.map((row) => ({ id: row.id, name: row.name, role: row.role }));
+    return rows.map((row) => ({ id: row.id, name: row.name, role: row.role, orgKind: row.org_kind === 'agence' ? ('agence' as const) : ('entreprise' as const) }));
   });
 }
 

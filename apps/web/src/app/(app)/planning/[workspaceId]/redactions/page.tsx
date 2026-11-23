@@ -131,7 +131,7 @@ export default async function GenerationPage({
         <h2 id="mois">{status.onTrial ? 'Pendant l’essai' : 'Ce mois-ci'}</h2>
         <p>
           {status.month.countedPosts} post{status.month.countedPosts > 1 ? 's' : ''} rédigé{status.month.countedPosts > 1 ? 's' : ''}
-          {status.quota.limit !== null && ` · il en reste ${status.quota.remaining} sur ${status.quota.limit}`}
+          {status.quota.limit !== null && ` · il en reste ${status.quota.remaining} sur ${status.quota.limit}${status.sharedQuota ? ' pour toute l’organisation' : ''}`}
         </p>
       </section>
 

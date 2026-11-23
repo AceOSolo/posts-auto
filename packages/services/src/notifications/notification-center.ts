@@ -107,6 +107,11 @@ export function describeNotification(kind: string, payload: Record<string, unkno
         title: payload['step'] === 'fin' ? 'Essai gratuit terminé : choisissez votre formule' : `Votre essai gratuit se termine ${payload['step'] === 'j1' ? 'demain' : 'dans 3 jours'}`,
         href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : null,
       };
+    case 'limite_comptes':
+      return {
+        title: `${str(payload['memberName']) || 'Un collaborateur'} n’a pas pu connecter son profil LinkedIn : limite de comptes de l’essai atteinte`,
+        href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : null,
+      };
     case 'suppression_programmee':
       return {
         title: `Suppression définitive prévue le ${typeof payload['dueAt'] === 'string' ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(payload['dueAt'])) : ''}`,

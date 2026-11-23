@@ -15,6 +15,8 @@
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { canManageContent, workspaceRole } from '../access.ts';
+import { NotFoundError } from '../errors.ts';
+import { orgRecipients } from '../rgpd/closure.ts';
 
 export const TRIAL_MAX_ACCOUNTS = 3;
 export const TRIAL_MAX_POSTS = 10;
@@ -109,7 +111,9 @@ export async function trialBanners(
     for (const [orgId, { workspaceId, owner }] of orgs) {
       const state = await trialStateForOrg(trx, orgId, now);
       if (!state.onTrial) continue;
-      const org = await trx.selectFrom('organizations').select('name').where('id', '=', orgId).executeTakeFirstOrThrow();
+      const org = await trx.selectFrom('organizations').select(['name', 'kind']).where('id', '=', orgId).executeTakeFirstOrThrow();
+      // L'essai et ses compteurs sont ceux de l'agence : le contact d'un client n'en voit rien.
+      if (!owner && org.kind === 'agence') continue;
       result.push({ ...state, orgName: org.name, workspaceId, canSubscribe: owner });
     }
     return result;
@@ -131,6 +135,67 @@ export function connectRefusalMessage(code: ConnectRefusal): string {
   if (code === 'abonnement_termine') return 'Votre abonnement est terminé : réabonnez-vous depuis la page Abonnement pour connecter un nouveau compte.';
   if (code === 'essai_termine') return 'L’essai gratuit est terminé : choisissez une formule depuis la page Abonnement pour connecter un nouveau compte.';
   return `L’essai gratuit est limité à ${TRIAL_MAX_ACCOUNTS} comptes LinkedIn : choisissez une formule depuis la page Abonnement pour en connecter davantage.`;
+}
+
+export interface ConnectionLimit {
+  readonly code: ConnectRefusal;
+  /** Le propriétaire choisit une formule ; les autres font prévenir leur administrateur. */
+  readonly canSubscribe: boolean;
+}
+
+/** Un nouveau compte serait-il refusé ? À dire avant d'inviter et avant LinkedIn (W2-05). */
+export async function connectionLimit(db: Database, userId: string, workspaceId: string, now: Date): Promise<ConnectionLimit | null> {
+  const role = await asUser(db, userId, (trx) => workspaceRole(trx, userId, workspaceId));
+  if (role === null) throw new NotFoundError('Espace');
+  return asSystem(db, async (trx) => {
+    const allowed = canConnectAccount(await trialStateForWorkspace(trx, workspaceId, now));
+    return allowed.ok ? null : { code: allowed.code, canSubscribe: role === 'owner' };
+  });
+}
+
+/** Même contrôle pour le profil de la personne : renouveler une connexion existante reste possible. */
+export async function profileConnectionLimit(db: Database, userId: string, workspaceId: string, now: Date): Promise<ConnectionLimit | null> {
+  const limit = await connectionLimit(db, userId, workspaceId, now);
+  if (limit === null) return null;
+  const held = await asSystem(db, (trx) => trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspaceId).where('holder_user_id', '=', userId).where('kind', '=', 'profile').executeTakeFirst());
+  return held === undefined ? limit : null;
+}
+
+const CONNECTION_LIMIT_NOTICE_HOURS = 24;
+
+/**
+ * Un collaborateur bute sur la limite : ceux qui peuvent la lever sont prévenus, une fois par
+ * personne et par jour. Renvoie vrai si quelqu'un d'autre que lui est au courant.
+ */
+export async function notifyConnectionLimit(db: Database, userId: string, workspaceId: string, now: Date): Promise<boolean> {
+  const role = await asUser(db, userId, (trx) => workspaceRole(trx, userId, workspaceId));
+  if (role === null) throw new NotFoundError('Espace');
+  return asSystem(db, async (trx) => {
+    const workspace = await trx.selectFrom('workspaces as w').innerJoin('organizations as o', 'o.id', 'w.org_id').select(['w.org_id', 'w.name', 'o.kind']).where('w.id', '=', workspaceId).executeTakeFirstOrThrow();
+    const owners = await orgRecipients(trx, workspace.org_id);
+    // Dans une agence, seul le propriétaire gère l'abonnement : les contacts du client n'y peuvent rien.
+    const admins = workspace.kind === 'agence' ? [] : await trx.selectFrom('workspace_members').select('user_id').where('workspace_id', '=', workspaceId).where('role', '=', 'admin').execute();
+    const recipients = [...new Set([...owners, ...admins.map((a) => a.user_id)])].filter((id) => id !== userId);
+    if (recipients.length === 0) return false;
+    const since = new Date(now.getTime() - CONNECTION_LIMIT_NOTICE_HOURS * 3_600_000);
+    const recent = await trx
+      .selectFrom('notifications')
+      .select('id')
+      .where('kind', '=', 'limite_comptes')
+      .where('workspace_id', '=', workspaceId)
+      .where('created_at', '>', since)
+      .where(sql<string>`payload ->> 'memberId'`, '=', userId)
+      .limit(1)
+      .executeTakeFirst();
+    if (recent !== undefined) return true;
+    const person = await trx.selectFrom('users').select(['full_name', 'email']).where('id', '=', userId).executeTakeFirstOrThrow();
+    const payload = JSON.stringify({ workspaceId, workspaceName: workspace.name, memberId: userId, memberName: person.full_name ?? person.email, limit: TRIAL_MAX_ACCOUNTS });
+    await trx
+      .insertInto('notifications')
+      .values(recipients.flatMap((id) => (['email', 'in_app'] as const).map((channel) => ({ user_id: id, workspace_id: workspaceId, kind: 'limite_comptes', channel, payload, created_at: now }))))
+      .execute();
+    return true;
+  });
 }
 
 /** Relances de fin d'essai : trois jours avant, la veille, puis le jour de la fin. */

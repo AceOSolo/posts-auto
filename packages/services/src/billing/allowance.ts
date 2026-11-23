@@ -37,7 +37,10 @@ export interface Allowance {
   readonly planKey: string | null;
   readonly periodStart: Date | null;
   readonly periodEnd: Date | null;
+  /** Compteur qui décide de la rédaction. En essai, il porte sur toute l'organisation. */
   readonly posts: Quota;
+  /** Posts rédigés par cet espace seul, sur la même période : le chiffre à montrer pour un client. */
+  readonly workspacePosts: number;
   readonly images: Quota;
   /** Images ajoutées par les packs du mois de quota : elles s'ajoutent au budget d'images de l'espace. */
   readonly imagePacks: number;
@@ -47,6 +50,11 @@ export interface Allowance {
   readonly reason: string | null;
   /** Ce qui sera dit quand le quota sera épuisé (rédaction en cours qui atteint le plafond). */
   readonly limitReason: string;
+  /**
+   * La raison à écrire dans ce que tous les membres de l'espace lisent (rapports, suivi des
+   * demandes, e-mails) : chez une agence, sans rien de sa facturation ni de ses autres clients.
+   */
+  readonly memberReason: string;
 }
 
 const quota = (used: number, limit: number | null): Quota => ({ used, limit, remaining: limit === null ? null : Math.max(0, limit - used) });
@@ -131,6 +139,9 @@ export interface AiPause {
 
 const CLOSING_FOR_MEMBER = 'Fermeture demandée : la rédaction et la publication sont arrêtées. Le propriétaire de l’organisation peut l’annuler.';
 
+/** Pour le contact d'un client d'agence : l'état de son espace, jamais la facturation de l'agence. */
+export const PAUSED_BY_AGENCY = 'La rédaction est en pause sur cet espace : votre agence peut la reprendre.';
+
 /** Ce qu'on affiche à la place d'un bouton d'IA ; null quand l'IA est disponible. */
 export function aiPauseOf(allowance: Pick<Allowance, 'mode' | 'reason'>, workspaceId: string, isOwner: boolean): AiPause | null {
   if (canUseAi(allowance)) return null;
@@ -150,6 +161,10 @@ export async function aiPauseFor(db: Database, userId: string, workspaceId: stri
     const allowance = await allowanceForWorkspace(trx, workspaceId, now);
     if (canUseAi(allowance)) return null;
     const owner = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', allowance.orgId).where('user_id', '=', userId).where('role', '=', 'owner').executeTakeFirst();
+    if (owner === undefined && (allowance.mode === 'trial_over' || allowance.mode === 'suspended')) {
+      const org = await trx.selectFrom('organizations').select('kind').where('id', '=', allowance.orgId).executeTakeFirstOrThrow();
+      if (org.kind === 'agence') return { message: PAUSED_BY_AGENCY, action: null, href: null };
+    }
     return aiPauseOf(allowance, workspaceId, owner !== undefined);
   });
 }
@@ -183,15 +198,23 @@ async function usage(trx: Tx, workspaceId: string, since: Date, kind: 'text' | '
   return row.n;
 }
 
-/** Images générées ce mois-ci (mois civil, fuseau de l'espace) : le budget d'images (VIS-05), partout le même chiffre. */
+/**
+ * Images générées sur le mois en cours, partout le même chiffre (VIS-05, FAC-04) : le mois de
+ * quota pour un abonné, le mois civil de l'espace sinon.
+ */
 export async function imagesUsedThisMonth(trx: Tx, workspaceId: string, now: Date): Promise<number> {
-  const workspace = await trx.selectFrom('workspaces').select('timezone').where('id', '=', workspaceId).executeTakeFirstOrThrow();
+  const workspace = await trx.selectFrom('workspaces').select(['timezone', 'org_id']).where('id', '=', workspaceId).executeTakeFirstOrThrow();
+  const sub = await trx.selectFrom('subscriptions').select(['status', 'current_period_start', 'current_period_end']).where('org_id', '=', workspace.org_id).executeTakeFirst();
+  const since =
+    sub !== undefined && sub.status !== 'canceled' && sub.status !== 'incomplete'
+      ? quotaWindow(sub.current_period_start, sub.current_period_end, now).start
+      : startOfLocalMonth(now, { ...DEFAULT_WORKSPACE_CALENDAR, timeZone: workspace.timezone });
   const row = await trx
     .selectFrom('ai_usage')
     .select(sql<number>`coalesce(sum(units), 0)::int`.as('n'))
     .where('workspace_id', '=', workspaceId)
     .where('kind', '=', 'image')
-    .where('at', '>=', startOfLocalMonth(now, { ...DEFAULT_WORKSPACE_CALENDAR, timeZone: workspace.timezone }))
+    .where('at', '>=', since)
     .executeTakeFirstOrThrow();
   return row.n;
 }
@@ -218,6 +241,18 @@ export function quotaWindow(periodStart: Date, periodEnd: Date, now: Date): { st
 }
 
 export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: Date): Promise<Allowance> {
+  const allowance = await readAllowance(trx, workspaceId, now);
+  // Pendant et après l'essai, `posts` totalise l'organisation : la part de l'espace se compte à part.
+  const orgWide = allowance.mode === 'trial' || allowance.mode === 'trial_over';
+  const org = await trx.selectFrom('organizations').select('kind').where('id', '=', allowance.orgId).executeTakeFirstOrThrow();
+  return {
+    ...allowance,
+    workspacePosts: orgWide ? await usage(trx, workspaceId, new Date(0), 'text') : allowance.posts.used,
+    memberReason: org.kind === 'agence' ? PAUSED_BY_AGENCY : (allowance.reason ?? allowance.limitReason),
+  };
+}
+
+async function readAllowance(trx: Tx, workspaceId: string, now: Date): Promise<Omit<Allowance, 'workspacePosts' | 'memberReason'>> {
   const workspace = await trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow();
   const orgId = workspace.org_id;
   const sub = await trx.selectFrom('subscriptions').selectAll().where('org_id', '=', orgId).executeTakeFirst();
@@ -276,7 +311,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
           periodStart,
           periodEnd,
           posts: quota(await usage(trx, workspaceId, periodStart, 'text'), 0),
-          images: quota(await usage(trx, workspaceId, periodStart, 'image'), 0),
+          images: quota(await imagesUsedThisMonth(trx, workspaceId, now), 0),
           imagePacks: 0,
           canPublish: true,
           reason,
@@ -297,7 +332,8 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
       .where('period_start', '=', periodStart)
       .executeTakeFirstOrThrow();
     const posts = quota(await usage(trx, workspaceId, periodStart, 'text'), plan.posts_per_account * accounts.n + packs.posts);
-    const images = plan.images_per_account === null ? quota(await usage(trx, workspaceId, periodStart, 'image'), null) : quota(await usage(trx, workspaceId, periodStart, 'image'), plan.images_per_account * accounts.n + packs.images);
+    const imagesUsed = await imagesUsedThisMonth(trx, workspaceId, now);
+    const images = quota(imagesUsed, plan.images_per_account === null ? null : plan.images_per_account * accounts.n + packs.images);
     const limitReason = base.overagePolicy === 'packs' ? QUOTA_PACKS : QUOTA_SUSPEND;
     return { ...base, mode: 'subscribed', periodStart, periodEnd, posts, images, imagePacks: packs.images, canPublish: true, reason: posts.remaining === 0 ? limitReason : null, limitReason };
   }

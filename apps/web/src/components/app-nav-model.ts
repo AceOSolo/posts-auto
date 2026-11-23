@@ -29,6 +29,8 @@ export interface NavContext {
   /** Organisations dont la personne est propriétaire (page Clients ou Espaces). */
   readonly owned: readonly { readonly label: string; readonly workspaceId: string; readonly workspaceIds: readonly string[] }[];
   readonly platformAdmin: boolean;
+  /** Contact d'un client d'agence : l'abonnement est celui de l'agence. */
+  readonly billingHidden?: boolean;
 }
 
 /** Un rappel non urgent, rangé dans « À faire » plutôt qu'en bandeau. */
@@ -56,7 +58,7 @@ const isIdeaSource = (segments: readonly string[]) => segments[0] === 'planning'
 const isDrafting = (segments: readonly string[]) => segments[0] === 'planning' && segments[2] === 'redactions';
 
 /** Les rubriques ; celles qui dépendent d'un espace disparaissent quand il n'y en a pas. */
-export function buildSections({ workspaceId, role, owned, platformAdmin }: NavContext): NavSection[] {
+export function buildSections({ workspaceId, role, owned, platformAdmin, billingHidden = false }: NavContext): NavSection[] {
   const valider: NavSection = {
     id: 'valider',
     label: 'Valider',
@@ -85,9 +87,10 @@ export function buildSections({ workspaceId, role, owned, platformAdmin }: NavCo
       label: 'Créer',
       href: `/planning/${id}`,
       tabs: [
-        { label: 'Planning', href: `/planning/${id}`, matches: (s) => s[0] === 'planning' && !isIdeaSource(s) && !isDrafting(s) },
+        // « Demander un post » est l'action principale du planning : sa page reste sous cet onglet.
+        { label: 'Planning', href: `/planning/${id}`, matches: (s) => s[0] === 'demandes' || (s[0] === 'planning' && !isIdeaSource(s) && !isDrafting(s)) },
         { label: 'Rédaction', href: `/planning/${id}/redactions`, matches: isDrafting },
-        { label: 'Idées', href: `/idees/${id}`, matches: (s) => s[0] === 'idees' || s[0] === 'demandes' || isIdeaSource(s) },
+        { label: 'Idées', href: `/idees/${id}`, matches: (s) => s[0] === 'idees' || isIdeaSource(s) },
         { label: 'Visuels', href: `/visuels/${id}`, matches: under('visuels') },
       ],
     },
@@ -107,7 +110,7 @@ export function buildSections({ workspaceId, role, owned, platformAdmin }: NavCo
       href: `/ligne/${id}`,
       tabs: [
         { label: 'Ligne éditoriale', href: `/ligne/${id}`, matches: under('ligne') },
-        ...(canManage ? [{ label: 'Abonnement', href: `/abonnement/${id}`, matches: under('abonnement') }] : []),
+        ...(canManage && !billingHidden ? [{ label: 'Abonnement', href: `/abonnement/${id}`, matches: under('abonnement') }] : []),
         ...(canManage ? [{ label: 'Intégrations et support', href: `/espace/${id}/integrations`, matches: isIntegrations }] : []),
         ...(canEdit ? [{ label: 'Démarrage', href: `/demarrage/${id}`, matches: under('demarrage') }] : []),
         // L'espace en cours reste le même : la page Clients s'ouvre sur lui, jamais sur le premier client.

@@ -1,4 +1,4 @@
-import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, myPendingErasures, ownedOrganizations, publicationSuspensions, trialBanners } from '@posts-auto/services';
+import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, myPendingErasures, ownedOrganizations, paymentAlerts, publicationSuspensions, trialBanners } from '@posts-auto/services';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
@@ -21,6 +21,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const toValidate = await countPostsToValidate(database(), userId, new Date());
   const trials = await trialBanners(database(), userId, new Date());
   const suspensions = await publicationSuspensions(database(), userId, new Date());
+  const failedPayments = await paymentAlerts(database(), userId, new Date());
   const owned = await ownedOrganizations(database(), userId);
   const mfa = await mfaStatus(database(), userId, new Date());
   const platformAdmin = await isPlatformAdmin(database(), userId);
@@ -59,13 +60,13 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   ];
   const maintenance = announcements.filter((a) => a.level === 'maintenance');
   const expiredTrials = trials.filter((trial) => trial.expired);
-  const hasNotices = support !== null || maintenance.length > 0 || expiredTrials.length > 0 || suspensions.length > 0 || erasures.length > 0 || mfa.overdue;
+  const hasNotices = support !== null || maintenance.length > 0 || expiredTrials.length > 0 || suspensions.length > 0 || failedPayments.length > 0 || erasures.length > 0 || mfa.overdue;
 
   return (
     <div className="app-shell">
       <AppNav
         brand={<Logo title="Rostra" />}
-        workspaces={workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, role: workspace.role }))}
+        workspaces={workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, role: workspace.role, agency: workspace.orgKind === 'agence' }))}
         initialWorkspaceId={workspaces.find((workspace) => workspace.id === rememberedWorkspace)?.id ?? workspaces[0]?.id ?? null}
         owned={owned.map((org) => ({ label: org.kind === 'agence' ? 'Clients' : 'Espaces', workspaceId: org.workspaceId, workspaceIds: org.workspaceIds }))}
         platformAdmin={platformAdmin}
@@ -111,10 +112,19 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                   {suspension.cause === 'paiement'
                     ? suspension.canPay
                       ? 'le paiement de l’abonnement n’a pas abouti. Les posts validés attendent et repartiront dès le règlement.'
-                      : 'le paiement de l’abonnement n’a pas abouti. Les posts validés attendent : prévenez le propriétaire de l’espace.'
+                      : 'les posts validés attendent : prévenez le propriétaire de l’espace.'
                     : 'la rédaction et la publication sont arrêtées. Contactez le support.'}
                 </span>
                 {suspension.cause === 'paiement' && suspension.canPay && <Link href={`/abonnement/${suspension.workspaceId}`}>Régler</Link>}
+              </p>
+            ))}
+            {/* W2-13 : dès l'échec du prélèvement, pour le propriétaire, avant toute suspension. */}
+            {failedPayments.map((alert) => (
+              <p key={alert.orgId} className="notice" role="status">
+                <span>
+                  <strong>Paiement de l’abonnement en échec</strong> : mettez à jour votre moyen de paiement avant le {longDate.format(alert.suspendsAt)} pour éviter la suspension.
+                </span>
+                <Link href={`/abonnement/${alert.workspaceId}`}>Régler</Link>
               </p>
             ))}
             {/* Suppression définitive programmée : la date, et où l'annuler. */}

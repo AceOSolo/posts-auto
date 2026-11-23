@@ -1,4 +1,4 @@
-import { memberRemovalImpact } from '@posts-auto/services';
+import { connectionLimit, memberRemovalImpact } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -40,6 +40,7 @@ export default async function WorkspaceSettingsPage({
   // Retrait en deux temps : ce qu'il coupe est annoncé avant de confirmer.
   const leaving = canManage && typeof retirer === 'string' ? members.find((m) => m.userId === retirer && m.userId !== userId) : undefined;
   const impact = leaving === undefined ? null : await memberRemovalImpact(database(), userId, workspaceId, leaving.userId);
+  const limit = canManage ? await connectionLimit(database(), userId, workspaceId, new Date()) : null;
 
   return (
     <>
@@ -59,6 +60,15 @@ export default async function WorkspaceSettingsPage({
       {canManage && (
         <section id="inviter" aria-labelledby="inviter-titre" className={`card ${styles.invite}`} hidden={!inviteOpen}>
           <h2 id="inviter-titre">Inviter une personne</h2>
+          {/* W2-05 : la limite se voit avant d'inviter, avec ce qu'on peut y faire. */}
+          {limit !== null && (
+            <p className="notice" role="status">
+              <span>
+                <strong>Aucun nouveau compte LinkedIn pour l’instant.</strong> La personne invitée aura accès à l’espace, mais ne pourra pas connecter son profil{limit.canSubscribe ? ' tant qu’aucune formule n’est choisie' : ''}.
+              </span>
+              {limit.canSubscribe && <Link href={`/abonnement/${workspaceId}`}>Choisir une formule</Link>}
+            </p>
+          )}
           <form action={inviteAction.bind(null, workspaceId)} className="stack">
             <label htmlFor="invite-email">Adresse e-mail</label>
             <input id="invite-email" name="email" type="email" required autoComplete="off" />

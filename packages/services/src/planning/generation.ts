@@ -8,9 +8,10 @@
  */
 import { parseCron } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
-import { allowanceForWorkspace } from '../billing/allowance.ts';
+import { PAUSED_BY_AGENCY, allowanceForWorkspace } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { readAiHold } from './ai-hold.ts';
 
@@ -74,6 +75,8 @@ export interface GenerationStatus {
   readonly onTrial: boolean;
   /** Quota de la période ; `limit` null : sans plafond. */
   readonly quota: { readonly used: number; readonly limit: number | null; readonly remaining: number | null };
+  /** Le plafond affiché est commun à tous les espaces de l'organisation (essai d'une agence). */
+  readonly sharedQuota: boolean;
 }
 
 interface ReportShape {
@@ -169,7 +172,18 @@ export async function generationBlocker(db: Database, workspaceId: string, now: 
 export async function generationStatus(db: Database, userId: string, workspaceId: string, now: Date): Promise<GenerationStatus> {
   const role = await requireRole(db, userId, workspaceId);
   const blocker = await generationBlocker(db, workspaceId, now);
-  const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
+  const { allowance, spaces, kind } = await asSystem(db, async (trx) => {
+    const current = await allowanceForWorkspace(trx, workspaceId, now);
+    const org = await trx.selectFrom('organizations').select('kind').where('id', '=', current.orgId).executeTakeFirstOrThrow();
+    const count = await trx.selectFrom('workspaces').select(sql<number>`count(*)::int`.as('n')).where('org_id', '=', current.orgId).executeTakeFirstOrThrow();
+    return { allowance: current, spaces: count.n, kind: org.kind };
+  });
+  // Essai à plusieurs espaces : le plafond est commun. Seul le propriétaire le lit, les autres voient leur espace.
+  const sharedQuota = (allowance.mode === 'trial' || allowance.mode === 'trial_over') && spaces > 1;
+  const quota = sharedQuota && role !== 'owner' ? { used: allowance.workspacePosts, limit: null, remaining: null } : { used: allowance.posts.used, limit: allowance.posts.limit, remaining: allowance.posts.remaining };
+  // Le contact d'un client d'agence ne reçoit pas le motif de facturation de l'agence.
+  const visibleBlocker =
+    blocker?.code === 'redaction_quota' && role !== 'owner' && kind === 'agence' ? { ...blocker, message: PAUSED_BY_AGENCY, action: 'Voir le planning', href: `/planning/${encodeURIComponent(workspaceId)}` } : blocker;
   return asUser(db, userId, async (trx) => {
     const ws = await trx.selectFrom('workspaces').select(['auto_generation', 'generation_cron', 'generation_requested_at']).where('id', '=', workspaceId).executeTakeFirstOrThrow();
     const runs = await trx
@@ -191,11 +205,12 @@ export async function generationStatus(db: Database, userId: string, workspaceId
       phase: progress.phase,
       retryAt: progress.retryAt,
       postsInRun: progress.postsInRun,
-      blocker,
+      blocker: visibleBlocker,
       runs: runs.map(summarize),
-      month: { countedPosts: allowance.posts.used },
+      month: { countedPosts: allowance.workspacePosts },
       onTrial: allowance.mode === 'trial',
-      quota: { used: allowance.posts.used, limit: allowance.posts.limit, remaining: allowance.posts.remaining },
+      quota,
+      sharedQuota: sharedQuota && role === 'owner',
     };
   });
 }
