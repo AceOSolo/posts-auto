@@ -5,11 +5,12 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { NotFoundError } from '../errors.ts';
 import { generationStatus } from '../planning/generation.ts';
 import { getTemplateLibrary } from '../visuals/templates.ts';
 import { aiPauseFor, allowanceForWorkspace, PAUSED_BY_AGENCY } from './allowance.ts';
 import { type BillingEvent } from './stripe.ts';
-import { applyBillingEvent, billingOverview, paymentAlerts } from './subscriptions.ts';
+import { applyBillingEvent, billingOverview, isManagedByAgency, paymentAlerts } from './subscriptions.ts';
 import { connectionLimit, notifyConnectionLimit, profileConnectionLimit, trialBanners } from './trial.ts';
 
 let db: Database;
@@ -106,6 +107,18 @@ describe('usage et facturation vus par un contact client (W2-06, W2-15)', () => 
     await writePosts(beta, 4);
     const status = await generationStatus(db, contact, alpha, NOW);
     expect(status.blocker).toMatchObject({ code: 'redaction_quota', message: PAUSED_BY_AGENCY, href: `/planning/${alpha}` });
+  });
+
+  it('mention d’une fonction hors formule : seule la personne gérée par une agence reçoit la phrase neutre', async () => {
+    const { alpha, contact, ownerId } = await agency();
+    expect(await isManagedByAgency(db, contact, alpha)).toBe(true);
+    expect(await isManagedByAgency(db, ownerId, alpha)).toBe(false);
+    const company = await createOrganization(db, { kind: 'entreprise' });
+    const ws = company.workspaceIds[0] as string;
+    const member = await createUser(db, 'membre-entreprise');
+    await addMember(db, ws, member, 'admin');
+    expect(await isManagedByAgency(db, member, ws)).toBe(false);
+    await expect(isManagedByAgency(db, member, alpha)).rejects.toBeInstanceOf(NotFoundError);
   });
 
   it('le bandeau d’essai reste au propriétaire de l’agence', async () => {
