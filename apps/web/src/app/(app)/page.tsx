@@ -89,7 +89,8 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
           <Link href={`/demarrage/${o.workspaceId}`}>Continuer le démarrage</Link>
         </p>
       ))}
-      {!connected && firstWorkspace && (
+      {/* Pendant le démarrage, son encart suffit : une seule chose à faire à la fois. */}
+      {!connected && firstWorkspace && onboardings.length === 0 && (
         <p className="card">
           Pour que des posts puissent partir sur votre profil, connectez-le à LinkedIn (une minute, une seule fois).{' '}
           <Link href={`/comptes/${firstWorkspace.id}/connecter`}>Connecter mon profil LinkedIn</Link>

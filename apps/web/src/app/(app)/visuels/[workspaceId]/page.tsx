@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { canvaApi, database, mediaStore, tokenCipher } from '../../../../server/context.ts';
 import { brandProposalKey } from '../../../../server/drafts.ts';
 import { requireUserId } from '../../../../server/session.ts';
@@ -107,7 +108,7 @@ export default async function VisualsPage({
                 </option>
               ))}
             </select>
-            <button type="submit">Créer une copie</button>
+            <SubmitButton pendingLabel="Copie…">Créer une copie</SubmitButton>
           </form>
         )}
         {archived.length > 0 && (
@@ -119,7 +120,7 @@ export default async function VisualsPage({
                   <Link href={`/visuels/${workspaceId}/modeles/${t.id}`}>{t.name}</Link>
                   {canManage && (
                     <form action={archiveTemplateAction.bind(null, workspaceId, t.id, false)} className="inline">
-                      <button type="submit">Remettre en service</button>
+                      <SubmitButton>Remettre en service</SubmitButton>
                     </form>
                   )}
                 </li>
@@ -148,14 +149,14 @@ export default async function VisualsPage({
                       <span className="muted">(ajouté aux modèles)</span>
                     ) : (
                       <form action={addCanvaTemplateAction.bind(null, workspaceId, t.id)} className="inline-fields">
-                        <button type="submit">{`Ajouter « ${t.title} »`}</button>
+                        <SubmitButton pendingLabel="Ajout…">{`Ajouter « ${t.title} »`}</SubmitButton>
                       </form>
                     )}
                   </li>
                 ))}
               </ul>
               <form action={disconnectCanvaAction.bind(null, workspaceId)}>
-                <button type="submit">Déconnecter Canva</button>
+                <SubmitButton>Déconnecter Canva</SubmitButton>
               </form>
             </>
           ) : (
@@ -174,7 +175,7 @@ export default async function VisualsPage({
               Proposer la charte à partir du site web
               <input name="site" type="url" inputMode="url" placeholder="https://www.votre-site.fr" required defaultValue={proposal?.sourceUrl ?? ''} />
             </label>
-            <button type="submit">Proposer la charte</button>
+            <SubmitButton pendingLabel="Lecture du site…">Proposer la charte</SubmitButton>
           </form>
         )}
         {proposal !== null && (
@@ -243,9 +244,9 @@ export default async function VisualsPage({
                 Budget d’images générées : {imageBudget.used} sur {imageBudget.monthly} ce mois-ci (réglé par les administrateurs).
               </p>
             )}
-            <button type="submit" className="primary">
+            <SubmitButton className="primary" pendingLabel="Enregistrement…">
               Enregistrer la charte
-            </button>
+            </SubmitButton>
           </form>
         ) : (
           <p>
@@ -258,7 +259,7 @@ export default async function VisualsPage({
               Les modèles de départ gardent les couleurs et la police qu’ils avaient à leur création. Vous pouvez les remettre à la charte actuelle : leurs modifications seront
               perdues.
             </p>
-            <button type="submit">Remettre les modèles de départ à la charte</button>
+            <SubmitButton>Remettre les modèles de départ à la charte</SubmitButton>
           </form>
         )}
       </details>

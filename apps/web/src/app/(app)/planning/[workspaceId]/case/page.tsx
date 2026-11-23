@@ -1,19 +1,24 @@
-import { type RowKey, NotFoundError, getPlanningCell, parseRowKey, rowKeyToString } from '@posts-auto/services';
+import { addDays } from '@posts-auto/core';
+import { type RowKey, NotFoundError, getPlanningCell, parseRowKey, planningGrid, rowKeyToString } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
 import { StatusBadge } from '../../../../../components/status-badge.tsx';
+import { SubmitButton } from '../../../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../../../components/submit-token.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
-import { addEntryAction, deleteEntryAction, setAsideAction, updateEntryAction } from '../../actions.ts';
-import { STATE_LABELS, mondayLabel } from '../../planning-ui.tsx';
+import { addEntryAction, deleteEntryAction, moveEntryAction, setAsideAction, updateEntryAction } from '../../actions.ts';
+import { STATE_LABELS, mondayLabel, mondayWithYear } from '../../planning-ui.tsx';
 
 export const metadata: Metadata = { title: 'Case du planning' };
 export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const dateTime = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
+/** Semaines proposées pour déplacer un sujet : un trimestre. */
+const MOVE_WEEKS = 13;
 
 function rowFrom(params: Record<string, string | string[] | undefined>): RowKey | null {
   if (typeof params['ligne'] === 'string') return parseRowKey(params['ligne']);
@@ -38,13 +43,16 @@ export default async function PlanningCellPage({
   if (!UUID.test(workspaceId) || row === null) notFound();
   const userId = await requireUserId();
   let cell;
+  let currentWeek;
   try {
     cell = await getPlanningCell(database(), userId, workspaceId, row, week);
+    ({ currentWeek } = await planningGrid(database(), userId, workspaceId, { weeks: 1 }, new Date()));
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
   const rowKey = rowKeyToString(row);
+  const moveWeeks = Array.from({ length: MOVE_WEEKS }, (_, i) => addDays(currentWeek, 7 * i)).filter((w) => w !== cell.weekStart);
 
   return (
     <>
@@ -56,7 +64,7 @@ export default async function PlanningCellPage({
       </h1>
       <Flash code={query['message']} />
 
-      {cell.entries.length === 0 && <p className="muted">Aucun sujet prévu cette semaine.</p>}
+      {cell.entries.length === 0 && <p className="muted">{cell.canEdit ? 'Aucun sujet prévu cette semaine : écrivez-en un ci-dessous.' : 'Aucun sujet prévu cette semaine.'}</p>}
       <ul className="cards">
         {cell.entries.map((entry) => (
           <li key={entry.id} className="card">
@@ -84,28 +92,46 @@ export default async function PlanningCellPage({
                   <form action={updateEntryAction.bind(null, workspaceId, entry.id, rowKey, cell.weekStart)} className="stack">
                     <label htmlFor={`sujet-${entry.id}`}>Sujet</label>
                     <input id={`sujet-${entry.id}`} name="sujet" required maxLength={500} defaultValue={entry.content} />
-                    <button type="submit">Enregistrer</button>
+                    <SubmitButton pendingLabel="Enregistrement…">Enregistrer</SubmitButton>
                   </form>
                 </details>
+                {entry.posts.some((post) => post.status !== 'remplace' && post.status !== 'refuse' && post.status !== 'abandonne') ? (
+                  <p className="hint">Pour le déplacer, changez le créneau de son post.</p>
+                ) : (
+                  <details>
+                    <summary>Déplacer</summary>
+                    <form action={moveEntryAction.bind(null, workspaceId, entry.id, rowKey, cell.weekStart)} className="stack">
+                      <label htmlFor={`semaine-${entry.id}`}>Vers la semaine du</label>
+                      <select id={`semaine-${entry.id}`} name="semaine" defaultValue={moveWeeks[0]}>
+                        {moveWeeks.map((w) => (
+                          <option key={w} value={w}>
+                            {mondayWithYear(w)}
+                          </option>
+                        ))}
+                      </select>
+                      <SubmitButton pendingLabel="Déplacement…">Déplacer</SubmitButton>
+                    </form>
+                  </details>
+                )}
                 {entry.setAsideReason === null ? (
                   <details>
                     <summary>Mettre de côté</summary>
                     <form action={setAsideAction.bind(null, workspaceId, entry.id, rowKey, cell.weekStart)} className="stack">
                       <label htmlFor={`motif-${entry.id}`}>Pourquoi ?</label>
                       <input id={`motif-${entry.id}`} name="motif" required maxLength={500} />
-                      <button type="submit">Mettre de côté</button>
+                      <SubmitButton pendingLabel="Enregistrement…">Mettre de côté</SubmitButton>
                     </form>
                   </details>
                 ) : (
                   <form action={setAsideAction.bind(null, workspaceId, entry.id, rowKey, cell.weekStart)}>
-                    <button type="submit" name="reprendre" value="1">
+                    <SubmitButton name="reprendre" value="1">
                       Remettre dans le planning
-                    </button>
+                    </SubmitButton>
                   </form>
                 )}
                 {entry.posts.length === 0 && (
                   <form action={deleteEntryAction.bind(null, workspaceId, entry.id, rowKey, cell.weekStart)}>
-                    <button type="submit">Supprimer le sujet</button>
+                    <SubmitButton pendingLabel="Suppression…">Supprimer le sujet</SubmitButton>
                   </form>
                 )}
               </div>
@@ -118,11 +144,12 @@ export default async function PlanningCellPage({
         <section aria-labelledby="ajout">
           <h2 id="ajout">Ajouter un sujet</h2>
           <form action={addEntryAction.bind(null, workspaceId, rowKey, cell.weekStart)} className="stack">
+            <SubmitToken />
             <label htmlFor="sujet">Sujet (texte court)</label>
             <input id="sujet" name="sujet" required maxLength={500} />
-            <button type="submit" className="primary">
+            <SubmitButton className="primary" pendingLabel="Ajout…">
               Ajouter
-            </button>
+            </SubmitButton>
           </form>
         </section>
       )}

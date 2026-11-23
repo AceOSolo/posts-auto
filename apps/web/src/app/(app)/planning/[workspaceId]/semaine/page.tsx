@@ -64,6 +64,7 @@ export default async function WeekDocumentPage({
           </>
         }
         action={<PrintButton label="Imprimer ou PDF" />}
+        menu={[{ label: 'Suivre les validations par compte', href: `/equipe/${workspaceId}?semaine=${doc.weekStart}` }]}
       />
       <div className="toolbar split">
         <div className="segmented" role="group" aria-label="Semaine affichée">

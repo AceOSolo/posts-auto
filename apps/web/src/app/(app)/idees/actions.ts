@@ -1,7 +1,7 @@
 'use server';
 
 import { ModelError } from '@posts-auto/ai';
-import { ForbiddenError, NotFoundError, RefusedError, ideasFromArticle, inboundConfigFromEnv, renewInboundAddress, saveIdea, setIdeaStatus } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, SUBMIT_TOKEN_FIELD, ideasFromArticle, inboundConfigFromEnv, renewInboundAddress, saveIdea, setIdeaStatus, submissionToken } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { database, model, usdToEur } from '../../../server/context.ts';
@@ -46,6 +46,7 @@ export async function saveIdeaAction(workspaceId: string, ideaId: string | null,
         accountIds: form.getAll('comptes').map(String).filter((id) => UUID.test(id)),
       },
       now,
+      { submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) },
     );
     return ideaId === null ? 'idee-proposee' : 'idee-modifiee';
   });

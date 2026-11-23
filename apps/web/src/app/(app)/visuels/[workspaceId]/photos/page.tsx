@@ -3,9 +3,11 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
+import { SubmitButton } from '../../../../../components/submit-button.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
-import { addLibraryAction, removeLibraryAction, updateLibraryAction } from '../../actions.ts';
+import { addLibraryAction, addLibraryPhotoAction, removeLibraryAction, updateLibraryAction } from '../../actions.ts';
+import { LibraryUpload } from './library-upload.tsx';
 
 export const metadata: Metadata = { title: 'Médiathèque' };
 export const dynamic = 'force-dynamic';
@@ -49,22 +51,13 @@ export default async function LibraryPage({
       </p>
 
       {library.canAdd && (
-        <form action={addLibraryAction.bind(null, workspaceId)} className="stack">
-          <label htmlFor="photos">Ajouter des photos (JPG, PNG ou GIF, 10 Mo au plus chacune, {LIBRARY_MAX_UPLOAD} à la fois)</label>
-          <input id="photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif" multiple required />
-          <label htmlFor="dossier">Dossier (facultatif)</label>
-          <input id="dossier" name="dossier" list="dossiers" maxLength={60} placeholder="Ex. : Chantiers" />
-          <datalist id="dossiers">
-            {library.folders.map((f) => (
-              <option key={f} value={f} />
-            ))}
-          </datalist>
-          <label htmlFor="mots-cles">Mots-clés, séparés par des virgules (facultatif)</label>
-          <input id="mots-cles" name="mots-cles" maxLength={400} placeholder="Ex. : échafaudage, équipe, casque" />
-          <button type="submit" className="primary">
-            Ajouter à la médiathèque
-          </button>
-        </form>
+        <LibraryUpload
+          action={addLibraryAction.bind(null, workspaceId)}
+          uploadOne={addLibraryPhotoAction.bind(null, workspaceId)}
+          maxFiles={LIBRARY_MAX_UPLOAD}
+          folders={library.folders}
+          basePath={base}
+        />
       )}
 
       {(library.folders.length > 0 || library.tags.length > 0) && (
@@ -84,7 +77,7 @@ export default async function LibraryPage({
       )}
 
       {library.photos.length === 0 ? (
-        <p>{filtered ? 'Aucune photo pour ce filtre.' : 'La médiathèque est vide.'}</p>
+        <p>{filtered ? 'Aucune photo pour ce filtre.' : library.canAdd ? 'La médiathèque est vide : ajoutez vos premières photos ci-dessus.' : 'La médiathèque est vide.'}</p>
       ) : (
         <ul className="library-grid">
           {library.photos.map((photo) => (
@@ -106,10 +99,10 @@ export default async function LibraryPage({
                     <input id={`dossier-${photo.id}`} name="dossier" list="dossiers" defaultValue={photo.folder ?? ''} maxLength={60} />
                     <label htmlFor={`mots-${photo.id}`}>Mots-clés</label>
                     <input id={`mots-${photo.id}`} name="mots-cles" defaultValue={photo.tags.join(', ')} maxLength={400} />
-                    <button type="submit">Enregistrer</button>
+                    <SubmitButton pendingLabel="Enregistrement…">Enregistrer</SubmitButton>
                   </form>
                   <form action={removeLibraryAction.bind(null, workspaceId, photo.id)}>
-                    <button type="submit">Retirer de la médiathèque</button>
+                    <SubmitButton pendingLabel="Retrait…">Retirer de la médiathèque</SubmitButton>
                   </form>
                   <p className="hint">Une photo retirée reste sur les posts qui l’utilisent déjà.</p>
                 </details>

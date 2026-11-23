@@ -13,6 +13,7 @@ import {
   googleSheetCsv,
   importPlanning,
   importSubjects,
+  movePlanningEntry,
   NotFoundError,
   parseRowKey,
   placeSubject,
@@ -21,6 +22,8 @@ import {
   saveEvent,
   saveSubject,
   setAsidePlanningEntry,
+  SUBMIT_TOKEN_FIELD,
+  submissionToken,
   updatePlanningEntry,
   workspaceRole,
 } from '@posts-auto/services';
@@ -67,9 +70,27 @@ function requireRow(rowKey: string) {
 
 export async function addEntryAction(workspaceId: string, rowKey: string, week: string, form: FormData): Promise<void> {
   await run(workspaceId, cellPath(workspaceId, rowKey, week), async (userId, now) => {
-    await addPlanningEntry(database(), userId, workspaceId, requireRow(rowKey), week, text(form, 'sujet'), now);
+    await addPlanningEntry(database(), userId, workspaceId, requireRow(rowKey), week, text(form, 'sujet'), now, { submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) });
     return 'sujet-ajoute';
   });
+}
+
+/** Déplace un sujet pas encore rédigé ; on suit le sujet dans sa nouvelle case. */
+export async function moveEntryAction(workspaceId: string, entryId: string, rowKey: string, week: string, form: FormData): Promise<void> {
+  if (!UUID.test(workspaceId) || !UUID.test(entryId)) notFound();
+  const userId = await requireUserId();
+  const target = text(form, 'semaine');
+  let destination = `${cellPath(workspaceId, rowKey, target)}&message=sujet-deplace`;
+  try {
+    await movePlanningEntry(database(), userId, workspaceId, entryId, target, new Date());
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    const code = error instanceof ForbiddenError ? 'interdit' : error instanceof RefusedError ? error.code : null;
+    if (code === null) throw error;
+    destination = `${cellPath(workspaceId, rowKey, week)}&message=${encodeURIComponent(code)}`;
+  }
+  revalidatePath(`/planning/${workspaceId}`, 'layout');
+  redirect(destination);
 }
 
 export async function updateEntryAction(workspaceId: string, entryId: string, rowKey: string, week: string, form: FormData): Promise<void> {
@@ -117,7 +138,7 @@ function subjectInput(form: FormData) {
 export async function saveSubjectAction(workspaceId: string, subjectId: string | null, form: FormData): Promise<void> {
   await run(workspaceId, `/planning/${workspaceId}/banque#banque`, async (userId, now) => {
     if (subjectId !== null && !UUID.test(subjectId)) throw new NotFoundError('Sujet');
-    await saveSubject(database(), userId, workspaceId, subjectId, subjectInput(form), now);
+    await saveSubject(database(), userId, workspaceId, subjectId, subjectInput(form), now, { submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) });
     return 'banque-enregistree';
   });
 }
@@ -160,6 +181,7 @@ export async function saveEventAction(workspaceId: string, eventId: string | nul
         accountIds: form.getAll('comptes').map(String).filter((id) => UUID.test(id)),
       },
       now,
+      { submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) },
     );
     return 'evenement-enregistre';
   });

@@ -1,11 +1,14 @@
-import { type Idea, type IdeaStatus, NotFoundError, inboundConfigFromEnv, inboundEmailSettings, listIdeas, listWorkspaceAccounts } from '@posts-auto/services';
+import { type Idea, type IdeaStatus, NotFoundError, getOnboarding, inboundConfigFromEnv, inboundEmailSettings, listIdeas, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { DictationButton } from '../../../../components/dictation-button.tsx';
 import { Flash } from '../../../../components/flash.tsx';
+import { NextStep } from '../../../../components/next-step.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
 import { StatusBadge } from '../../../../components/status-badge.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../../components/submit-token.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { ideasMenu } from '../../planning/planning-ui.tsx';
@@ -78,12 +81,13 @@ export default async function IdeasPage({
       listIdeas(database(), userId, workspaceId, VIEWS[view]?.statuses),
       listWorkspaceAccounts(database(), userId, workspaceId),
       inboundEmailSettings(database(), userId, workspaceId, inboundConfigFromEnv(process.env)),
+      getOnboarding(database(), userId, workspaceId),
     ]);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const [{ ideas, canPropose, canManage }, accountList, inbound] = data;
+  const [{ ideas, canPropose, canManage }, accountList, inbound, onboarding] = data;
   const accounts = accountList.map((a) => ({ id: a.id, name: a.name }));
   const nameOf = new Map(accounts.map((a) => [a.id, a.name]));
   const hasInboundAddress = inbound.available && inbound.address !== null;
@@ -103,15 +107,17 @@ export default async function IdeasPage({
         menu={ideasMenu(workspaceId)}
       />
       <Flash code={message} />
+      {accountList.length === 0 && <NextStep onboarding={onboarding} always />}
 
       {canPropose && view === 'ouvertes' && (
         <section id="proposer" aria-labelledby="proposer-titre" className="card" hidden={ideas.length > 0 && ajouter !== '1'}>
           <h2 id="proposer-titre">Nouvelle idée</h2>
           <form action={saveIdeaAction.bind(null, workspaceId, null)} className="stack">
+            <SubmitToken />
             <IdeaFields accounts={accounts} />
-            <button type="submit" className="primary">
+            <SubmitButton className="primary" pendingLabel="Envoi…">
               Proposer
-            </button>
+            </SubmitButton>
           </form>
           {ideas.length > 0 && (
             <p>
@@ -132,7 +138,7 @@ export default async function IdeasPage({
                 L’IA lit l’article et en tire trois angles de posts distincts (un conseil, un fait marquant, une question…), ajoutés ici comme idées pour tous les comptes. Elle ne
                 s’appuie que sur ce que dit l’article.
               </p>
-              <button type="submit">Tirer trois idées de l’article</button>
+              <SubmitButton pendingLabel="L’IA lit l’article…">Tirer trois idées de l’article</SubmitButton>
             </form>
           )}
           {hasInboundAddress && (
@@ -147,7 +153,7 @@ export default async function IdeasPage({
               </p>
               {inbound.canManage && (
                 <form action={renewInboundAddressAction.bind(null, workspaceId)}>
-                  <button type="submit">Changer l’adresse</button>
+                  <SubmitButton>Changer l’adresse</SubmitButton>
                 </form>
               )}
             </div>
@@ -163,7 +169,7 @@ export default async function IdeasPage({
         ))}
       </div>
 
-      {ideas.length === 0 && <p className="muted">Aucune idée ici.</p>}
+      {ideas.length === 0 && <p className="muted">{view === 'ouvertes' && canPropose ? 'Aucune idée pour l’instant : notez la première ci-dessus.' : 'Aucune idée ici.'}</p>}
       <ul className="cards">
         {ideas.map((idea) => (
           <li key={idea.id} className="card">
@@ -195,17 +201,17 @@ export default async function IdeasPage({
               <div className="actions">
                 {canManage && idea.status !== 'kept' && (
                   <form action={ideaStatusAction.bind(null, workspaceId, idea.id, 'kept')}>
-                    <button type="submit">Retenir</button>
+                    <SubmitButton>Retenir</SubmitButton>
                   </form>
                 )}
                 {canManage && idea.status !== 'dismissed' && (
                   <form action={ideaStatusAction.bind(null, workspaceId, idea.id, 'dismissed')}>
-                    <button type="submit">Écarter</button>
+                    <SubmitButton>Écarter</SubmitButton>
                   </form>
                 )}
                 {canManage && idea.status === 'dismissed' && (
                   <form action={ideaStatusAction.bind(null, workspaceId, idea.id, 'new')}>
-                    <button type="submit">Remettre parmi les idées</button>
+                    <SubmitButton>Remettre parmi les idées</SubmitButton>
                   </form>
                 )}
               </div>
@@ -215,7 +221,7 @@ export default async function IdeasPage({
                 <summary>Modifier</summary>
                 <form action={saveIdeaAction.bind(null, workspaceId, idea.id)} className="stack">
                   <IdeaFields idea={idea} accounts={accounts} />
-                  <button type="submit">Enregistrer</button>
+                  <SubmitButton pendingLabel="Enregistrement…">Enregistrer</SubmitButton>
                 </form>
               </details>
             )}

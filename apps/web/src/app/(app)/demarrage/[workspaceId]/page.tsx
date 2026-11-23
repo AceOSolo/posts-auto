@@ -5,9 +5,22 @@ import { notFound } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { Flash } from '../../../../components/flash.tsx';
 import { PostPreview } from '../../../../components/post-preview.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
-import { applySlotsAction, closeOnboardingAction, launchFirstRunAction, openStepAction, prepareLineAction, samplePostAction, saveCompanyAction } from '../actions.ts';
+import {
+  applySlotsAction,
+  closeOnboardingAction,
+  launchFirstRunAction,
+  openStepAction,
+  prepareLineAction,
+  prepareLineFromAnswersAction,
+  restartLineAction,
+  samplePostAction,
+  saveCompanyAction,
+  validateMyselfAction,
+  writeLineMyselfAction,
+} from '../actions.ts';
 import { AutoRefresh } from './auto-refresh.tsx';
 import styles from './demarrage.module.css';
 
@@ -22,7 +35,7 @@ const DAYS = ['', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', '
 const GUIDE: Record<OnboardingStepKey, { heading: string; why: string; time: string }> = {
   entreprise: { heading: 'Présentez votre entreprise', why: 'L’IA s’en sert pour écrire sur votre métier, et non sur un secteur en général.', time: '1 minute' },
   comptes: { heading: 'Connectez votre compte LinkedIn', why: 'C’est là que vos posts seront publiés. Rien ne part sans validation.', time: '1 minute' },
-  ligne: { heading: 'Préparez votre ligne éditoriale', why: 'Ce que vous proposez, à qui vous parlez, votre ton. L’IA la prépare à partir de votre site ; vous la corrigez, puis vous l’enregistrez.', time: '3 minutes' },
+  ligne: { heading: 'Préparez votre ligne éditoriale', why: 'Ce que vous proposez, à qui vous parlez, votre ton. L’IA la prépare à partir de votre site ou de vos réponses ; vous la relisez, puis vous la validez.', time: '3 minutes' },
   creneaux: { heading: 'Choisissez quand publier', why: 'Chaque compte a besoin d’un créneau habituel et d’une personne pour valider ses posts.', time: '1 minute' },
   redaction: { heading: 'Lancez votre première rédaction', why: 'L’IA rédige les posts des deux prochaines semaines. Vous les relirez avant toute publication.', time: 'quelques minutes' },
 };
@@ -55,9 +68,7 @@ function CompanyFields({ company }: { company: Onboarding['company'] }) {
 function OpenStep({ workspaceId, step, target, primary, children }: { workspaceId: string; step: OnboardingStepKey; target: string; primary?: boolean; children: ReactNode }) {
   return (
     <form action={openStepAction.bind(null, workspaceId, step, target)}>
-      <button type="submit" className={primary ? 'primary' : 'link'}>
-        {children}
-      </button>
+      <SubmitButton className={primary ? 'primary' : 'link'}>{children}</SubmitButton>
     </form>
   );
 }
@@ -92,9 +103,9 @@ function CompanyStep({ onboarding }: { onboarding: Onboarding }) {
   return (
     <form action={saveCompanyAction.bind(null, onboarding.workspaceId)} className="stack">
       <CompanyFields company={onboarding.company} />
-      <button type="submit" className="primary">
+      <SubmitButton className="primary" pendingLabel="Enregistrement…">
         Enregistrer et continuer
-      </button>
+      </SubmitButton>
     </form>
   );
 }
@@ -115,37 +126,98 @@ function AccountsStep({ workspaceId }: { workspaceId: string }) {
   );
 }
 
-function LineStep({ onboarding }: { onboarding: Onboarding }) {
-  const { workspaceId, company } = onboarding;
-  if (company.website === null) {
+const TONES = ['Professionnel et concret, en vouvoyant le lecteur.', 'Chaleureux et proche, en vouvoyant le lecteur.', 'Direct et franc, en vouvoyant le lecteur.', 'Pédagogue et rassurant, en vouvoyant le lecteur.'];
+
+/** Autres façons de faire l'étape : ses anciens posts, ou tout écrire soi-même. */
+function LineOptions({ workspaceId }: { workspaceId: string }) {
+  return (
+    <details className={styles.more}>
+      <summary>Plus d’options</summary>
+      <ul className={styles.plain}>
+        <li>
+          <OpenStep workspaceId={workspaceId} step="ligne" target="ligne">
+            Partir de mes anciens posts
+          </OpenStep>
+        </li>
+        <li>
+          <form action={writeLineMyselfAction.bind(null, workspaceId)}>
+            <SubmitButton className="link">Écrire ma ligne moi-même</SubmitButton>
+          </form>
+        </li>
+      </ul>
+    </details>
+  );
+}
+
+/** Sans site ni posts : trois questions suffisent à l'IA pour proposer une ligne. */
+function LineQuestions({ workspaceId }: { workspaceId: string }) {
+  return (
+    <>
+      <form action={prepareLineFromAnswersAction.bind(null, workspaceId)} className="stack">
+        <label htmlFor="vend">Que vendez-vous ?</label>
+        <input id="vend" name="vend" required maxLength={500} placeholder="Ex. : des formations à la sécurité sur les chantiers" />
+        <label htmlFor="cible">À qui ?</label>
+        <input id="cible" name="cible" required maxLength={500} placeholder="Ex. : les dirigeants de PME du bâtiment" />
+        <label htmlFor="ton">Sur quel ton ?</label>
+        <select id="ton" name="ton" defaultValue={TONES[0]}>
+          {TONES.map((tone) => (
+            <option key={tone} value={tone}>
+              {tone.split(',')[0]}
+            </option>
+          ))}
+        </select>
+        <SubmitButton className="primary" pendingLabel="L’IA prépare votre ligne…">
+          Préparer ma ligne éditoriale
+        </SubmitButton>
+      </form>
+      <LineOptions workspaceId={workspaceId} />
+    </>
+  );
+}
+
+function LineStep({ onboarding, siteUnreadable, withoutSite }: { onboarding: Onboarding; siteUnreadable: boolean; withoutSite: boolean }) {
+  const { workspaceId, company, hasEditorialDraft } = onboarding;
+  if (hasEditorialDraft) {
     return (
       <>
-        <p className="hint">Sans site web renseigné, l’IA s’appuie sur les posts que vous lui collez.</p>
-        <OpenStep workspaceId={workspaceId} step="ligne" target="ligne" primary>
-          Préparer ma ligne éditoriale
-        </OpenStep>
+        <p className={styles.doneSummary}>Votre ligne est prête à relire, avec vos corrections.</p>
+        <Link href={`/demarrage/${workspaceId}/ligne`} className="button primary">
+          Reprendre ma ligne éditoriale
+        </Link>
+        <details className={styles.more}>
+          <summary>Plus d’options</summary>
+          <form action={restartLineAction.bind(null, workspaceId)}>
+            <SubmitButton className="link">Repartir de zéro</SubmitButton>
+          </form>
+        </details>
+      </>
+    );
+  }
+  if (company.website === null || withoutSite) return <LineQuestions workspaceId={workspaceId} />;
+  if (siteUnreadable) {
+    return (
+      <>
+        <Link href={`/demarrage/${workspaceId}?etape=ligne&sans-site=1`} className="button primary">
+          Continuer sans site
+        </Link>
+        <Link href={`/demarrage/${workspaceId}?etape=entreprise`}>Corriger l’adresse du site</Link>
       </>
     );
   }
   return (
     <>
       <form action={prepareLineAction.bind(null, workspaceId)}>
-        <button type="submit" className="primary">
+        <SubmitButton className="primary" pendingLabel="L’IA lit votre site…">
           Préparer ma ligne éditoriale
-        </button>
+        </SubmitButton>
       </form>
-      <details className={styles.more}>
-        <summary>Plus d’options</summary>
-        <OpenStep workspaceId={workspaceId} step="ligne" target="ligne">
-          Ajouter d’abord mes meilleurs posts, ou la rédiger moi-même
-        </OpenStep>
-      </details>
+      <LineOptions workspaceId={workspaceId} />
     </>
   );
 }
 
 function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
-  const { workspaceId, accountsToFinish } = onboarding;
+  const { workspaceId, accountsToFinish, canAssignValidators } = onboarding;
   const withoutSlots = accountsToFinish.filter((account) => account.needsSlots);
   const withoutValidator = accountsToFinish.filter((account) => account.needsValidator);
   if (withoutSlots.length > 0) {
@@ -159,9 +231,9 @@ function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
           ))}
         </ul>
         <form action={applySlotsAction.bind(null, workspaceId)}>
-          <button type="submit" className="primary">
+          <SubmitButton className="primary" pendingLabel="Enregistrement…">
             Adopter ces créneaux
-          </button>
+          </SubmitButton>
         </form>
         <details className={styles.more}>
           <summary>Choisir d’autres créneaux</summary>
@@ -183,9 +255,20 @@ function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
       <p>
         Il manque une personne pour valider les posts de <strong>{withoutValidator.map((account) => account.name).join(', ')}</strong>.
       </p>
-      <OpenStep workspaceId={workspaceId} step="creneaux" target="validateurs" primary>
-        Choisir qui valide
-      </OpenStep>
+      {canAssignValidators ? (
+        <>
+          <form action={validateMyselfAction.bind(null, workspaceId)}>
+            <SubmitButton className="primary" pendingLabel="Enregistrement…">
+              Je valide moi-même
+            </SubmitButton>
+          </form>
+          <OpenStep workspaceId={workspaceId} step="creneaux" target="validateurs">
+            Choisir quelqu’un d’autre
+          </OpenStep>
+        </>
+      ) : (
+        <p className="hint">Un administrateur de l’espace choisit qui valide.</p>
+      )}
     </>
   );
 }
@@ -209,9 +292,9 @@ function GenerationStep({ onboarding }: { onboarding: Onboarding }) {
       )}
       {weeklyOnLaunch && <p className="hint">Ensuite, Rostra préparera vos posts chaque semaine. Vous pourrez l’arrêter à tout moment dans Créer, onglet Rédaction.</p>}
       <form action={launchFirstRunAction.bind(null, workspaceId)}>
-        <button type="submit" className="primary">
+        <SubmitButton className="primary" pendingLabel="Lancement…">
           {generation === 'echec' ? 'Relancer la rédaction' : 'Lancer ma première rédaction'}
-        </button>
+        </SubmitButton>
       </form>
     </>
   );
@@ -291,9 +374,7 @@ function GettingStarted({ onboarding, firstPostId }: { onboarding: Onboarding; f
       </details>
       {canManage && !closed && (
         <form action={closeOnboardingAction.bind(null, workspaceId, true)}>
-          <button type="submit" className="link">
-            Terminer le démarrage
-          </button>
+          <SubmitButton className="link">Terminer le démarrage</SubmitButton>
         </form>
       )}
     </section>
@@ -317,7 +398,7 @@ function SampleAndOptions({ onboarding, step }: { onboarding: Onboarding; step: 
             </>
           )}
           <form action={samplePostAction.bind(null, workspaceId)}>
-            <button type="submit">{samplePost === null ? 'Rédiger un post d’exemple à partir de mon site' : 'Rédiger un autre exemple'}</button>
+            <SubmitButton pendingLabel="L’IA rédige l’exemple…">{samplePost === null ? 'Rédiger un post d’exemple à partir de mon site' : 'Rédiger un autre exemple'}</SubmitButton>
           </form>
         </details>
       )}
@@ -340,16 +421,12 @@ function SampleAndOptions({ onboarding, step }: { onboarding: Onboarding; step: 
           </ul>
           {closed ? (
             <form action={closeOnboardingAction.bind(null, workspaceId, false)}>
-              <button type="submit" className="link">
-                Rouvrir le démarrage
-              </button>
+              <SubmitButton className="link">Rouvrir le démarrage</SubmitButton>
             </form>
           ) : (
             current !== null && (
               <form action={closeOnboardingAction.bind(null, workspaceId, true)}>
-                <button type="submit" className="link">
-                  Fermer le démarrage pour l’instant
-                </button>
+                <SubmitButton className="link">Fermer le démarrage pour l’instant</SubmitButton>
               </form>
             )
           )}
@@ -368,7 +445,7 @@ export default async function OnboardingPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { workspaceId } = await params;
-  const { message, etape } = await searchParams;
+  const { message, etape, 'sans-site': sansSite } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
   let onboarding: Onboarding;
@@ -404,7 +481,7 @@ export default async function OnboardingPage({
           <section aria-labelledby="etape-titre" className={`card ${styles.stepCard}`}>
             <p className={styles.eyebrow}>
               Étape {activeIndex + 1} sur {steps.length}
-              {!activeStep.done && ` · environ ${GUIDE[activeStep.key].time}`}
+              {!activeStep.done && ` · ${GUIDE[activeStep.key].time.startsWith('quelques') ? '' : 'environ '}${GUIDE[activeStep.key].time}`}
             </p>
             <h2 id="etape-titre">{GUIDE[activeStep.key].heading}</h2>
             <p>{GUIDE[activeStep.key].why}</p>
@@ -421,7 +498,7 @@ export default async function OnboardingPage({
             ) : activeStep.key === 'comptes' ? (
               <AccountsStep workspaceId={workspaceId} />
             ) : activeStep.key === 'ligne' ? (
-              <LineStep onboarding={onboarding} />
+              <LineStep onboarding={onboarding} siteUnreadable={message === 'site_illisible'} withoutSite={sansSite === '1'} />
             ) : activeStep.key === 'creneaux' ? (
               <SlotsStep onboarding={onboarding} />
             ) : (

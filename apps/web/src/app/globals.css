@@ -280,6 +280,11 @@ button:hover, .button:hover { border-color: var(--border-strong); color: var(--t
 button.primary, .button.primary { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
 button.primary:hover, .button.primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--primary-text); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* Bouton d'envoi pendant l'attente : il reste lisible et dit ce qui se passe. */
+button.is-pending:disabled { opacity: 0.85; cursor: progress; }
+.submit-spinner { display: inline-block; width: 0.9em; height: 0.9em; margin-right: 8px; vertical-align: -0.1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: submit-spin 0.7s linear infinite; }
+@keyframes submit-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .submit-spinner { animation-duration: 2.4s; } }
 button.link { border: none; background: none; color: var(--link); padding: 0; min-height: auto; text-decoration: underline; }
 
 label.check { font-weight: normal; display: flex; gap: 10px; align-items: flex-start; }
@@ -427,9 +432,15 @@ details.photos summary { cursor: pointer; font-weight: 600; min-height: 32px; di
 }
 
 /* Fiche du compte : jour et heure côte à côte ; textes collés gardant leurs retours à la ligne. */
-.inline-fields { display: flex; gap: 8px; margin: 6px 0; }
-.inline-fields select, .inline-fields input { width: auto; }
-.pre { white-space: pre-wrap; }
+.inline-fields { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.inline-fields > div { min-width: 0; }
+.inline-fields select, .inline-fields input { width: auto; min-width: 0; max-width: 100%; }
+.pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* État vide : ce qui manque, et la seule action à faire. */
+.next-step { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.next-step > div { flex: 1 1 260px; min-width: 0; }
+.next-step h2 { margin: 0 0 4px; font-size: 1.1rem; }
+.next-step p { margin: 0; }
 
 /* Planning (PLA-01, PLA-02) : tableau qui défile horizontalement sur téléphone, première colonne fixe. */
 /* Filtres d'une page : un sélecteur compact, jamais un second menu. */

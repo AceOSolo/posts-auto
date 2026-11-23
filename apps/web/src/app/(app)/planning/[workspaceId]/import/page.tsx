@@ -4,11 +4,12 @@ import { asUser } from '@posts-auto/db';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
+import { SubmitButton } from '../../../../../components/submit-button.tsx';
 import { database, mediaStore } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
 import { previewImportAction, runImportAction } from '../../actions.ts';
 import { draftKey } from '../../import-draft.ts';
-import { PlanningBack, mondayLabel } from '../../planning-ui.tsx';
+import { PlanningBack, mondayWithYear } from '../../planning-ui.tsx';
 
 export const metadata: Metadata = { title: 'Importer un planning' };
 export const dynamic = 'force-dynamic';
@@ -90,9 +91,9 @@ export default async function ImportPage({
           <textarea id="contenu" name="contenu" rows={4} />
           <label htmlFor="annee">Année des semaines (si l’en-tête ne la donne pas)</label>
           <input id="annee" name="annee" type="number" min={2020} max={2100} defaultValue={year} />
-          <button type="submit" className="primary">
+          <SubmitButton className="primary" pendingLabel="Lecture du fichier…">
             Voir l’aperçu
-          </button>
+          </SubmitButton>
         </form>
       )}
 
@@ -106,8 +107,8 @@ export default async function ImportPage({
         <form action={runImportAction.bind(null, workspaceId, draftId, 'planning', year)} className="stack">
           {fromWizard && <input type="hidden" name="depuis" value="demarrage" />}
           <p>
-            {layout.weekColumns.length} semaines reconnues, du {mondayLabel(layout.weekColumns[0]?.weekStart ?? '')} au{' '}
-            {mondayLabel(layout.weekColumns.at(-1)?.weekStart ?? '')}. Choisissez à quoi correspond chaque ligne.
+            {layout.weekColumns.length} semaines reconnues, du {mondayWithYear(layout.weekColumns[0]?.weekStart ?? '')} au {mondayWithYear(layout.weekColumns.at(-1)?.weekStart ?? '')}
+            {' : '}choisissez à quoi correspond chaque ligne.
           </p>
           {layout.rows.map((row, i) => {
             const count = row.cells.reduce((n, cell) => n + subjectsOfCell(cell).length, 0);
@@ -129,9 +130,9 @@ export default async function ImportPage({
               </div>
             );
           })}
-          <button type="submit" className="primary">
+          <SubmitButton className="primary" pendingLabel="Import en cours…">
             Importer
-          </button>
+          </SubmitButton>
           <p className="hint">Un sujet déjà présent dans la même case n’est pas recréé : vous pouvez relancer l’import d’un fichier mis à jour.</p>
         </form>
       )}
@@ -160,9 +161,9 @@ export default async function ImportPage({
               </option>
             ))}
           </select>
-          <button type="submit" className="primary">
+          <SubmitButton className="primary" pendingLabel="Import en cours…">
             Importer
-          </button>
+          </SubmitButton>
         </form>
       )}
     </>
