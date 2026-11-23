@@ -68,7 +68,9 @@ describe('carrousel PDF (VIS-10)', () => {
         .executeTakeFirstOrThrow();
       await trx.insertInto('post_media').values({ workspace_id: workspaceId, post_id: validated, asset_id: asset.id, position: 1 }).execute();
     });
-    await makeCarousel(db, media, editor, validated, NOW);
+    await expect(makeCarousel(db, media, editor, validated, NOW)).rejects.toMatchObject({ code: 'visuel_a_confirmer' });
+    expect(await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', validated).executeTakeFirstOrThrow())).toEqual({ status: 'valide' });
+    await makeCarousel(db, media, editor, validated, NOW, { confirmRevalidation: true });
     expect(await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', validated).executeTakeFirstOrThrow())).toEqual({ status: 'a_valider' });
   });
 });

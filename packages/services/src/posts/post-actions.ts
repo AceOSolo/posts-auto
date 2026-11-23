@@ -28,7 +28,7 @@ import { type Access, canEditPost, canReschedulePost, loadAccess } from '../acce
 import { isOrgSuspended } from '../admin/suspension.ts';
 import { isPublicationBlockedByPayment } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
-import { currentContentStamp } from './content-stamp.ts';
+import { assertContentUnchanged, currentContentStamp } from './content-stamp.ts';
 import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
 import { lastAttemptOutcome, refuseReviewWhileUncertain } from './post-media.ts';
 import { postponedRetry, recoverSlot, refusingSlotRace } from './slot-recovery.ts';
@@ -176,11 +176,11 @@ function refusalMessage(code: string): string {
   }
 }
 
+/** `contentStamp` : ce que la personne a sous les yeux ; un contenu différent est refusé. */
 export type Decision =
-  /** `contentStamp` : ce que la personne a sous les yeux ; un contenu différent est refusé. */
   | { readonly type: 'validate'; readonly contentStamp?: string }
-  | { readonly type: 'requestChanges'; readonly note: string }
-  | { readonly type: 'refuse'; readonly reason: RefusalReason; readonly details?: string };
+  | { readonly type: 'requestChanges'; readonly note: string; readonly contentStamp?: string }
+  | { readonly type: 'refuse'; readonly reason: RefusalReason; readonly details?: string; readonly contentStamp?: string };
 
 export interface DecisionOutcome {
   readonly status: PostStatus;
@@ -196,10 +196,11 @@ export async function decidePost(db: Database, userId: string, postId: string, d
     const post = await loadPost(trx, postId);
     const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
 
-    if (decision.type === 'validate' && access.relation !== 'none') {
+    if (access.relation !== 'none') {
       const unchanged = decision.contentStamp === undefined || decision.contentStamp === (await currentContentStamp(trx, post));
       // Double clic : la même personne vient de valider ce même contenu, rien à refaire.
       const justValidated =
+        decision.type === 'validate' &&
         VALIDATED_STATUSES.has(post.status) &&
         post.decided_by === userId &&
         post.decided_at !== null &&
@@ -208,7 +209,7 @@ export async function decidePost(db: Database, userId: string, postId: string, d
         return { status: post.status, scheduledAt: post.scheduled_at, departsNow: post.scheduled_at.getTime() <= now.getTime() };
       }
       if (post.status === 'a_valider' && !unchanged) {
-        throw new RefusedError('contenu_change', 'Ce post a changé depuis son affichage : relisez-le, puis validez.');
+        throw new RefusedError('contenu_change', 'Ce post a changé depuis son affichage : relisez-le avant de décider.');
       }
     }
 
@@ -256,8 +257,11 @@ export interface TextEditOutcome {
   readonly hasBlockingMarkers: boolean;
 }
 
-/** Correction du texte (révision) ; RÈG-07 pour un post déjà validé. */
-export async function editPostText(db: Database, userId: string, postId: string, body: string, now: Date): Promise<TextEditOutcome> {
+/**
+ * Correction du texte (révision) ; RÈG-07 pour un post déjà validé. `contentStamp` : la version
+ * que la personne corrigeait ; si le post a changé depuis, rien n'est enregistré.
+ */
+export async function editPostText(db: Database, userId: string, postId: string, body: string, now: Date, shown: { readonly contentStamp?: string } = {}): Promise<TextEditOutcome> {
   if (body.trim().length === 0) throw new RefusedError('empty_body', 'Le texte ne peut pas être vide.');
   if (characterCount(body) > MAX_BODY_LENGTH) throw new RefusedError('body_too_long', `Le texte dépasse ${MAX_BODY_LENGTH} caractères (limite LinkedIn).`);
 
@@ -269,6 +273,7 @@ export async function editPostText(db: Database, userId: string, postId: string,
     const newTextHasMarkers = hasBlockingMarkers(body);
     const edit = onTextEdited({ status: post.status, hasBlockingMarkers: post.has_blocking_markers }, access.actor, now, newTextHasMarkers);
     if (!edit.allowed) throw new RefusedError('not_editable', 'Ce post ne peut plus être corrigé ici (déjà parti ou sorti du circuit).');
+    await assertContentUnchanged(trx, post, shown.contentStamp);
     if (post.status === 'erreur' && edit.statusChange !== null) await refuseReviewWhileUncertain(trx, post.id);
 
     const last = await trx.selectFrom('post_versions').select((eb) => eb.fn.max('revision').as('revision')).where('post_id', '=', post.id).executeTakeFirst();
@@ -291,7 +296,12 @@ export async function editPostText(db: Database, userId: string, postId: string,
       // Une reprise en attente n'a plus d'objet : la personne a corrigé le texte elle-même.
       await trx
         .updateTable('posts')
-        .set({ status, ...(edit.statusChange.from === 'modif' && { rework_attempts: 0, rework_retry_at: null, rework_lease_until: null }) })
+        .set({
+          status,
+          ...(edit.statusChange.from === 'modif' && { rework_attempts: 0, rework_retry_at: null, rework_lease_until: null }),
+          // Revenu en validation, un post en erreur n'a plus de relance programmée.
+          ...(edit.statusChange.from === 'erreur' && { next_publish_attempt_at: null, publish_resume_until: null }),
+        })
         .where('id', '=', post.id)
         .execute();
       await trx
@@ -377,12 +387,20 @@ export async function withdrawPost(db: Database, userId: string, postId: string,
 
 export interface RetryOutcome {
   readonly status: PostStatus;
-  /** Créneau repris par un autre post : nouvel essai programmé à cette date. */
+  /** Créneau repris ou heure non permise : nouvel essai programmé à cette date. */
   readonly postponedTo: Date | null;
+  /** Le report vient de l'heure (hors des plages autorisées), pas d'un autre post. */
+  readonly outsideHours?: true;
+}
+
+export interface RetryOptions {
+  readonly confirmedAbsent?: boolean;
+  /** Ce que la personne a sous les yeux : un post changé depuis n'est pas relancé. */
+  readonly contentStamp?: string;
 }
 
 /** PUB-04 : « réessayer » ; le statut seul, pour les appels qui n'ont pas besoin du détail. */
-export async function retryPublication(db: Database, userId: string, postId: string, now: Date, options: { readonly confirmedAbsent?: boolean } = {}): Promise<PostStatus> {
+export async function retryPublication(db: Database, userId: string, postId: string, now: Date, options: RetryOptions = {}): Promise<PostStatus> {
   return (await retryPublicationOutcome(db, userId, postId, now, options)).status;
 }
 
@@ -392,7 +410,7 @@ export async function retryPublication(db: Database, userId: string, postId: str
  * Si un autre post du compte a repris son créneau, il part tout de suite quand c'est permis,
  * sinon au prochain créneau libre.
  */
-export async function retryPublicationOutcome(db: Database, userId: string, postId: string, now: Date, options: { readonly confirmedAbsent?: boolean } = {}): Promise<RetryOutcome> {
+export async function retryPublicationOutcome(db: Database, userId: string, postId: string, now: Date, options: RetryOptions = {}): Promise<RetryOutcome> {
   return refusingSlotRace(() => asUser(db, userId, async (trx) => {
     const post = await loadPost(trx, postId);
     const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
@@ -413,6 +431,7 @@ export async function retryPublicationOutcome(db: Database, userId: string, post
       if (options.confirmedAbsent !== true && (await lastAttemptOutcome(trx, post.id)) === 'unknown') {
         throw new RefusedError('confirmation_republication', 'Vérifiez sur LinkedIn que le post n’y est pas, puis confirmez.');
       }
+      await assertContentUnchanged(trx, post, options.contentStamp);
     }
     // Sans le droit de relancer, le moteur refuse juste après : aucun créneau n'est cherché.
     const slot = post.status === 'erreur' && canRetry(post, access) ? await recoverSlot(trx, post, now, { mayLeaveNow: true }) : ({ kind: 'free' } as const);
@@ -421,16 +440,27 @@ export async function retryPublicationOutcome(db: Database, userId: string, post
       await trx.updateTable('posts').set(postponedRetry(slot)).where('id', '=', post.id).execute();
       await trx
         .insertInto('post_status_history')
-        .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: 'erreur', to_status: 'erreur', actor_kind: 'user', actor_user_id: userId, reason: `Créneau repris par un autre post : nouvel essai le ${slot.at.toISOString()}`, at: now })
+        .values({
+          workspace_id: post.workspace_id,
+          post_id: post.id,
+          from_status: 'erreur',
+          to_status: 'erreur',
+          actor_kind: 'user',
+          actor_user_id: userId,
+          reason: slot.outsideHours ? 'Relance demandée hors des plages de publication : nouvel essai au prochain créneau libre' : `Créneau repris par un autre post : nouvel essai le ${slot.at.toISOString()}`,
+          at: now,
+        })
         .execute();
       await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true, postponedTo: slot.at }, now);
-      return { status: 'erreur' as const, postponedTo: slot.at };
+      return { status: 'erreur' as const, postponedTo: slot.at, ...(slot.outsideHours && { outsideHours: true as const }) };
     }
     const status = await applyAndRecord(trx, post, access, { type: 'retry' }, now, {
       publish_retries_left: 3,
       next_publish_attempt_at: now,
       publish_lease_until: null,
       publish_resume_until: null,
+      // L'ancien message (« reconnectez le compte »…) ne doit pas rester à côté du nouvel essai.
+      last_error: null,
       ...(slot.kind === 'now' && { scheduled_at: slot.at, week_start: slot.weekStart }),
     });
     await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true }, now);

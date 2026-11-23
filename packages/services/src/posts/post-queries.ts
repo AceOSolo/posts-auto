@@ -13,6 +13,7 @@ import {
   findBlockingMarkers,
   hasBlockingMarkers,
   type MarkerSpan,
+  readableReason,
 } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
@@ -21,7 +22,7 @@ import { workspaceNotSuspended } from '../admin/suspension.ts';
 import { workspaceNotBlockedByPayment } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { VisualTaskState } from '../visuals/visual-requests.ts';
-import { contentStamp } from './content-stamp.ts';
+import { assertContentUnchanged, contentStamp } from './content-stamp.ts';
 import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
 import { editablePost } from './post-media.ts';
 
@@ -385,7 +386,7 @@ export async function getPostDetail(db: Database, userId: string, postId: string
         authorName: v.full_name,
         createdAt: v.created_at,
       })),
-      history: history.map((h) => ({ at: h.at, fromStatus: h.from_status, toStatus: h.to_status, actorName: h.full_name, reason: h.reason })),
+      history: history.map((h) => ({ at: h.at, fromStatus: h.from_status, toStatus: h.to_status, actorName: h.full_name, reason: readableReason(h.reason) })),
       actions: {
         commands: availableCommands({ status: card.status, hasBlockingMarkers: card.hasBlockingMarkers }, access.actor),
         canEdit: canEditPost(access) && editableStatuses.includes(card.status),
@@ -562,8 +563,11 @@ export async function setManualPostUrl(db: Database, userId: string, postId: str
   });
 }
 
-/** PUB-07 : premier commentaire publié juste après le post (vide : aucun). */
-export async function setFirstComment(db: Database, userId: string, postId: string, rawText: string, now: Date): Promise<void> {
+/**
+ * PUB-07 : premier commentaire publié juste après le post (vide : aucun). `contentStamp` : ce
+ * que la personne avait sous les yeux ; un post changé depuis est refusé.
+ */
+export async function setFirstComment(db: Database, userId: string, postId: string, rawText: string, now: Date, shown: { readonly contentStamp?: string } = {}): Promise<void> {
   const text = rawText.replace(/\r\n/g, '\n').trim();
   if (text.length > 1250) throw new RefusedError('commentaire_trop_long', 'Le commentaire doit faire 1 250 caractères au plus.');
   // VAL-03 : le commentaire part sur LinkedIn comme le texte, sans passage à compléter.
@@ -571,13 +575,14 @@ export async function setFirstComment(db: Database, userId: string, postId: stri
   // Tout dans la même transaction, post verrouillé : une validation ne peut pas passer entre
   // le contrôle et l'enregistrement du nouveau commentaire (on ne valide que ce qu'on a lu).
   await asUser(db, userId, async (trx) => {
-    const row = await trx.selectFrom('posts').select(['workspace_id', 'account_id', 'status', 'first_comment']).where('id', '=', postId).forUpdate().executeTakeFirst();
+    const row = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'first_comment', 'current_version_id']).where('id', '=', postId).forUpdate().executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Post');
     const access = await loadAccess(trx, userId, row.workspace_id, row.account_id);
     if (!canEditPost(access)) throw new ForbiddenError('firstComment');
     if (!['brouillon', 'a_valider', 'modif', 'valide', 'erreur'].includes(row.status)) throw new RefusedError('post_parti', 'Ce post est déjà publié ou en cours de publication.');
+    await assertContentUnchanged(trx, row, shown.contentStamp);
     // RÈG-07 : un commentaire changé par une personne non déléguée demande une nouvelle validation.
-    if ((row.first_comment ?? '') !== text) await editablePost(trx, userId, postId, now, 'Premier commentaire modifié par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)');
+    if ((row.first_comment ?? '') !== text) await editablePost(trx, userId, postId, now, 'Premier commentaire modifié par une personne non déléguée : nouvelle validation nécessaire');
     await trx.updateTable('posts').set({ first_comment: text === '' ? null : text }).where('id', '=', postId).execute();
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', row.workspace_id).executeTakeFirstOrThrow();
     await trx
