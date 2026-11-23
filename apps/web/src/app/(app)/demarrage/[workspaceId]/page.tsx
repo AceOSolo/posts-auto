@@ -21,7 +21,7 @@ const DAYS = ['', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', '
 /** Pour chaque étape : ce qu'il faut faire, pourquoi, et le temps que cela prend. */
 const GUIDE: Record<OnboardingStepKey, { heading: string; why: string; time: string }> = {
   entreprise: { heading: 'Présentez votre entreprise', why: 'L’IA s’en sert pour écrire sur votre métier, et non sur un secteur en général.', time: '1 minute' },
-  comptes: { heading: 'Connectez votre compte LinkedIn', why: 'C’est là que vos posts seront publiés. Rien ne part sans validation.', time: '1 minute' },
+  comptes: { heading: 'Connectez votre compte LinkedIn', why: 'C’est là que vos posts seront publiés. Rien ne part sans votre accord.', time: '1 minute' },
   ligne: { heading: 'Préparez votre ligne éditoriale', why: 'Ce que vous proposez, à qui vous parlez, votre ton. L’IA la prépare à partir de votre site ; vous la corrigez, puis vous l’enregistrez.', time: '3 minutes' },
   creneaux: { heading: 'Choisissez quand publier', why: 'Chaque compte a besoin d’un créneau habituel et d’une personne pour valider ses posts.', time: '1 minute' },
   redaction: { heading: 'Lancez votre première rédaction', why: 'L’IA rédige les posts des deux prochaines semaines. Vous les relirez avant toute publication.', time: 'quelques minutes' },

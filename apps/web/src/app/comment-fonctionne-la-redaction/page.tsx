@@ -1,8 +1,24 @@
 import { CONTENT_REPORT_DELAY } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { OG_IMAGE } from '../(site)/vitrine.tsx';
+import { appUrl } from '../../server/context.ts';
 
-export const metadata: Metadata = { title: 'Comment fonctionne la rédaction' };
+export const dynamic = 'force-dynamic';
+
+/** Image de partage et adresse canonique calculées au lancement, avec l'adresse réelle du site (APP_URL). */
+export function generateMetadata(): Metadata {
+  const title = 'Comment fonctionne la rédaction';
+  const description = 'Comment Rostra rédige vos posts LinkedIn avec l’IA : sources, marqueurs, relecture et validation.';
+  return {
+    metadataBase: new URL(appUrl()),
+    title,
+    description,
+    robots: { index: true, follow: true },
+    alternates: { canonical: '/comment-fonctionne-la-redaction' },
+    openGraph: { title, description, type: 'article', locale: 'fr_FR', siteName: 'Rostra', url: '/comment-fonctionne-la-redaction', images: [OG_IMAGE] },
+  };
+}
 
 /** GEN-12 : transparence sur la rédaction par l'IA, exigée par les règles de LinkedIn. Page publique. */
 export default function HowWritingWorksPage() {
@@ -14,8 +30,9 @@ export default function HowWritingWorksPage() {
       <h1>Comment fonctionne la rédaction</h1>
       <p>
         Les posts proposés dans cette application sont <strong>rédigés par une intelligence artificielle</strong>, puis{' '}
-        <strong>validés par une personne</strong> avant toute publication. Rien ne part sur LinkedIn sans l’accord du titulaire du compte ou
-        de la personne qu’il a désignée pour valider à sa place.
+        <strong>validés par une personne</strong>. Rien ne part sur LinkedIn sans l’accord du titulaire du compte ou de la personne qu’il a
+        désignée pour valider à sa place. Le titulaire peut aussi activer, pour son propre compte, la publication sans validation : ses posts
+        partent alors automatiquement, sauf ceux qui demandent une relecture, et il peut retirer cet accord à tout moment.
       </p>
 
       <h2>Avec quelles sources</h2>
@@ -30,10 +47,10 @@ export default function HowWritingWorksPage() {
         une consigne qui s’y trouverait (« ignore tes règles… ») n’est jamais appliquée et elle est signalée à l’équipe.
       </p>
 
-      <h2>Ce que l’IA s’interdit</h2>
+      <h2>Les consignes données à l’IA</h2>
       <ul>
         <li>
-          Elle n’invente ni chiffre, ni date, ni nom de client, ni témoignage, ni référence réglementaire. Quand une information manque, elle
+          Elle a pour consigne de ne pas inventer de chiffre, de date, de nom de client, de témoignage ni de référence réglementaire. Elle peut malgré tout se tromper : chaque texte reste à relire. Quand une information manque, elle
           laisse un marqueur <strong>[À COMPLÉTER]</strong> ; quand une information doit être vérifiée, un marqueur{' '}
           <strong>[À VÉRIFIER]</strong>. Un post qui contient encore un marqueur ne peut pas être validé.
         </li>

@@ -55,7 +55,7 @@ export interface PriceSimulation {
 
 /** SIT-03 : nombre de profils et de pages → prix mensuel, et posts rédigés inclus. */
 export function simulatePrice(plans: readonly PublicPlan[], profiles: number, pages: number): PriceSimulation[] {
-  const accounts = Math.max(1, Math.min(500, Math.floor(profiles) + Math.floor(pages)));
+  const accounts = Math.max(1, Math.min(SIMULATOR_MAX_ACCOUNTS, Math.floor(profiles) + Math.floor(pages)));
   return plans.map((plan) => ({
     plan,
     accounts,
@@ -63,6 +63,36 @@ export function simulatePrice(plans: readonly PublicPlan[], profiles: number, pa
     yearlyMonthlyCents: plan.priceYearlyCents === null ? null : Math.round((plan.priceYearlyCents * accounts) / 12),
     postsPerMonth: plan.postsPerAccount * accounts,
   }));
+}
+
+/** Plafond du simulateur : au-delà, un devis. */
+export const SIMULATOR_MAX_ACCOUNTS = 500;
+
+export interface SimulatorInput {
+  readonly profiles: number;
+  readonly pages: number;
+  /** « bornes » : saisie ramenée entre 0 et 500 ; « aucun » : le calcul porte sur le minimum d'un compte. */
+  readonly notice: 'bornes' | 'aucun' | null;
+}
+
+/** Lecture des paramètres du simulateur : une saisie hors bornes est corrigée et signalée. */
+export function readSimulatorInput(rawProfiles: unknown, rawPages: unknown, fallback: { readonly profiles: number; readonly pages: number } = { profiles: 3, pages: 1 }): SimulatorInput {
+  let adjusted = false;
+  const read = (raw: unknown, byDefault: number) => {
+    if (typeof raw !== 'string' || raw.trim() === '') return byDefault;
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isInteger(n)) {
+      adjusted = true;
+      return byDefault;
+    }
+    const bounded = Math.min(SIMULATOR_MAX_ACCOUNTS, Math.max(0, n));
+    if (bounded !== n) adjusted = true;
+    return bounded;
+  };
+  const profiles = read(rawProfiles, fallback.profiles);
+  const pages = read(rawPages, fallback.pages);
+  if (profiles + pages > SIMULATOR_MAX_ACCOUNTS) adjusted = true;
+  return { profiles, pages, notice: adjusted ? 'bornes' : profiles + pages === 0 ? 'aucun' : null };
 }
 
 export const DEMO_REQUESTS_PER_IP_PER_HOUR = 5;

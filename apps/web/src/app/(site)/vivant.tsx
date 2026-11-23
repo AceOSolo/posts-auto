@@ -45,7 +45,7 @@ const VOIX: readonly Voix[] = [
     initiales: 'CM',
     nom: 'Claire M.',
     role: 'Directrice générale · mar. 8 h 30',
-    texte: 'Nous ouvrons une agence à Lyon. Pas pour grandir à tout prix : pour être à une heure de chaque client.',
+    texte: 'Nous ouvrons une agence à Lyon, pour être à moins d’une heure de chacun de nos clients de la région.',
   },
   {
     initiales: 'TR',

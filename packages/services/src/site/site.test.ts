@@ -2,7 +2,7 @@ import { type Database, asSystem } from '@posts-auto/db';
 import { closeTestDatabase, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ConsoleMailer, type Mailer } from '../mail/mailer.ts';
-import { DEMO_REQUESTS_PER_IP_PER_HOUR, type DemoNotifier, createDemoRequest, demoNotifierFromEnv, publicPlans, saveSiteTestimonial, simulatePrice, siteTestimonial } from './site.ts';
+import { DEMO_REQUESTS_PER_IP_PER_HOUR, type DemoNotifier, createDemoRequest, demoNotifierFromEnv, publicPlans, readSimulatorInput, saveSiteTestimonial, simulatePrice, siteTestimonial } from './site.ts';
 
 let db: Database;
 let admin: string;
@@ -27,6 +27,15 @@ describe('site vitrine', () => {
     const [essentiel] = simulatePrice(await publicPlans(db), 3, 2);
     expect(essentiel).toMatchObject({ accounts: 5, monthlyCents: 14500, yearlyMonthlyCents: 12083, postsPerMonth: 80 });
     expect(simulatePrice(await publicPlans(db), 0, 0)[0]?.accounts).toBe(1);
+  });
+
+  it('A5-28 : une saisie hors bornes ou nulle est signalée', () => {
+    expect(readSimulatorInput('4', '2')).toEqual({ profiles: 4, pages: 2, notice: null });
+    expect(readSimulatorInput(undefined, undefined)).toEqual({ profiles: 3, pages: 1, notice: null });
+    expect(readSimulatorInput('0', '0')).toEqual({ profiles: 0, pages: 0, notice: 'aucun' });
+    expect(readSimulatorInput('9999', '-3')).toEqual({ profiles: 500, pages: 0, notice: 'bornes' });
+    expect(readSimulatorInput('300', '300').notice).toBe('bornes');
+    expect(readSimulatorInput('abc', '1')).toEqual({ profiles: 3, pages: 1, notice: 'bornes' });
   });
 
   it('SIT-02 : demande enregistrée et transmise ; robots ignorés ; 5 par heure et par IP', async () => {

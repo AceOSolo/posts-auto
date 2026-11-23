@@ -594,4 +594,5 @@ table.tracking th[scope='row'], table.tracking thead th:first-child { text-align
 @media (prefers-color-scheme: dark) { .site-footer { background: #0f0d22; border-top: 3px solid var(--border); } }
 .legal { max-width: 46rem; }
 .legal .todo { background: var(--warning-bg); color: var(--warning-text); padding: 2px 4px; border-radius: 4px; }
+.legal .legal-projet { background: var(--warning-bg); color: var(--warning-text); padding: 10px 14px; border-radius: 8px; font-weight: 600; }
 .visually-hidden-field { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }

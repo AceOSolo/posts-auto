@@ -143,7 +143,7 @@ export default async function IdeasPage({
               </p>
               <p className="hint">
                 L’objet devient le titre et le message les détails. Un objet qui commence par « Demande : » crée une demande de post sur vos comptes. Gardez cette adresse pour votre équipe : rien
-                n’est publié sans validation.
+                n’est publié sans votre accord.
               </p>
               {inbound.canManage && (
                 <form action={renewInboundAddressAction.bind(null, workspaceId)}>

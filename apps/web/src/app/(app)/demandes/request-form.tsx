@@ -77,7 +77,7 @@ export function RequestForm({ accounts, action, interpret }: Props) {
       <textarea id="demande" name="demande" rows={5} required maxLength={5000} aria-describedby="demande-aide" />
       <DictationButton targetId="demande" />
       <p id="demande-aide" className="hint">
-        Les faits, les chiffres, les noms : l’IA n’invente rien et marquera [À COMPLÉTER] ce qui manque.
+        Les faits, les chiffres, les noms : l’IA marquera [À COMPLÉTER] ce qui manque.
       </p>
       {active && (
         <button type="button" onClick={prefill} disabled={pending}>

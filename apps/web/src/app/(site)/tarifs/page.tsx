@@ -1,19 +1,19 @@
-import { publicPlans, simulatePrice } from '@posts-auto/services';
+import { publicPlans, readSimulatorInput, simulatePrice } from '@posts-auto/services';
 import Link from 'next/link';
 import { appUrl, database } from '../../../server/context.ts';
-import { FaqList, type FaqItem, FinalCta, JsonLd, PageIntro, PlanCards, PriceSimulator, breadcrumbSchema, countParam, faqSchema, pageMetadata } from '../vitrine.tsx';
+import { FaqList, type FaqItem, FinalCta, JsonLd, PageIntro, PlanCards, PriceSimulator, breadcrumbSchema, faqSchema, pageMetadata } from '../vitrine.tsx';
 
 export const dynamic = 'force-dynamic';
 
 export const metadata = pageMetadata(
   'Tarifs Rostra · Prix de l’outil de posts LinkedIn par IA',
-  'Les formules Rostra : un prix par compte LinkedIn actif, des posts rédigés par l’IA inclus, un simulateur de prix et 14 jours d’essai sans carte bancaire.',
+  'Les formules Rostra : un prix par compte LinkedIn connecté, des posts rédigés par l’IA inclus, un simulateur de prix et 14 jours d’essai sans carte bancaire.',
   '/tarifs',
 );
 
 const FAQ: readonly FaqItem[] = [
-  { q: 'Qu’est-ce qu’un compte actif ?', a: 'Un profil ou une page LinkedIn connecté à Rostra. Un compte mis en pause ou déconnecté n’est pas facturé à la période suivante.' },
-  { q: 'Que se passe-t-il si j’ajoute un compte en cours de mois ?', a: 'Il est facturé au prorata. À l’inverse, un retrait prend effet à la période suivante.' },
+  { q: 'Quels comptes sont facturés ?', a: 'Les profils et les pages LinkedIn connectés à Rostra et en état de publier, un compte au minimum. Un compte en pause, déconnecté ou dont la connexion a expiré n’est plus facturé à la période suivante.' },
+  { q: 'Que se passe-t-il si j’ajoute un compte en cours de mois ?', a: 'Il est facturé au prorata. À l’inverse, un retrait prend effet à la période suivante, et un compte rétabli dans la même période n’est pas facturé deux fois.' },
   { q: 'Les posts inclus sont-ils par compte ?', a: 'Le quota se calcule par compte, puis il est mis en commun dans l’espace : un compte peut publier plus, un autre moins.' },
   { q: 'Et si j’atteins mon quota ?', a: 'Vous êtes prévenu à 80 % puis à 100 %. Vous choisissez ensuite : la rédaction attend le mois suivant, ou vous achetez un pack de posts supplémentaires.' },
   { q: 'Une correction ou une nouvelle version consomme-t-elle un post ?', a: 'Non. Seules les premières rédactions comptent dans le quota de posts.' },
@@ -23,9 +23,8 @@ const FAQ: readonly FaqItem[] = [
 export default async function PricingPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const query = await searchParams;
   const plans = await publicPlans(database());
-  const profiles = countParam(query['profils'], 3);
-  const pages = countParam(query['pages'], 1);
-  const simulation = simulatePrice(plans, profiles, pages);
+  const input = readSimulatorInput(query['profils'], query['pages']);
+  const simulation = simulatePrice(plans, input.profiles, input.pages);
   const has = (feature: string) => plans.map((p) => p.features.includes(feature));
   const rows: readonly (readonly [string, readonly boolean[]])[] = [
     ['Planning, validation, publication', plans.map(() => true)],
@@ -41,14 +40,14 @@ export default async function PricingPage({ searchParams }: { searchParams: Prom
   return (
     <main className="site-main vitrine">
       <JsonLd data={[breadcrumbSchema(appUrl(), 'Tarifs', '/tarifs'), faqSchema(FAQ)]} />
-      <PageIntro crumb="Tarifs" title="Un prix par compte LinkedIn, sans surprise" lead="Vous payez pour les profils et les pages réellement connectés. Les posts rédigés par l’IA sont inclus, et mis en commun entre vos comptes." />
+      <PageIntro crumb="Tarifs" title="Un prix par compte LinkedIn connecté" lead="Vous payez pour les profils et les pages en état de publier, un compte au minimum. Les posts rédigés par l’IA sont inclus, et mis en commun entre vos comptes." />
 
       <section className="bloc teinte" aria-labelledby="formules">
         <div className="wrap">
           <h2 id="formules">Les formules</h2>
           <p className="chapo">Prix hors taxes. Paiement mensuel ou annuel, par carte ou prélèvement SEPA.</p>
           <PlanCards plans={plans} />
-          <PriceSimulator simulation={simulation} profiles={profiles} pages={pages} action="/tarifs#simulateur" />
+          <PriceSimulator simulation={simulation} input={input} action="/tarifs#simulateur" />
         </div>
       </section>
 

@@ -1,9 +1,9 @@
 /**
  * Briques communes aux pages du site vitrine (SIT-01, SIT-03, SIT-06) : rendu serveur, sans
  * JavaScript. Les prix viennent toujours des formules en base : une formule sans prix
- * s'affiche « Sur demande », aucun montant n'est écrit ici.
+ * s'affiche « Bientôt disponible », aucun montant n'est écrit ici.
  */
-import type { publicPlans, simulatePrice } from '@posts-auto/services';
+import type { SimulatorInput, publicPlans, simulatePrice } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { type ReactNode, useId } from 'react';
@@ -18,17 +18,12 @@ export interface FaqItem {
 
 export const euros = (cents: number) => new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100);
 
-export const countParam = (value: string | string[] | undefined, fallback: number) => {
-  const n = Number.parseInt(typeof value === 'string' ? value : '', 10);
-  return Number.isInteger(n) && n >= 0 && n <= 500 ? n : fallback;
-};
-
 /** Image de partage : à répéter sur chaque page qui définit son propre `openGraph`, sinon elle est perdue. */
 export const OG_IMAGE = {
   url: '/opengraph-image.png',
   width: 1200,
   height: 630,
-  alt: 'Rostra : toute l’équipe prend la parole. Vos posts LinkedIn rédigés par l’IA, validés par chacun, publiés à l’heure.',
+  alt: 'Rostra : réalisez vos posts LinkedIn avec l’IA en quelques minutes seulement.',
 };
 
 /** Métadonnées d'une page publique indexable (SIT-06). */
@@ -135,7 +130,7 @@ export function PlanCards({ plans }: { plans: Plans }) {
           <h3>{p.name}</h3>
           <p className="price">
             {p.priceMonthlyCents === null ? (
-              'Sur demande'
+              'Bientôt disponible'
             ) : (
               <>
                 {euros(p.priceMonthlyCents)} <small>HT / compte / mois</small>
@@ -168,7 +163,7 @@ export function PlanCards({ plans }: { plans: Plans }) {
   );
 }
 
-export function PriceSimulator({ simulation, profiles, pages, action }: { simulation: Simulation; profiles: number; pages: number; action: string }) {
+export function PriceSimulator({ simulation, input, action }: { simulation: Simulation; input: SimulatorInput; action: string }) {
   const accounts = simulation[0]?.accounts ?? 1;
   return (
     <div className="simulator">
@@ -176,14 +171,20 @@ export function PriceSimulator({ simulation, profiles, pages, action }: { simula
       <form method="get" action={action} className="inline-fields">
         <label>
           Profils LinkedIn
-          <input name="profils" type="number" min={0} max={500} defaultValue={profiles} />
+          <input name="profils" type="number" min={0} max={500} defaultValue={input.profiles} />
         </label>
         <label>
           Pages d’entreprise
-          <input name="pages" type="number" min={0} max={500} defaultValue={pages} />
+          <input name="pages" type="number" min={0} max={500} defaultValue={input.pages} />
         </label>
         <button type="submit">Calculer</button>
       </form>
+      {input.notice === 'aucun' && <p role="status">Calcul pour un compte, le minimum d’un abonnement.</p>}
+      {input.notice === 'bornes' && (
+        <p role="status">
+          Le simulateur va jusqu’à 500 comptes. Au-delà, <Link href="/#demo">demandez un devis</Link>.
+        </p>
+      )}
       <div className="table-scroll" tabIndex={0} role="region" aria-label="Résultat du simulateur, défilable horizontalement">
         <table>
           <thead>
@@ -198,7 +199,7 @@ export function PriceSimulator({ simulation, profiles, pages, action }: { simula
             {simulation.map((s) => (
               <tr key={s.plan.key}>
                 <th scope="row">{s.plan.name}</th>
-                <td>{s.monthlyCents === null ? 'sur demande' : euros(s.monthlyCents)}</td>
+                <td>{s.monthlyCents === null ? 'bientôt disponible' : euros(s.monthlyCents)}</td>
                 <td>{s.yearlyMonthlyCents === null ? '—' : euros(s.yearlyMonthlyCents)}</td>
                 <td>{s.postsPerMonth}</td>
               </tr>

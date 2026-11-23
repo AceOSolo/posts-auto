@@ -25,7 +25,7 @@ const BLOCS: readonly { id: string; titre: string; points: readonly string[] }[]
     titre: 'Les accès à Rostra',
     points: [
       'Connexion par lien à usage unique, ou avec un compte Google ou Microsoft.',
-      'Double authentification disponible.',
+      'Double authentification obligatoire pour les propriétaires et les administrateurs, disponible pour tous.',
       'Rôles par espace : propriétaire, administrateur, éditeur, contributeur, lecteur.',
       'Isolation des clients appliquée dans la base de données.',
     ],
@@ -46,7 +46,7 @@ const BLOCS: readonly { id: string; titre: string; points: readonly string[] }[]
     points: [
       'La rédaction est confiée à Claude (Anthropic, États-Unis), sous clauses contractuelles types : vos textes ne servent pas à entraîner ses modèles.',
       'Seul ce qui est utile à la rédaction est transmis, jamais vos jetons LinkedIn.',
-      'L’IA n’invente ni chiffre ni référence : un marqueur bloque la publication quand une information manque.',
+      'L’IA a pour consigne de ne rien inventer : quand une information manque, un marqueur bloque la publication. Elle peut se tromper : le contenu reste à relire.',
       'Les images générées par IA sont signalées, sur la page du post et dans le texte alternatif publié.',
     ],
   },
@@ -56,14 +56,14 @@ const FAQ: readonly FaqItem[] = [
   { q: 'Mes contenus servent-ils à entraîner une IA ?', a: 'Non. Les textes envoyés à Claude, le modèle d’Anthropic, ne servent pas à entraîner ses modèles.' },
   { q: 'Mes données quittent-elles l’Union européenne ?', a: 'Le service et la base de données sont hébergés dans l’UE. Certains sous-traitants, comme Anthropic pour la rédaction, traitent des données aux États-Unis sous clauses contractuelles types. La liste complète est publiée.' },
   { q: 'Que devient mon compte si je pars ?', a: 'Vous pouvez exporter vos données. Après résiliation, leur conservation et leur suppression suivent les durées indiquées dans la politique de confidentialité.' },
-  { q: 'Rostra est-il un produit de LinkedIn ?', a: 'Non. Rostra est un service indépendant édité par SimplX, qui utilise les interfaces officielles de LinkedIn. LinkedIn est une marque de LinkedIn Corporation.' },
+  { q: 'Rostra est-il un produit de LinkedIn ?', a: 'Non. Rostra est un service indépendant, qui utilise les interfaces officielles de LinkedIn. LinkedIn est une marque de LinkedIn Corporation.' },
 ];
 
 export default function TrustPage() {
   return (
     <main className="site-main vitrine">
       <JsonLd data={[breadcrumbSchema(appUrl(), 'Sécurité et RGPD', '/confiance'), faqSchema(FAQ)]} />
-      <PageIntro crumb="Sécurité et RGPD" title="Votre parole, vos comptes, vos données" lead="Publier au nom de quelqu’un demande de la confiance. Voici concrètement ce que Rostra fait pour la mériter, à transmettre à votre DSI ou à votre DPO." />
+      <PageIntro crumb="Sécurité et RGPD" title="Votre parole, vos comptes, vos données" lead="Les mesures de sécurité, de confidentialité et d’usage de l’IA de Rostra, point par point, pour votre DSI et votre DPO." />
 
       <section className="bloc" aria-labelledby="engagements">
         <div className="wrap">
@@ -92,6 +92,9 @@ export default function TrustPage() {
             </li>
             <li>
               <Link href="/sous-traitants">Liste des sous-traitants</Link>
+            </li>
+            <li>
+              <Link href="/accord-sous-traitance">Accord de sous-traitance (article 28 du RGPD)</Link>
             </li>
             <li>
               <Link href="/confidentialite">Politique de confidentialité</Link>

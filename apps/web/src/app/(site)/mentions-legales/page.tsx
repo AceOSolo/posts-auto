@@ -1,28 +1,26 @@
-import type { Metadata } from 'next';
-import { LegalPage, Todo } from '../legal.tsx';
+import { Champ, Editeur, LegalPage, legalMetadata } from '../legal.tsx';
 
-export const metadata: Metadata = { title: 'Mentions légales', robots: { index: true, follow: true } };
+export const generateMetadata = () => legalMetadata('Mentions légales', 'Éditeur, directeur de la publication, hébergeur et propriété intellectuelle du service Rostra.', '/mentions-legales');
 
-/** SIT-04 : mentions légales (LCEN, article 6). */
+/** SIT-04 : mentions légales (LCEN, article 6). Les valeurs viennent du back-office. */
 export default function LegalNoticePage() {
   return (
-    <LegalPage title="Mentions légales" updated="20 novembre 2026">
+    <LegalPage title="Mentions légales" updated="23 novembre 2026">
       <h2>Éditeur</h2>
       <p>
-        Le service Rostra est édité par SimplX, <Todo>forme juridique, capital social</Todo>, immatriculée au RCS de <Todo>ville</Todo> sous le numéro <Todo>SIREN</Todo>, dont
-        le siège est situé <Todo>adresse</Todo>. Numéro de TVA intracommunautaire : <Todo>numéro</Todo>.
+        Le service Rostra est édité par <Editeur />, <Champ k="forme_juridique" /> au capital de <Champ k="capital_social" />, immatriculée au RCS de <Champ k="rcs_ville" /> sous le numéro <Champ k="siren" />, dont le siège est situé <Champ k="adresse" />. Numéro de TVA
+        intracommunautaire : <Champ k="tva" />.
       </p>
       <p>
-        Directeur de la publication : <Todo>nom</Todo>. Contact : <Todo>adresse e-mail de contact</Todo>.
+        Directeur de la publication : <Champ k="directeur_publication" />. Contact : <Champ k="email_contact" />.
       </p>
       <h2>Hébergement</h2>
       <p>
-        Le service est hébergé dans l’Union européenne par <Todo>nom, adresse et téléphone de l’hébergeur</Todo>.
+        Le service est hébergé dans l’Union européenne par <Champ k="hebergeur_nom" />, <Champ k="hebergeur_adresse" />, téléphone : <Champ k="hebergeur_telephone" />.
       </p>
       <h2>Propriété intellectuelle</h2>
       <p>
-        Les textes, visuels et logiciels du site et du service sont la propriété de SimplX ou de ses concédants. Les contenus créés par les clients dans le service leur appartiennent
-        (voir les conditions d’utilisation).
+        Les textes, visuels et logiciels du site et du service sont la propriété de <Editeur /> ou de ses concédants. Les contenus créés par les clients dans le service leur appartiennent (voir les conditions d’utilisation).
       </p>
     </LegalPage>
   );

@@ -92,7 +92,7 @@ export function invitationMail(ctx: TemplateContext, url: string, workspaceName:
     `Invitation : posts LinkedIn de ${workspaceName}`,
     [
       `${inviterName ?? 'Un administrateur'} vous invite à rejoindre l’espace « ${workspaceName} », où sont préparés les posts LinkedIn de votre entreprise.`,
-      'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans validation.',
+      'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans votre accord.',
       'Ce lien de connexion est valable 15 minutes. Passé ce délai, demandez-en un nouveau sur la page de connexion, avec cette adresse e-mail.',
     ],
     { label: 'Rejoindre l’espace', url },

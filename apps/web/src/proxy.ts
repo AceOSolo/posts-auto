@@ -6,6 +6,12 @@
 import { type NextRequest, NextResponse } from 'next/server';
 
 export function proxy(request: NextRequest) {
+  // Version anglaise : la langue du document est connue dès le rendu serveur.
+  if (request.nextUrl.pathname === '/en') {
+    const headers = new Headers(request.headers);
+    headers.set('x-rostra-lang', 'en');
+    return NextResponse.next({ request: { headers } });
+  }
   const hasSession = Boolean(request.cookies.get('session')?.value || request.cookies.get('__Host-session')?.value);
   if (!hasSession) {
     // L'adresse de la page (paramètres du simulateur, message du formulaire) est conservée.
@@ -16,4 +22,4 @@ export function proxy(request: NextRequest) {
   return NextResponse.next();
 }
 
-export const config = { matcher: '/' };
+export const config = { matcher: ['/', '/en'] };

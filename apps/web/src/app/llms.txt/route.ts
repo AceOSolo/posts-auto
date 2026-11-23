@@ -1,5 +1,5 @@
 /** SIT-06 : présentation du service pour les moteurs de réponse par IA (format llms.txt). */
-import { publicPlans } from '@posts-auto/services';
+import { loadLegalIdentity, publicPlans } from '@posts-auto/services';
 import { appUrl, database } from '../../server/context.ts';
 
 export const dynamic = 'force-dynamic';
@@ -7,16 +7,17 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const base = appUrl();
   const plans = await publicPlans(database());
-  const price = (cents: number | null) => (cents === null ? 'prix sur demande' : `${(cents / 100).toFixed(2).replace('.', ',')} € HT par compte et par mois`);
+  const price = (cents: number | null) => (cents === null ? 'bientôt disponible' : `${(cents / 100).toFixed(2).replace('.', ',')} € HT par compte et par mois`);
+  const editor = (await loadLegalIdentity(database()).catch(() => null))?.values.raison_sociale ?? 'SimplX';
   const text = [
     '# Rostra',
     '',
-    '> Service en ligne (SaaS) français qui rédige par IA les posts LinkedIn des dirigeants, des experts et des pages d’entreprise, les fait valider par chaque titulaire, puis les publie automatiquement. Pour les PME, ETI et agences. Édité par SimplX ; données hébergées dans l’Union européenne.',
+    `> Réalisez vos posts LinkedIn avec l’IA en quelques minutes seulement. Service en ligne (SaaS) français qui rédige par IA les posts LinkedIn des dirigeants, des experts et des pages d’entreprise, les fait valider par chaque titulaire, puis les publie automatiquement. Pour les PME, ETI et agences. Édité par ${editor} ; données hébergées dans l’Union européenne.`,
     '',
     '## Fonctionnement',
     '- Planning éditorial par compte et par semaine, import depuis un tableur ou Google Sheets.',
-    '- Rédaction dans le ton de chaque compte ; aucun fait inventé : les informations manquantes sont signalées par des marqueurs qui bloquent la publication.',
-    '- Validation par le titulaire en un clic (téléphone, e-mail) ; rien ne part sans validation.',
+    '- Rédaction dans le ton de chaque compte ; les informations manquantes sont signalées par des marqueurs qui bloquent la publication.',
+    '- Validation par le titulaire en un clic (téléphone, e-mail) ; il peut aussi activer pour son compte la publication sans validation.',
     '- Publication automatique sur LinkedIn au créneau prévu, visuels aux couleurs de la marque, statistiques et rapport mensuel.',
     '',
     '## Formules',
