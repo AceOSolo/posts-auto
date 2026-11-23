@@ -128,7 +128,7 @@ export default async function GenerationPage({
       )}
 
       <section aria-labelledby="mois">
-        <h2 id="mois">{status.onTrial ? 'Pendant l’essai' : 'Ce mois-ci'}</h2>
+        <h2 id="mois">{status.onTrial ? 'Pendant l’essai' : status.sinceStart ? 'Dans cet espace' : 'Ce mois-ci'}</h2>
         <p>
           {status.month.countedPosts} post{status.month.countedPosts > 1 ? 's' : ''} rédigé{status.month.countedPosts > 1 ? 's' : ''}
           {status.quota.limit !== null && ` · il en reste ${status.quota.remaining} sur ${status.quota.limit}${status.sharedQuota ? ' pour toute l’organisation' : ''}`}

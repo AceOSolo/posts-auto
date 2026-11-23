@@ -77,6 +77,8 @@ export interface GenerationStatus {
   readonly quota: { readonly used: number; readonly limit: number | null; readonly remaining: number | null };
   /** Le plafond affiché est commun à tous les espaces de l'organisation (essai d'une agence). */
   readonly sharedQuota: boolean;
+  /** Le chiffre de l'espace depuis ses débuts, sans mention de l'essai de l'agence. */
+  readonly sinceStart: boolean;
 }
 
 interface ReportShape {
@@ -179,8 +181,11 @@ export async function generationStatus(db: Database, userId: string, workspaceId
     return { allowance: current, spaces: count.n, kind: org.kind };
   });
   // Essai à plusieurs espaces : le plafond est commun. Seul le propriétaire le lit, les autres voient leur espace.
-  const sharedQuota = (allowance.mode === 'trial' || allowance.mode === 'trial_over') && spaces > 1;
-  const quota = sharedQuota && role !== 'owner' ? { used: allowance.workspacePosts, limit: null, remaining: null } : { used: allowance.posts.used, limit: allowance.posts.limit, remaining: allowance.posts.remaining };
+  // Le contact d'un client d'agence ne lit jamais la formule ni l'essai de l'agence.
+  const orgWide = allowance.mode === 'trial' || allowance.mode === 'trial_over';
+  const sharedQuota = orgWide && spaces > 1;
+  const ownOnly = role !== 'owner' && (kind === 'agence' || sharedQuota);
+  const quota = ownOnly ? { used: allowance.workspacePosts, limit: null, remaining: null } : { used: allowance.posts.used, limit: allowance.posts.limit, remaining: allowance.posts.remaining };
   // Le contact d'un client d'agence ne reçoit pas le motif de facturation de l'agence.
   const visibleBlocker =
     blocker?.code === 'redaction_quota' && role !== 'owner' && kind === 'agence' ? { ...blocker, message: PAUSED_BY_AGENCY, action: 'Voir le planning', href: `/planning/${encodeURIComponent(workspaceId)}` } : blocker;
@@ -208,9 +213,10 @@ export async function generationStatus(db: Database, userId: string, workspaceId
       blocker: visibleBlocker,
       runs: runs.map(summarize),
       month: { countedPosts: allowance.workspacePosts },
-      onTrial: allowance.mode === 'trial',
+      onTrial: allowance.mode === 'trial' && !ownOnly,
       quota,
       sharedQuota: sharedQuota && role === 'owner',
+      sinceStart: ownOnly && orgWide,
     };
   });
 }
