@@ -12,6 +12,7 @@ import { aiPauseFor, allowanceForWorkspace, PAUSED_BY_AGENCY } from './allowance
 import { type BillingEvent } from './stripe.ts';
 import { applyBillingEvent, billingOverview, isManagedByAgency, paymentAlerts } from './subscriptions.ts';
 import { connectionLimit, notifyConnectionLimit, profileConnectionLimit, trialBanners } from './trial.ts';
+import { dueUsageAlerts } from './usage-alerts.ts';
 
 let db: Database;
 const NOW = new Date('2026-11-20T10:00:00Z');
@@ -98,6 +99,17 @@ describe('usage et facturation vus par un contact client (W2-06, W2-15)', () => 
     const { alpha, contact, ownerId } = await agency();
     expect(await generationStatus(db, contact, alpha, NOW)).toMatchObject({ onTrial: false, sinceStart: true, month: { countedPosts: 4 }, quota: { used: 4, limit: null, remaining: null }, sharedQuota: false });
     expect(await generationStatus(db, ownerId, alpha, NOW)).toMatchObject({ month: { countedPosts: 4 }, quota: { used: 6, limit: 10, remaining: 4 }, sharedQuota: true });
+  });
+
+  it('alerte de quota : chez une agence, au propriétaire seul, jamais au contact du client', async () => {
+    const { orgId, alpha, contact, ownerId } = await agency();
+    await createAccount(db, alpha);
+    await applyBillingEvent(db, subscription(orgId), NOW);
+    const before = await asSystem(db, (trx) => allowanceForWorkspace(trx, alpha, NOW));
+    await writePosts(alpha, Math.max(1, (before.posts.limit as number) - before.posts.used));
+    const alert = (await dueUsageAlerts(db, NOW)).find((candidate) => candidate.workspaceId === alpha);
+    expect(alert?.recipientIds).toContain(ownerId);
+    expect(alert?.recipientIds).not.toContain(contact);
   });
 
   it('limite atteinte : le blocage dit l’état de l’espace, sans la facturation de l’agence', async () => {

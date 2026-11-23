@@ -165,17 +165,17 @@ const useLink = (db: Database, tokenHash: string, now: Date) =>
 export async function confirmApprovalLink(db: Database, token: string, now: Date, shownStamp?: string): Promise<ApprovalOutcome> {
   const link = await loadLink(db, token, now, { includeUsed: true });
   if (link === null) return { ok: false, reason: 'lien_invalide' };
-  if (link.used_at !== null) {
-    const sameClick =
-      ['valide', 'en_publication', 'publie'].includes(link.status) &&
-      link.decided_by === link.user_id &&
-      link.decided_at !== null &&
-      Math.abs(now.getTime() - link.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
-    return sameClick ? { ok: true, departsNow: link.scheduled_at.getTime() <= now.getTime(), scheduledAt: link.scheduled_at } : { ok: false, reason: 'lien_invalide' };
-  }
+  // Double clic : le premier envoi a validé, et le lien n'est peut-être pas encore consommé.
+  const sameClick =
+    ['valide', 'en_publication', 'publie'].includes(link.status) &&
+    link.decided_by === link.user_id &&
+    link.decided_at !== null &&
+    Math.abs(now.getTime() - link.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
+  const alreadyDone: ApprovalOutcome = { ok: true, departsNow: link.scheduled_at.getTime() <= now.getTime(), scheduledAt: link.scheduled_at };
+  if (link.used_at !== null) return sameClick ? alreadyDone : { ok: false, reason: 'lien_invalide' };
   if (link.status !== 'a_valider') {
     await useLink(db, link.token_hash, now);
-    return { ok: false, reason: 'deja_traite' };
+    return sameClick ? alreadyDone : { ok: false, reason: 'deja_traite' };
   }
   // Passage à compléter : le lien reste valable pour valider une fois le texte terminé.
   if (link.has_blocking_markers !== false || link.first_comment_has_markers) return { ok: false, reason: 'a_completer' };

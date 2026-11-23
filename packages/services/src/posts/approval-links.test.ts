@@ -3,7 +3,7 @@ import { addMember, closeTestDatabase, createAccount, createOrganization, create
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashToken } from '../auth/auth.ts';
 import { approvalLinkMedia, confirmApprovalLink, createApprovalLink, previewApprovalLink } from './approval-links.ts';
-import { editPostText } from './post-actions.ts';
+import { decidePost, editPostText } from './post-actions.ts';
 import { setFirstComment } from './post-queries.ts';
 
 let db: Database;
@@ -52,6 +52,22 @@ describe('validation depuis l’e-mail (VAL-06, REC-14)', () => {
     expect(transitions).toHaveLength(1);
     expect(await confirmApprovalLink(db, token, new Date(NOW.getTime() + 120_000))).toEqual({ ok: false, reason: 'lien_invalide' });
     expect(await previewApprovalLink(db, token, NOW)).toBeNull();
+  });
+
+  it('second clic entre la validation et la consommation du lien : succès, rien n’est refait (A2-20)', async () => {
+    const postId = await newPost();
+    const token = await createApprovalLink(db, postId, holder, NOW);
+    await decidePost(db, holder, postId, { type: 'validate' }, NOW);
+    expect(await confirmApprovalLink(db, token, new Date(NOW.getTime() + 500))).toMatchObject({ ok: true });
+    const transitions = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select('to_status').where('post_id', '=', postId).where('to_status', '=', 'valide').execute());
+    expect(transitions).toHaveLength(1);
+  });
+
+  it('post validé par une autre personne : le lien répond « déjà traité »', async () => {
+    const postId = await newPost();
+    const token = await createApprovalLink(db, postId, holder, NOW);
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'valide', decided_by: editor, decided_at: NOW }).where('id', '=', postId).execute());
+    expect(await confirmApprovalLink(db, token, new Date(NOW.getTime() + 500))).toEqual({ ok: false, reason: 'deja_traite' });
   });
 
   it('deux confirmations simultanées : une seule validation, deux succès (A2-20)', async () => {
