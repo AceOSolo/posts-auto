@@ -1,6 +1,8 @@
 import { publicPlans, readSimulatorInput, simulatePrice } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import { SubmitButton } from '../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../components/submit-token.tsx';
 import { appUrl, database } from '../../../server/context.ts';
 import { requestDemoAction } from '../../(site)/site/actions.ts';
 
@@ -226,6 +228,7 @@ export default async function EnglishLandingPage({ searchParams }: { searchParam
           </p>
         )}
         <form action={requestDemoAction} className="stack">
+          <SubmitToken />
           <input type="hidden" name="langue" value="en" />
           <label>
             Name
@@ -258,9 +261,9 @@ export default async function EnglishLandingPage({ searchParams }: { searchParam
           <p className="hint">
             Your details are only used to contact you about this demo (<Link href="/confidentialite">privacy policy, in French</Link>).
           </p>
-          <button type="submit" className="primary">
+          <SubmitButton className="primary" pendingLabel="Sending…">
             Send my request
-          </button>
+          </SubmitButton>
         </form>
       </section>
     </main>

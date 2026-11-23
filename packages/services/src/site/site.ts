@@ -15,6 +15,7 @@ import { sql } from 'kysely';
 import { requirePlatformAdmin } from '../admin/platform.ts';
 import { normalizeEmail } from '../auth/auth.ts';
 import { RefusedError } from '../errors.ts';
+import { once } from '../guards.ts';
 import { ConsoleMailer, type Mailer } from '../mail/mailer.ts';
 
 export interface PublicPlan {
@@ -106,6 +107,8 @@ export interface DemoRequestInput {
   readonly message: string;
   /** Champ piège, invisible : rempli par les robots seulement. */
   readonly website: string;
+  /** Jeton d'envoi du formulaire : un double clic n'enregistre et ne transmet qu'une demande. */
+  readonly submission?: string | null;
 }
 
 export interface DemoNotifier {
@@ -169,23 +172,29 @@ export async function createDemoRequest(db: Database, notifier: DemoNotifier, in
   const parsed = Number.parseInt(input.accounts, 10);
   const accounts = Number.isInteger(parsed) && parsed >= 1 && parsed <= 10_000 ? parsed : null;
   const message = input.message.trim().slice(0, 2000) || null;
-  const id = await asSystem(db, async (trx) => {
-    if (ip !== undefined) {
-      const recent = await trx
-        .selectFrom('demo_requests')
-        .select(sql<number>`count(*)::int`.as('n'))
-        .where('requested_ip', '=', ip)
-        .where('created_at', '>', new Date(now.getTime() - 3_600_000))
+  let created = false;
+  const id = await asSystem(db, (trx) =>
+    once(trx, { id: null, owner: 'public' }, 'demande-demo', input.submission, { fullName, company, email, phone, accounts, message }, now, async () => {
+      if (ip !== undefined) {
+        const recent = await trx
+          .selectFrom('demo_requests')
+          .select(sql<number>`count(*)::int`.as('n'))
+          .where('requested_ip', '=', ip)
+          .where('created_at', '>', new Date(now.getTime() - 3_600_000))
+          .executeTakeFirstOrThrow();
+        if (recent.n >= DEMO_REQUESTS_PER_IP_PER_HOUR) throw new RefusedError('trop', 'Trop de demandes : réessayez plus tard.');
+      }
+      const row = await trx
+        .insertInto('demo_requests')
+        .values({ full_name: fullName, company, email, phone, accounts, message, requested_ip: ip ?? null, created_at: now })
+        .returning('id')
         .executeTakeFirstOrThrow();
-      if (recent.n >= DEMO_REQUESTS_PER_IP_PER_HOUR) throw new RefusedError('trop', 'Trop de demandes : réessayez plus tard.');
-    }
-    const row = await trx
-      .insertInto('demo_requests')
-      .values({ full_name: fullName, company, email, phone, accounts, message, requested_ip: ip ?? null, created_at: now })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    return row.id;
-  });
+      created = true;
+      return row.id;
+    }),
+  );
+  // Second envoi du même formulaire : la demande existe et a déjà été transmise.
+  if (!created) return id === '' ? null : id;
   try {
     await notifier.notify({ id, fullName, company, email, phone, accounts, message });
     await asSystem(db, (trx) => trx.updateTable('demo_requests').set({ forwarded_at: new Date() }).where('id', '=', id).execute());

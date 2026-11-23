@@ -15,7 +15,7 @@
 import { ModelError, PROMPT_VERSION, type PostBrief, type TextModel, extractLinks, renderBrief, writePost } from '@posts-auto/ai';
 import { type Assignment, type Subject, allocateSubjects, isoWeekNumber, lastCronOccurrence, parseCron } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, weekStartOf } from '@posts-auto/db';
-import { AI_HOLD_MINUTES, allowanceForWorkspace, workspaceNotSuspended } from '@posts-auto/services';
+import { AI_HOLD_MINUTES, allowanceForWorkspace, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
@@ -514,7 +514,7 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
         label: a.subject === null ? 'Créneau du rythme du compte' : (data.subjectInfo.get(subjectKey(a.subject))?.title ?? ''),
         accountName: nameOf(a.accountId),
         weekStart: weekStartOf(a.at, settings.calendar),
-        reason: allowance.reason ?? allowance.limitReason,
+        reason: allowance.memberReason,
       })),
     ],
     errors: clientErrors,
@@ -610,6 +610,8 @@ export async function dueWorkspaces(db: Database, now: Date): Promise<string[]> 
       ])
       .where('w.status', '=', 'active')
       .where(workspaceNotSuspended('w.id'))
+      // Essai terminé, résiliation, impayé : pas de rédaction, donc pas d'e-mail « sans nouveau post » à chaque passage.
+      .where(workspaceMayUseAi('w.id', now))
       .execute(),
   );
   const due: { id: string; rank: number; since: number }[] = [];
