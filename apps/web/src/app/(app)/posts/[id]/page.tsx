@@ -192,6 +192,7 @@ export default async function PostPage({
         {...(position >= 0 && {
           description: (
             <>
+              {new Set(queue.map((item) => item.workspaceId)).size > 1 && `${post.workspaceName} · `}
               Post {position + 1} sur {queue.length}
               {following !== undefined && (
                 <>

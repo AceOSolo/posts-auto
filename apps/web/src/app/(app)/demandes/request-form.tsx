@@ -7,17 +7,18 @@
  * qu'une fois la page active. Les champs remplis par l'IA sont marqués « pré-rempli » : la
  * personne les vérifie avant d'envoyer, rien n'est envoyé à sa place.
  */
-import { type FormEvent, type ReactNode, useEffect, useRef, useState, useTransition } from 'react';
+import { type FormEvent, type ReactNode, useActionState, useEffect, useRef, useState, useTransition } from 'react';
 import { DictationButton } from '../../../components/dictation-button.tsx';
 import { SubmitButton } from '../../../components/submit-button.tsx';
 import { photosProblem } from '../../../components/upload-limits.ts';
 import type { PrefillResult } from './actions.ts';
+import { EMPTY_REQUEST_STATE, type RequestFormState } from './request-form-state.ts';
 
 const MAX_PHOTOS = 9;
 
 interface Props {
   readonly accounts: readonly { readonly id: string; readonly name: string }[];
-  readonly action: (form: FormData) => Promise<void>;
+  readonly action: (state: RequestFormState, form: FormData) => Promise<RequestFormState>;
   readonly interpret: (rawText: string) => Promise<PrefillResult>;
   /** Jeton d'envoi, rendu par le serveur : un double clic ne crée qu'une demande. */
   readonly token: ReactNode;
@@ -29,6 +30,8 @@ function Prefilled({ on }: { on: boolean }) {
 
 export function RequestForm({ accounts, action, interpret, token }: Props) {
   const form = useRef<HTMLFormElement>(null);
+  const [state, formAction] = useActionState(action, EMPTY_REQUEST_STATE);
+  const saved = state.values;
   const [active, setActive] = useState(false);
   const [pending, startTransition] = useTransition();
   const [filled, setFilled] = useState<ReadonlySet<string>>(new Set());
@@ -87,10 +90,24 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
   };
 
   return (
-    <form ref={form} action={action} onSubmit={checkPhotos} className="stack">
+    <form
+      ref={form}
+      action={formAction}
+      onSubmit={checkPhotos}
+      onReset={(event) => {
+        // Demande refusée : tout ce qui a été saisi reste en place, photos comprises.
+        if (state.message !== null) event.preventDefault();
+      }}
+      className="stack"
+    >
       {token}
+      {state.message !== null && (
+        <p className="flash error" role="alert">
+          {state.message}
+        </p>
+      )}
       <label htmlFor="demande">Ce que vous voulez dire</label>
-      <textarea id="demande" name="demande" rows={5} required maxLength={5000} aria-describedby="demande-aide" />
+      <textarea id="demande" name="demande" rows={5} required maxLength={5000} aria-describedby="demande-aide" defaultValue={saved?.demande} />
       <DictationButton targetId="demande" />
       <p id="demande-aide" className="hint">
         Les faits, les chiffres, les noms : l’IA marquera [À COMPLÉTER] ce qui manque.
@@ -123,7 +140,8 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
         </legend>
         {accounts.map((a) => (
           <label key={a.id} className="check">
-            <input type="checkbox" name="comptes" value={a.id} /> {a.name}
+            {/* Un seul compte : il est déjà choisi. */}
+            <input type="checkbox" name="comptes" value={a.id} defaultChecked={saved !== null ? saved.comptes.includes(a.id) : accounts.length === 1} /> {a.name}
           </label>
         ))}
       </fieldset>
@@ -132,20 +150,20 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
           <label htmlFor="date">
             Date souhaitée <Prefilled on={filled.has('date')} />
           </label>
-          <input id="date" name="date" type="date" />
+          <input id="date" name="date" type="date" defaultValue={saved?.date} />
         </div>
         <div>
           <label htmlFor="heure">
             Heure <Prefilled on={filled.has('heure')} />
           </label>
-          <input id="heure" name="heure" type="time" step={300} />
+          <input id="heure" name="heure" type="time" step={300} defaultValue={saved?.heure} />
         </div>
       </div>
       <p className="hint">Sans date, le post prend le prochain créneau libre. Si le créneau souhaité est pris, il prend le plus proche après.</p>
       <label htmlFor="liens">
         Liens (un par ligne) <Prefilled on={filled.has('liens')} />
       </label>
-      <textarea id="liens" name="liens" rows={2} />
+      <textarea id="liens" name="liens" rows={2} defaultValue={saved?.liens} />
       <label htmlFor="photos">Photos (9 au plus ; la première est le visuel principal)</label>
       <input id="photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif" multiple onChange={() => setPhotoProblem(null)} />
       {photoProblem !== null && (

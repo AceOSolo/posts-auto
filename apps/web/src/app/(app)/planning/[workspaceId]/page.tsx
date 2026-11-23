@@ -1,5 +1,6 @@
 import { addDays } from '@posts-auto/core';
-import { NotFoundError, cellKey, generationStatus, getOnboarding, listWorkspaceAccounts, planningGrid } from '@posts-auto/services';
+import { asUser } from '@posts-auto/db';
+import { NotFoundError, aiPauseFor, canPropose, cellKey, generationStatus, getOnboarding, listWorkspaceAccounts, planningGrid, workspaceRole } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -45,17 +46,23 @@ export default async function PlanningPage({
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const [accounts, generation, onboarding] = await Promise.all([
+  const [accounts, generation, onboarding, aiPause, role] = await Promise.all([
     listWorkspaceAccounts(database(), userId, workspaceId),
     generationStatus(database(), userId, workspaceId, new Date()),
     getOnboarding(database(), userId, workspaceId),
+    aiPauseFor(database(), userId, workspaceId, new Date()),
+    asUser(database(), userId, (trx) => workspaceRole(trx, userId, workspaceId)),
   ]);
   const firstRow = grid.rows[0];
   const from = grid.weeks[0]?.weekStart ?? grid.currentWeek;
   const query = (start: string) => `?depuis=${start}${accountId ? `&compte=${accountId}` : ''}`;
-  const summary = generationSummary(generation);
+  // W2-14 : l'état réel de la rédaction, jamais la promesse d'un prochain passage qui n'aura pas lieu.
+  const quotaBlocker = generation.blocker?.code === 'redaction_quota' ? generation.blocker : null;
+  const summary = aiPause?.message ?? quotaBlocker?.message ?? generationSummary(generation);
+  const pauseLink = aiPause !== null && aiPause.action !== null && aiPause.href !== null ? { label: aiPause.action, href: aiPause.href } : null;
   // Seule l'administration programme la rédaction : le lien n'est proposé qu'à elle.
-  const draftingOff = generation.canConfigure && !generation.running && generation.requestedAt === null && !generation.autoGeneration;
+  const draftingOff = aiPause === null && quotaBlocker === null && generation.canConfigure && !generation.running && generation.requestedAt === null && !generation.autoGeneration;
+  const addSubjectHref = grid.canEdit && firstRow !== undefined ? `/planning/${workspaceId}/case?ligne=${encodeURIComponent(firstRow.key)}&semaine=${grid.currentWeek}` : null;
 
   // Sans compte LinkedIn, la grille n'a aucune ligne : on dit seulement quoi faire.
   if (grid.rows.length === 0) {
@@ -82,18 +89,23 @@ export default async function PlanningPage({
             <>
               {summary} <Link href={`/planning/${workspaceId}/redactions`}>Activer la rédaction</Link>
             </>
+          ) : pauseLink !== null ? (
+            <>
+              {summary} <Link href={pauseLink.href}>{pauseLink.label}</Link>
+            </>
           ) : (
             summary
           )
         }
         action={
-          grid.canEdit && firstRow !== undefined ? (
-            <Link href={`/planning/${workspaceId}/case?ligne=${encodeURIComponent(firstRow.key)}&semaine=${grid.currentWeek}`} className="button primary">
-              Ajouter un sujet
+          // W2-04 : demander un post précis est l'action directe de Créer, pour tous ceux qui proposent.
+          canPropose(role) ? (
+            <Link href={`/demandes/${workspaceId}`} className="button primary">
+              Demander un post
             </Link>
           ) : undefined
         }
-        menu={planningMenu(workspaceId, `/planning/${workspaceId}/export?depuis=${from}`, grid.canEdit)}
+        menu={planningMenu(workspaceId, `/planning/${workspaceId}/export?depuis=${from}`, grid.canEdit, addSubjectHref)}
       />
       <Flash code={message} />
       <NextStep onboarding={onboarding} />
