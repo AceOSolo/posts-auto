@@ -45,7 +45,15 @@ export interface MonthlyReportData {
   readonly published: number;
   readonly byAccount: readonly { readonly name: string; readonly published: number }[];
   readonly posts: readonly MonthlyPostRow[];
-  readonly totals: { readonly impressions: number; readonly reactions: number; readonly comments: number; readonly shares: number; readonly withStats: number };
+  readonly totals: {
+    readonly impressions: number;
+    readonly reactions: number;
+    readonly comments: number;
+    readonly shares: number;
+    readonly withStats: number;
+    /** Posts de profils dont LinkedIn ne fournit pas les statistiques (permission non demandée). */
+    readonly profilesUnavailable?: number;
+  };
   readonly followers: readonly { readonly name: string; readonly start: number; readonly end: number }[];
   readonly refusals: readonly { readonly reason: string; readonly count: number }[];
   readonly validated: number;
@@ -167,6 +175,7 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
       'v.body',
       sql<boolean>`exists (select 1 from post_media m where m.post_id = p.id)`.as('with_image'),
       sql<Record<string, number | null> | null>`(select to_jsonb(s) from post_stats s where s.post_id = p.id and s.available order by s.day_offset desc limit 1)`.as('stats'),
+      sql<boolean>`a.kind = 'profile' and exists (select 1 from post_stats s where s.post_id = p.id and not s.available) and not exists (select 1 from post_stats s where s.post_id = p.id and s.available)`.as('profile_stats_unavailable'),
       learningConsented('a').as('learning_allowed'),
     ])
     .where('p.workspace_id', '=', workspaceId)
@@ -238,7 +247,14 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
     published: posts.length,
     byAccount: [...byAccount.entries()].map(([name, published]) => ({ name, published })).sort((a, b) => b.published - a.published),
     posts,
-    totals: { impressions: sum('impressions'), reactions: sum('reactions'), comments: sum('comments'), shares: sum('shares'), withStats: withStats.length },
+    totals: {
+      impressions: sum('impressions'),
+      reactions: sum('reactions'),
+      comments: sum('comments'),
+      shares: sum('shares'),
+      withStats: withStats.length,
+      profilesUnavailable: rows.filter((r) => r.profile_stats_unavailable).length,
+    },
     followers: followers.map((f) => ({ name: f.display_name ?? 'Page', start: f.start, end: f.end })),
     refusals,
     validated: decisions.filter((d) => d.to_status === 'valide').length,
@@ -329,6 +345,9 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
     w.text(
       `Sur ${data.totals.withStats} post${data.totals.withStats > 1 ? 's' : ''} mesuré${data.totals.withStats > 1 ? 's' : ''} : ${nf(data.totals.impressions)} impressions, ${nf(data.totals.reactions)} réactions, ${nf(data.totals.comments)} commentaires, ${nf(data.totals.shares)} partages.`,
     );
+    if ((data.totals.profilesUnavailable ?? 0) > 0) w.text('Ces chiffres portent sur les pages : les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.');
+  } else if ((data.totals.profilesUnavailable ?? 0) > 0) {
+    w.text('Les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.');
   } else {
     w.text('Statistiques LinkedIn non disponibles pour ce mois (permission de lecture des statistiques non accordée, ou posts trop récents).');
   }

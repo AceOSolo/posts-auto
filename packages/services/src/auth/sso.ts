@@ -41,6 +41,15 @@ function claimsOf(idToken: unknown): Record<string, unknown> {
   return JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
 }
 
+/**
+ * Revendication booléenne : les fournisseurs l'envoient selon les cas en booléen, en texte
+ * (exemple de la documentation Google) ou en 0/1 (revendications facultatives Microsoft).
+ * Toute autre valeur vaut « non vérifié ».
+ */
+export function isTrueClaim(value: unknown): boolean {
+  return value === true || value === 1 || value === 'true' || value === 'True' || value === '1';
+}
+
 interface OidcConfig {
   readonly key: SsoProviderKey;
   readonly label: string;
@@ -115,7 +124,7 @@ export function googleProvider(clientId: string, clientSecret: string, fetchImpl
       authorizeEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
       tokenEndpoint: 'https://oauth2.googleapis.com/token',
       issuer: (c) => c['iss'] === 'https://accounts.google.com' || c['iss'] === 'accounts.google.com',
-      verifiedEmail: (c) => (c['email_verified'] === true && typeof c['email'] === 'string' ? c['email'] : null),
+      verifiedEmail: (c) => (isTrueClaim(c['email_verified']) && typeof c['email'] === 'string' ? c['email'] : null),
     },
     fetchImpl,
   );
@@ -132,7 +141,7 @@ export function microsoftProvider(clientId: string, clientSecret: string, fetchI
       tokenEndpoint: 'https://login.microsoftonline.com/common/oauth2/v2.0/token',
       issuer: (c) => typeof c['iss'] === 'string' && /^https:\/\/login\.microsoftonline\.com\/[0-9a-f-]{36}\/v2\.0$/.test(c['iss']),
       // Microsoft ne garantit l'adresse que si le domaine est vérifié par le client (xms_edov).
-      verifiedEmail: (c) => (c['xms_edov'] === true && typeof c['email'] === 'string' ? c['email'] : null),
+      verifiedEmail: (c) => (isTrueClaim(c['xms_edov']) && typeof c['email'] === 'string' ? c['email'] : null),
     },
     fetchImpl,
   );

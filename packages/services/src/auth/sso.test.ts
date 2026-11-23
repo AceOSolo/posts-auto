@@ -41,6 +41,22 @@ describe('connexion Google et Microsoft (ONB-01)', () => {
     expect((await plain.exchange({ code: 'c', codeVerifier: 'v', redirectUri: 'r' })).email).toBeNull();
   });
 
+  it.each([true, 'true', 'True', 1, '1'])('revendication de vérification acceptée sous la forme %j', async (value) => {
+    const iss = 'https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0';
+    const google = googleProvider('client-g', 's', tokenEndpoint({ iss: 'https://accounts.google.com', aud: 'client-g', exp: future, sub: '1', email: 'sso@exemple.fr', email_verified: value }));
+    const microsoft = microsoftProvider('client-m', 's', tokenEndpoint({ iss, aud: 'client-m', exp: future, sub: '2', email: 'sso@exemple.fr', xms_edov: value }));
+    expect((await google.exchange({ code: 'c', codeVerifier: 'v', redirectUri: 'r' })).email).toBe('sso@exemple.fr');
+    expect((await microsoft.exchange({ code: 'c', codeVerifier: 'v', redirectUri: 'r' })).email).toBe('sso@exemple.fr');
+  });
+
+  it.each([false, 'false', 0, '0', '', 'yes', 2, null, undefined, {}, []])('revendication %j : adresse non vérifiée', async (value) => {
+    const iss = 'https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0';
+    const google = googleProvider('client-g', 's', tokenEndpoint({ iss: 'https://accounts.google.com', aud: 'client-g', exp: future, sub: '1', email: 'sso@exemple.fr', email_verified: value }));
+    const microsoft = microsoftProvider('client-m', 's', tokenEndpoint({ iss, aud: 'client-m', exp: future, sub: '2', email: 'sso@exemple.fr', xms_edov: value }));
+    expect((await google.exchange({ code: 'c', codeVerifier: 'v', redirectUri: 'r' })).email).toBeNull();
+    expect((await microsoft.exchange({ code: 'c', codeVerifier: 'v', redirectUri: 'r' })).email).toBeNull();
+  });
+
   it('session ouverte pour un compte existant seulement', async () => {
     const outcome = await completeSsoLogin(db, { email: 'SSO@exemple.fr' }, new Date());
     expect(outcome.ok).toBe(true);

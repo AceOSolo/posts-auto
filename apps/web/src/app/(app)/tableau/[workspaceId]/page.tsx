@@ -128,7 +128,11 @@ export default async function DashboardPage({
       <section aria-labelledby="statistiques-titre" id="statistiques">
         <h2 id="statistiques-titre">Statistiques LinkedIn du mois</h2>
         {monthly.totals.withStats === 0 ? (
-          <p className="muted">Pas encore de statistiques ce mois-ci : elles arrivent quelques jours après la publication.</p>
+          <p className="muted">
+            {(monthly.totals.profilesUnavailable ?? 0) > 0
+              ? 'Les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.'
+              : 'Pas encore de statistiques ce mois-ci : elles arrivent quelques jours après la publication.'}
+          </p>
         ) : (
           <ul className="stat-tiles">
             <li>
@@ -145,6 +149,7 @@ export default async function DashboardPage({
             </li>
           </ul>
         )}
+        {monthly.totals.withStats > 0 && (monthly.totals.profilesUnavailable ?? 0) > 0 && <p className="hint">Ces chiffres portent sur les pages : les statistiques des profils ne sont pas disponibles pour le moment.</p>}
         {monthly.followers.map((f) => (
           <p key={f.name}>
             Abonnés de {f.name} : {f.start} → {f.end}

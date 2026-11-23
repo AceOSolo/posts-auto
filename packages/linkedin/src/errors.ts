@@ -136,6 +136,10 @@ export function describeForUser(error: LinkedInError): string {
     case 'permission':
       return 'LinkedIn refuse la publication : la personne connectée n’a plus les droits nécessaires sur ce compte ou cette page.';
     case 'invalid':
+      // La limite de 3 000 caractères peut compter l'échappement des caractères spéciaux.
+      if (error.code === 'FIELD_LENGTH_TOO_LONG' || /too long|exceeds? .*length|length .*exceed/i.test(error.message)) {
+        return 'Ce texte est trop long pour LinkedIn une fois mis en forme : raccourcissez-le, surtout s’il contient beaucoup de parenthèses ou de symboles.';
+      }
       return `LinkedIn a refusé le contenu du post${error.code ? ` (${error.code})` : ''} : vérifiez le texte et les images.`;
     case 'rate_limit':
       return 'LinkedIn limite temporairement le nombre de publications : nouvel essai plus tard.';
