@@ -32,8 +32,9 @@ export async function GET(request: Request) {
   if (userId === null) return Response.redirect(`${appUrl()}/connexion`, 303);
   if (pending === null || !sameState(pending.state, params.get('state') ?? '')) return back('/', 'connexion-expiree');
   const accounts = `/comptes/${pending.workspaceId}`;
-  // L'utilisateur a refusé sur LinkedIn (ex. error=user_cancelled_authorize).
-  if (params.has('error')) return back(accounts, 'connexion-annulee');
+  // Annulation par la personne (user_cancelled_*), ou refus de LinkedIn (permission non accordée…).
+  const refusal = params.get('error');
+  if (refusal !== null) return back(accounts, refusal.startsWith('user_cancelled') ? 'connexion-annulee' : 'linkedin-erreur');
 
   const oauth = linkedinOAuth();
   const cipher = tokenCipher();

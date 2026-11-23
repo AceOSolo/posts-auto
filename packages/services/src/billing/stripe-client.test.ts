@@ -1,12 +1,12 @@
 /** Client Stripe par l'API REST (FAC-01, FAC-02, FAC-05) et traduction des événements. */
 import { describe, expect, it } from 'vitest';
-import { BillingError, FakeBilling, StripeBilling, parseStripeEvent } from './stripe.ts';
+import { BillingError, FakeBilling, STRIPE_API_VERSION, StripeBilling, parseStripeEvent } from './stripe.ts';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 function stripe(handler: (url: string, init: RequestInit) => Response) {
-  const calls: { url: string; body: string }[] = [];
+  const calls: { url: string; body: string; version: string | null }[] = [];
   const impl = (async (input: string | URL, init: RequestInit = {}) => {
-    calls.push({ url: String(input), body: String(init.body ?? '') });
+    calls.push({ url: String(input), body: String(init.body ?? ''), version: new Headers(init.headers).get('stripe-version') });
     return handler(String(input), init);
   }) as unknown as typeof fetch;
   return { client: new StripeBilling({ secretKey: 'sk_test', fetch: impl }), calls };
@@ -19,7 +19,9 @@ describe('client Stripe', () => {
     const request = { customerId: 'cus_1', priceId: 'price_1', quantity: 3, successUrl: 'https://app/ok', cancelUrl: 'https://app/ko', metadata: { org_id: 'o' } };
     expect(await client.createCheckout({ ...request, mode: 'subscription' })).toEqual({ url: 'https://checkout.stripe.test/s' });
     const subscription = decodeURIComponent(calls[1]?.body ?? '');
-    expect(subscription).toContain('payment_method_types[1]=sepa_debit');
+    // Depuis la version 2026-09-30.endive, « payment_method_types » renvoie une erreur 400.
+    expect(subscription).toContain('allowed_payment_method_types[1]=sepa_debit');
+    expect(subscription).not.toMatch(/(^|&)payment_method_types/);
     expect(subscription).toContain('allow_promotion_codes=true');
     expect(subscription).toContain('automatic_tax[enabled]=true');
     expect(subscription).toContain('subscription_data[metadata][org_id]=o');
@@ -27,6 +29,7 @@ describe('client Stripe', () => {
     const pack = decodeURIComponent(calls[2]?.body ?? '');
     expect(pack).toContain('invoice_creation[enabled]=true');
     expect(pack).not.toContain('sepa_debit');
+    expect(calls.every((call) => call.version === STRIPE_API_VERSION)).toBe(true);
   });
 
   it('portail, quantité au prorata ou non, refus et panne', async () => {

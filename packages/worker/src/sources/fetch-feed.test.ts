@@ -78,8 +78,32 @@ describe('protection du réseau interne (SSRF)', () => {
     },
   );
 
-  it.each(['93.184.216.34', '172.32.0.1', '8.8.8.8', '2606:4700::1111'])('%s est autorisée', (address) => {
+  it.each([
+    '::ffff:7f00:1',
+    '::ffff:a9fe:a9fe',
+    '0:0:0:0:0:ffff:7f00:1',
+    '::FFFF:7F00:1',
+    '::7f00:1',
+    '0:0:0:0:0:0:0:1',
+    '64:ff9b::7f00:1',
+    '64:ff9b::a9fe:a9fe',
+    '2002:7f00:1::1',
+    '2002:a9fe:a9fe::1',
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    '2001:db8::1',
+    'fec0::1',
+    'fe80::1%eth0',
+    'pas-une-adresse',
+  ])('%s (notation détournée) est refusée', (address) => {
+    expect(isForbiddenAddress(address)).toBe(true);
+  });
+
+  it.each(['93.184.216.34', '172.32.0.1', '8.8.8.8', '2606:4700::1111', '::ffff:8.8.8.8', '::ffff:808:808', '64:ff9b::808:808', '2002:808:808::1'])('%s est autorisée', (address) => {
     expect(isForbiddenAddress(address)).toBe(false);
+  });
+
+  it.each(['http://[::ffff:7f00:1]/', 'http://[::ffff:a9fe:a9fe]/latest/meta-data', 'http://[64:ff9b::a9fe:a9fe]/', 'http://[2002:a9fe:a9fe::1]/', 'http://2130706433/', 'http://0x7f.0.0.1/'])('%s → refusée avant toute connexion', async (url) => {
+    await expect(fetchFeedText(url)).rejects.toThrow('Adresse interdite');
   });
 
   it.each([

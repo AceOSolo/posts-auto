@@ -50,6 +50,7 @@ export * from './billing/simulation.ts';
 export * from './billing/subscriptions.ts';
 export * from './billing/trial.ts';
 export * from './billing/usage-alerts.ts';
+export * from './config/production.ts';
 export * from './net/safe-fetch.ts';
 export * from './onboarding/brand-extraction.ts';
 export * from './onboarding/editorial-proposal.ts';

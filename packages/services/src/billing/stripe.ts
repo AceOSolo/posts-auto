@@ -72,6 +72,12 @@ export function formEncode(value: Record<string, unknown>, prefix = ''): string[
   return parts;
 }
 
+/**
+ * Version de l'API Stripe, fixée pour que le comportement ne dépende pas du réglage du compte.
+ * Le webhook se déclare avec la même version (docs/deploiement.md).
+ */
+export const STRIPE_API_VERSION = '2026-11-18.endive';
+
 export class StripeBilling implements BillingProvider {
   readonly name = 'stripe';
   readonly #secretKey: string;
@@ -85,7 +91,7 @@ export class StripeBilling implements BillingProvider {
   async #call(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
     const response = await this.#fetch(`https://api.stripe.com${path}`, {
       method,
-      headers: { Authorization: `Bearer ${this.#secretKey}`, ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }) },
+      headers: { Authorization: `Bearer ${this.#secretKey}`, 'Stripe-Version': STRIPE_API_VERSION, ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }) },
       ...(body && { body: formEncode(body).join('&') }),
       signal: AbortSignal.timeout(20_000),
     }).catch((error: unknown) => {
@@ -113,7 +119,7 @@ export class StripeBilling implements BillingProvider {
       cancel_url: request.cancelUrl,
       metadata: request.metadata,
       locale: 'fr',
-      payment_method_types: request.mode === 'subscription' ? ['card', 'sepa_debit'] : ['card'],
+      allowed_payment_method_types: request.mode === 'subscription' ? ['card', 'sepa_debit'] : ['card'],
       automatic_tax: { enabled: true },
       tax_id_collection: { enabled: true },
       billing_address_collection: 'required',

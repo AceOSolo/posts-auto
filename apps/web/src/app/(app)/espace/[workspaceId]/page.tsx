@@ -1,11 +1,10 @@
-import { listMembers } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
-import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
+import { membersOrNotFound } from '../../../../server/workspace-members.ts';
 import { changeRoleAction, inviteAction, removeMemberAction } from '../actions.ts';
 import styles from './membres.module.css';
 
@@ -32,7 +31,7 @@ export default async function WorkspaceSettingsPage({
   const { message, inviter, membre } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
-  const { members, canManage } = await listMembers(database(), userId, workspaceId);
+  const { members, canManage } = await membersOrNotFound(userId, workspaceId);
   if (members.length === 0 && !canManage) notFound();
   const inviteOpen = members.length <= 1 || inviter === '1';
 

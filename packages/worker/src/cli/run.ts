@@ -45,7 +45,7 @@ import {
   type LinkedInStats,
   LinkedInStatsClient,
 } from '@posts-auto/linkedin';
-import { type BillingProvider, FakeBilling, StripeBilling, mailerFromEnv } from '@posts-auto/services';
+import { type BillingProvider, FakeBilling, StripeBilling, assertProductionConfig, mailerFromEnv } from '@posts-auto/services';
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi, imageGeneratorFromEnv } from '@posts-auto/visuals';
 import { runTokenCheck } from '../accounts/token-check.ts';
 import { runBillingTick } from '../billing/billing-job.ts';
@@ -70,7 +70,8 @@ import { runVisualTick } from '../visuals/visual-job.ts';
 import { runAutoValidationTick } from '../validation/auto-validate.ts';
 
 const env = process.env;
-const log = (level: 'info' | 'error', event: string, details: Record<string, unknown> = {}) =>
+assertProductionConfig(env);
+const log =(level: 'info' | 'error', event: string, details: Record<string, unknown> = {}) =>
   console[level === 'error' ? 'error' : 'log'](JSON.stringify({ at: new Date().toISOString(), level, event, ...details }));
 
 const db = createDatabase(env['DATABASE_URL'] ?? DEFAULT_DATABASE_URL, { maxConnections: 4 });

@@ -1,11 +1,12 @@
-import { type AccountSummary, listDelegates, listMembers, listWorkspaceAccounts } from '@posts-auto/services';
+import { type AccountSummary, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
-import { database } from '../../../../server/context.ts';
+import { database, linkedinCommunityApi } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
+import { membersOrNotFound } from '../../../../server/workspace-members.ts';
 import { delegatesAction, pauseAction } from '../../espace/actions.ts';
 import { autoValidateAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
 import { AccountAvatar } from './account-avatar.tsx';
@@ -56,8 +57,8 @@ export default async function AccountsPage({
   const { message } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
+  const { members, canManage } = await membersOrNotFound(userId, workspaceId);
   const accounts = await listWorkspaceAccounts(database(), userId, workspaceId);
-  const { members, canManage } = await listMembers(database(), userId, workspaceId);
   const delegates = new Map(canManage ? await Promise.all(accounts.map(async (account) => [account.id, new Set(await listDelegates(database(), userId, account.id))] as const)) : []);
   const hasMine = accounts.some((account) => account.isMine && account.kind === 'profile');
 
@@ -68,11 +69,13 @@ export default async function AccountsPage({
         action={
           <div className={styles.headerActions}>
             {/* LNK-02 : une personne qui administre les pages sur LinkedIn les ajoute en une fois. */}
-            <form action={startPagesConnection.bind(null, workspaceId)}>
-              <button type="submit" {...(hasMine ? { className: 'primary' } : {})}>
-                Connecter des pages d’entreprise
-              </button>
-            </form>
+            {linkedinCommunityApi() && (
+              <form action={startPagesConnection.bind(null, workspaceId)}>
+                <button type="submit" {...(hasMine ? { className: 'primary' } : {})}>
+                  Connecter des pages d’entreprise
+                </button>
+              </form>
+            )}
             {!hasMine && (
               <Link href={`/comptes/${workspaceId}/connecter`} className="button primary">
                 Connecter mon profil LinkedIn

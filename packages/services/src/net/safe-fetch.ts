@@ -28,26 +28,61 @@ export class SafeFetchError extends Error {
   }
 }
 
-/** Adresse privée, locale, réservée ou de multidiffusion : jamais contactée. */
-export function isForbiddenAddress(address: string): boolean {
-  const v4 = address.startsWith('::ffff:') ? address.slice(7) : address;
-  if (isIP(v4) === 4) {
-    const [a = 0, b = 0] = v4.split('.').map(Number);
-    return (
-      a === 0 ||
-      a === 10 ||
-      a === 127 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) ||
-      (a === 192 && b === 0) ||
-      (a === 198 && (b === 18 || b === 19)) ||
-      a >= 224
-    );
+/** Plage IPv4 privée, locale, réservée ou de multidiffusion (d'après ses deux premiers octets). */
+function isForbiddenIpv4(a: number, b: number): boolean {
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  );
+}
+
+/** Les 16 octets d'une adresse IPv6, quelle que soit sa notation ; null si elle est invalide. */
+function ipv6Bytes(address: string): number[] | null {
+  const bare = address.split('%')[0] ?? '';
+  if (isIP(bare) !== 6) return null;
+  const lastColon = bare.lastIndexOf(':');
+  const tail = bare.slice(lastColon + 1);
+  let text = bare;
+  if (tail.includes('.')) {
+    const [a = 0, b = 0, c = 0, d = 0] = tail.split('.').map(Number);
+    text = `${bare.slice(0, lastColon + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
   }
-  const v6 = address.toLowerCase();
-  return v6 === '::' || v6 === '::1' || v6.startsWith('fc') || v6.startsWith('fd') || v6.startsWith('fe8') || v6.startsWith('fe9') || v6.startsWith('fea') || v6.startsWith('feb') || v6.startsWith('ff');
+  const groupsOf = (part: string | undefined) => (part === undefined || part === '' ? [] : part.split(':').map((group) => Number.parseInt(group, 16)));
+  const [head, rest] = text.split('::');
+  const left = groupsOf(head);
+  const right = groupsOf(rest);
+  const groups = [...left, ...new Array<number>(8 - left.length - right.length).fill(0), ...right];
+  return groups.flatMap((group) => [group >> 8, group & 0xff]);
+}
+
+/**
+ * Adresse privée, locale, réservée ou de multidiffusion : jamais contactée.
+ * En IPv6, seules les adresses publiques (2000::/3) passent, et une IPv4 embarquée
+ * (::ffff:0:0/96, NAT64, 6to4) est jugée comme l'IPv4 qu'elle désigne.
+ */
+export function isForbiddenAddress(address: string): boolean {
+  if (isIP(address) === 4) {
+    const [a = 0, b = 0] = address.split('.').map(Number);
+    return isForbiddenIpv4(a, b);
+  }
+  const bytes = ipv6Bytes(address);
+  if (bytes === null) return true;
+  const at = (index: number) => bytes[index] ?? 0;
+  const zeros = (from: number, to: number) => bytes.slice(from, to).every((byte) => byte === 0);
+  if (zeros(0, 10) && at(10) === 0xff && at(11) === 0xff) return isForbiddenIpv4(at(12), at(13));
+  if (at(0) === 0 && at(1) === 0x64 && at(2) === 0xff && at(3) === 0x9b && zeros(4, 12)) return isForbiddenIpv4(at(12), at(13));
+  if (at(0) === 0x20 && at(1) === 0x02) return isForbiddenIpv4(at(2), at(3));
+  // Teredo (2001::/32) et documentation (2001:db8::/32).
+  if (at(0) === 0x20 && at(1) === 0x01 && ((at(2) === 0 && at(3) === 0) || (at(2) === 0x0d && at(3) === 0xb8))) return true;
+  return (at(0) & 0xe0) !== 0x20;
 }
 
 type LookupCallback = (error: NodeJS.ErrnoException | null, address: string | { address: string; family: number }[], family?: number) => void;

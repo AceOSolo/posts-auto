@@ -1,11 +1,11 @@
 'use server';
 
 import { randomBytes } from 'node:crypto';
-import { PAGE_SCOPES, PROFILE_SCOPES } from '@posts-auto/linkedin';
+import { connectionScopes } from '@posts-auto/linkedin';
 import { ForbiddenError, NotFoundError, RefusedError, confirmPageConnection, disconnectAccount, setAutoValidate, setPublishMode } from '@posts-auto/services';
 import { cookies, headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
-import { database, linkedinOAuth, tokenCipher } from '../../../server/context.ts';
+import { database, linkedinCommunityApi, linkedinOAuth, tokenCipher } from '../../../server/context.ts';
 import { OAUTH_COOKIE, type OAuthState, encodeOAuthState } from '../../../server/oauth-state.ts';
 import { requireUserId } from '../../../server/session.ts';
 
@@ -21,7 +21,7 @@ export async function startConnection(workspaceId: string, formData: FormData): 
 
   const state = randomBytes(24).toString('base64url');
   await setOAuthCookie({ state, workspaceId, aiLearning: formData.get('apprentissage') === 'oui', mode: 'profile' });
-  redirect(oauth.authorizationUrl(state, PROFILE_SCOPES));
+  redirect(oauth.authorizationUrl(state, connectionScopes(linkedinCommunityApi())));
 }
 
 async function setOAuthCookie(value: OAuthState): Promise<void> {
@@ -39,11 +39,12 @@ async function setOAuthCookie(value: OAuthState): Promise<void> {
 export async function startPagesConnection(workspaceId: string): Promise<void> {
   if (!UUID.test(workspaceId)) notFound();
   await requireUserId();
+  if (!linkedinCommunityApi()) redirect(`/comptes/${workspaceId}?message=pages-indisponibles`);
   const oauth = linkedinOAuth();
   if (oauth === null || tokenCipher() === null) redirect(`/comptes/${workspaceId}?message=connexion-non-configuree`);
   const state = randomBytes(24).toString('base64url');
   await setOAuthCookie({ state, workspaceId, aiLearning: false, mode: 'pages' });
-  redirect(oauth.authorizationUrl(state, PAGE_SCOPES));
+  redirect(oauth.authorizationUrl(state, connectionScopes(true)));
 }
 
 /** LNK-02 : pages cochées, ajoutées à l'espace. */

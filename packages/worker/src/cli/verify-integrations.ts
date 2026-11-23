@@ -6,6 +6,7 @@
  */
 import { verifyAnthropicModel } from '@posts-auto/ai';
 import { DEFAULT_DATABASE_URL, asSystem, createDatabase } from '@posts-auto/db';
+import { STRIPE_API_VERSION, checkProductionConfig } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { TokenCipher } from '../secrets/token-cipher.ts';
 
@@ -34,6 +35,11 @@ const appUrl = (env['APP_URL'] ?? '').replace(/\/$/, '');
 const db = createDatabase(env['DATABASE_URL'] ?? DEFAULT_DATABASE_URL, { maxConnections: 1 });
 
 try {
+  // --- Garde de production : service simulé, clé manquante ou clé de test ---
+  const production = checkProductionConfig(env);
+  for (const error of production.errors) ko('Configuration de production', error);
+  for (const warning of production.warnings) skip('Configuration de production', warning);
+
   // --- Application ---
   if (!appUrl.startsWith('https://')) ko('APP_URL en https', appUrl || 'APP_URL absente');
   else
@@ -104,6 +110,8 @@ try {
         const price = await getJson(`https://api.stripe.com/v1/prices/${encodeURIComponent(id)}`, headers);
         if (price.status !== 200) throw new Error(`prix ${id} introuvable chez Stripe`);
         if (price.body['active'] !== true) throw new Error(`prix ${id} inactif chez Stripe`);
+        // Prix affichés hors taxes : sans ce réglage, Stripe peut prélever la TVA sur le montant affiché.
+        if (price.body['tax_behavior'] !== 'exclusive') throw new Error(`prix ${id} : régler le comportement fiscal sur « hors taxes » (exclusive)`);
       }
       return `${ids.length} prix vérifiés`;
     });
@@ -111,9 +119,10 @@ try {
     else
       await check('Stripe : webhook déclaré', async () => {
         const hooks = await getJson('https://api.stripe.com/v1/webhook_endpoints?limit=100', headers);
-        const endpoint = ((hooks.body['data'] as { url?: string; status?: string; enabled_events?: string[] }[] | undefined) ?? []).find((h) => h.url === `${appUrl}/api/stripe/webhook`);
+        const endpoint = ((hooks.body['data'] as { url?: string; status?: string; api_version?: string | null; enabled_events?: string[] }[] | undefined) ?? []).find((h) => h.url === `${appUrl}/api/stripe/webhook`);
         if (endpoint === undefined) throw new Error(`aucun webhook vers ${appUrl}/api/stripe/webhook`);
         if (endpoint.status !== 'enabled') throw new Error('webhook désactivé');
+        if (endpoint.api_version !== STRIPE_API_VERSION) throw new Error(`webhook à déclarer avec la version d’API ${STRIPE_API_VERSION}`);
         const needed = ['checkout.session.completed', 'customer.subscription.created', 'customer.subscription.updated', 'customer.subscription.deleted', 'invoice.paid', 'invoice.payment_failed'];
         const events = endpoint.enabled_events ?? [];
         const missing = events.includes('*') ? [] : needed.filter((e) => !events.includes(e));

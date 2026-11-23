@@ -1,10 +1,11 @@
-import { CHAT_EVENTS, CHAT_PROVIDERS, SUPPORT_MAX_HOURS, getTeamChat, listMembers, listSupportGrants } from '@posts-auto/services';
+import { CHAT_EVENTS, CHAT_PROVIDERS, SUPPORT_MAX_HOURS, getTeamChat, listSupportGrants } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
 import { PageHeader } from '../../../../../components/page-header.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
+import { membersOrNotFound } from '../../../../../server/workspace-members.ts';
 import { grantSupportAction, removeTeamChatAction, revokeSupportAction, saveTeamChatAction, testTeamChatAction } from '../../actions.ts';
 
 export const metadata: Metadata = { title: 'Intégrations et support' };
@@ -25,7 +26,7 @@ export default async function IntegrationsPage({
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
   const db = database();
-  const { members, canManage } = await listMembers(db, userId, workspaceId);
+  const { members, canManage } = await membersOrNotFound(userId, workspaceId);
   if (members.length === 0 && !canManage) notFound();
   if (!canManage) {
     return (

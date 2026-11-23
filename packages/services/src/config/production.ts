@@ -1,0 +1,88 @@
+/**
+ * Garde de mise en production : un serveur public ne démarre jamais avec un service simulé
+ * ou sans une clé indispensable. Sinon, un client pourrait s'abonner sans payer, voir un post
+ * « publié » qui n'existe pas, ou ne jamais recevoir son lien de connexion.
+ *
+ * Un build lancé sur la machine (localhost : tests, intégration continue) n'est pas concerné.
+ * Le paiement n'est pas obligatoire au démarrage : sans Stripe, les formules restent
+ * « Bientôt disponible », ce qui permet un pilote avant l'ouverture commerciale.
+ */
+type Env = Readonly<Record<string, string | undefined>>;
+
+const SIMULATED_MODES = ['LINKEDIN_MODE', 'AI_MODE', 'IMAGE_MODE', 'BILLING_MODE', 'SSO_MODE', 'CANVA_MODE'] as const;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+export interface ProductionConfigReport {
+  readonly errors: readonly string[];
+  readonly warnings: readonly string[];
+}
+
+const filled = (env: Env, key: string) => (env[key] ?? '').trim() !== '';
+
+/** Vrai pour un serveur en production joignable ailleurs que sur la machine elle-même. */
+export function isPublicDeployment(env: Env): boolean {
+  if (env['NODE_ENV'] !== 'production') return false;
+  if (!filled(env, 'APP_URL')) return true;
+  try {
+    return !LOCAL_HOSTS.has(new URL(env['APP_URL'] as string).hostname);
+  } catch {
+    return true;
+  }
+}
+
+export function checkProductionConfig(env: Env): ProductionConfigReport {
+  if (!isPublicDeployment(env)) return { errors: [], warnings: [] };
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  const require = (key: string, effect: string) => {
+    if (!filled(env, key)) errors.push(`${key} manquante : ${effect}`);
+  };
+
+  if (!filled(env, 'APP_URL')) errors.push('APP_URL manquante : les liens envoyés par e-mail seraient faux');
+  else {
+    let protocol = '';
+    try {
+      protocol = new URL(env['APP_URL'] as string).protocol;
+    } catch {
+      errors.push('APP_URL invalide');
+    }
+    if (protocol !== '' && protocol !== 'https:') errors.push('APP_URL doit commencer par https://');
+  }
+
+  for (const key of SIMULATED_MODES) {
+    if (env[key] === 'fake') errors.push(`${key}=fake interdit en production : ce service serait simulé pour de vrais clients`);
+  }
+
+  require('TOKEN_ENCRYPTION_KEY_ID', 'les jetons LinkedIn ne peuvent pas être chiffrés');
+  if (!/^[^:,\s]+:\S+/.test((env['TOKEN_ENCRYPTION_KEYS'] ?? '').trim())) errors.push('TOKEN_ENCRYPTION_KEYS manquante ou incomplète : les jetons LinkedIn ne peuvent pas être chiffrés');
+
+  require('LINKEDIN_CLIENT_ID', 'aucun compte LinkedIn ne peut se connecter');
+  require('LINKEDIN_CLIENT_SECRET', 'aucun compte LinkedIn ne peut se connecter');
+
+  if (env['AI_MODE'] !== 'fake' && env['AI_MODE'] !== 'anthropic') errors.push('AI_MODE doit valoir « anthropic » : sans cela, la rédaction est à l’arrêt');
+  require('ANTHROPIC_API_KEY', 'la rédaction est à l’arrêt');
+
+  require('BREVO_API_KEY', 'aucun e-mail ne part, liens de connexion compris');
+  require('MAIL_FROM', 'aucun e-mail ne part, liens de connexion compris');
+
+  if (env['IMAGE_MODE'] === 'higgsfield') {
+    require('HIGGSFIELD_API_KEY_ID', 'aucune image ne peut être générée');
+    require('HIGGSFIELD_API_KEY_SECRET', 'aucune image ne peut être générée');
+  }
+
+  if (!filled(env, 'STRIPE_SECRET_KEY')) warnings.push('Stripe non configuré : les formules restent indisponibles à la souscription');
+  else {
+    require('STRIPE_WEBHOOK_SECRET', 'un paiement encaissé n’activerait pas l’abonnement');
+    if (env['STRIPE_SECRET_KEY']?.startsWith('sk_test_')) warnings.push('Clé Stripe de test : aucun paiement réel n’est encaissé');
+  }
+  if (!filled(env, 'SUPPORT_EMAIL')) warnings.push('SUPPORT_EMAIL absente : les signalements de contenu ne sont pas reçus');
+
+  return { errors, warnings };
+}
+
+/** À appeler au démarrage du web et des tâches de fond : lève une erreur si la configuration est dangereuse. */
+export function assertProductionConfig(env: Env, warn: (message: string) => void = (message) => console.warn(JSON.stringify({ level: 'warn', event: 'configuration', message }))): void {
+  const { errors, warnings } = checkProductionConfig(env);
+  for (const message of warnings) warn(message);
+  if (errors.length > 0) throw new Error(`Démarrage refusé, configuration de production incomplète :\n- ${errors.join('\n- ')}`);
+}

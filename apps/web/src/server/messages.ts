@@ -23,6 +23,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   'connexion-non-configuree': { tone: 'error', text: 'La connexion à LinkedIn n’est pas encore configurée sur ce serveur.' },
   'consentement-requis': { tone: 'error', text: 'Cochez la case d’accord pour connecter votre profil.' },
   'linkedin-erreur': { tone: 'error', text: 'LinkedIn a refusé la connexion. Réessayez dans quelques minutes.' },
+  'pages-indisponibles': { tone: 'error', text: 'La connexion des pages d’entreprise n’est pas encore ouverte. Vous pouvez connecter votre profil.' },
   account_in_other_workspace: { tone: 'error', text: 'Ce profil LinkedIn est déjà connecté dans un autre espace.' },
   publication_non_autorisee: { tone: 'error', text: 'La permission de publier n’a pas été accordée sur LinkedIn : la connexion est annulée.' },
   invite: { tone: 'success', text: 'Invitation envoyée : la personne a reçu un lien de connexion.' },

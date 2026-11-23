@@ -320,7 +320,7 @@ try {
     (goodHook.headers.get('location') ?? '').includes('messagerie-reliee') && linkedHtml.includes('Reliée à Slack') && !linkedHtml.includes(hookSecret),
     `HTTP ${goodHook.status} → ${goodHook.headers.get('location') ?? ''}`,
   );
-  const removedHook = await submitForm(`/espace/${workspaceId}`, alexis, 'Retirer la messagerie', {});
+  const removedHook = await submitForm(integrationsPath, alexis, 'Retirer la messagerie', {});
   check('messagerie retirée', (removedHook.headers.get('location') ?? '').includes('messagerie-retiree'), `HTTP ${removedHook.status}`);
 
   // EDI-01 à EDI-05 : ligne éditoriale et fiche du compte.
@@ -383,7 +383,7 @@ try {
 
   // Déclinaison d'un article en idées : formulaire proposé ; adresse interne refusée sans appel à l'IA.
   const ideasHtml = (await (await get(`/idees/${workspaceId}`, claire)).text()).replace(/<!-- -->/g, '');
-  check('idées : « Décliner un article en idées » proposé', ideasHtml.includes('Décliner un article en idées') && ideasHtml.includes('Tirer trois idées de l’article'));
+  check('idées : « Décliner un article » proposé', ideasHtml.includes('Décliner un article') && ideasHtml.includes('Tirer trois idées de l’article'));
   const repurposed = await submitForm(`/idees/${workspaceId}`, claire, 'Tirer trois idées', { article: 'http://127.0.0.1/blog' });
   check('déclinaison : adresse interne refusée', (repurposed.headers.get('location') ?? '').includes('site_illisible'), `HTTP ${repurposed.status} → ${repurposed.headers.get('location') ?? ''}`);
 
@@ -635,7 +635,7 @@ try {
     const newHome = (await (await get('/', newSession)).text()).replace(/<!-- -->/g, '');
     check('indicateur « prêt à publier » sur « Mes posts » (ONB-08)', newHome.includes('prêt à publier à 1 sur 5') && newHome.includes('Continuer le démarrage'));
     check('pas d’indicateur pour l’espace déjà en place', !(await (await get('/', alexis)).text()).includes('Continuer le démarrage'));
-    check('bandeau d’essai gratuit : 14 jours, 0 post sur 10, 0 compte sur 3 (ONB-06)', /Essai gratuit<\/strong> · 14 jours restants · 0 post rédigé sur 10 · 0 compte LinkedIn sur 3/.test(newHome));
+    check('rappel d’essai gratuit : 14 jours, 0 post sur 10, 0 compte sur 3 (ONB-06)', newHome.includes('Essai gratuit : 14 jours restants') && newHome.includes('0 post sur 10, 0 compte LinkedIn sur 3.'));
     check('pas de bandeau d’essai pour Secutop', !(await (await get('/', alexis)).text()).includes('Essai gratuit'));
     check('le nouveau client ne voit pas l’espace de démonstration', (await get(`/planning/${workspaceId}`, newSession)).status === 404);
     // ONB-04 : ligne éditoriale proposée par l'IA, à relire avant d'enregistrer.
@@ -710,7 +710,8 @@ try {
     if (agencyOutcome?.ok) {
       const agencySession = agencyOutcome.session.sessionToken;
       const clientsPath = `/espaces/${agencyOutcome.workspaceId}`;
-      check('agence : lien « Clients » et liste des espaces', (await (await get('/', agencySession)).text()).includes(`href="${clientsPath}"`) && (await (await get(clientsPath, agencySession)).text()).includes('Premier client'));
+      // L'onglet « Clients » est rangé dans Paramètres : il s'affiche sur les pages de cette rubrique.
+      check('agence : onglet « Clients » et liste des espaces', (await (await get(`/abonnement/${agencyOutcome.workspaceId}`, agencySession)).text()).includes(`href="${clientsPath}"`) && (await (await get(clientsPath, agencySession)).text()).includes('Premier client'));
       const newClient = await submitForm(clientsPath, agencySession, 'Créer l’espace du client', { nom: 'Boulangerie Démo' });
       const clientAt = newClient.headers.get('location') ?? '';
       check('agence : espace d’un nouveau client créé, assistant de démarrage ouvert', /\/demarrage\/[0-9a-f-]{36}\?message=espace-cree/.test(clientAt), `HTTP ${newClient.status} → ${clientAt}`);
@@ -738,7 +739,7 @@ try {
   }
 
   // SEC-04 : double authentification.
-  check('administrateur : bandeau « double authentification à activer avant le… »', (await (await get('/', alexis)).text()).includes('obligatoire pour votre rôle'));
+  check('administrateur : rappel « double authentification à activer avant le… »', (await (await get('/', alexis)).text()).includes('Obligatoire pour votre rôle, à activer avant le'));
   const started = await submitForm('/securite', claire, 'Activer la double authentification', {});
   const setupHtml = (await (await get('/securite', claire)).text()).replace(/<!-- -->/g, '');
   const totpSecret = /data-secret="([A-Z2-7]+)"/.exec(setupHtml)?.[1] ?? '';
@@ -876,7 +877,7 @@ try {
   check('ADM-02 : session du support ouverte au nom du client, bandeau affiché', (opened.headers.get('location') ?? '').includes(`/tableau/${workspaceId}`) && supportHome.includes('Session du support'), `HTTP ${opened.status}`);
   const supportTrail = await asSystem(db, (trx) => trx.selectFrom('audit_log').select('action').where('workspace_id', '=', workspaceId).where('action', 'like', 'support.%').execute());
   check('ADM-02 : accord et ouverture inscrits au journal d’audit du client', supportTrail.some((r) => r.action === 'support.acces_accorde') && supportTrail.some((r) => r.action === 'support.session_ouverte'));
-  await submitForm(`/espace/${workspaceId}`, alexis, 'Retirer l’accès', {});
+  await submitForm(integrationsPath, alexis, 'Retirer l’accès', {});
   check('ADM-02 : accès retiré, la session du support est fermée', (await get(`/tableau/${workspaceId}`, supportSession)).status === 307);
 
   // REC-01 : une personne d'un autre client ne voit ni le post ni l'image.

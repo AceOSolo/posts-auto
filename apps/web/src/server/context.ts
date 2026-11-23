@@ -56,6 +56,14 @@ export function linkedinPages(): LinkedInPages {
 }
 
 /**
+ * Vrai quand l'application LinkedIn a obtenu la Community Management API
+ * (LINKEDIN_COMMUNITY_API=true) : connexion des pages et permissions associées.
+ */
+export function linkedinCommunityApi(): boolean {
+  return process.env['LINKEDIN_MODE'] === 'fake' || process.env['LINKEDIN_COMMUNITY_API'] === 'true';
+}
+
+/**
  * Paiement (FAC-01) : Stripe (STRIPE_SECRET_KEY), ou simulé (BILLING_MODE=fake : aucune
  * somme n'est prélevée). Null tant que rien n'est configuré.
  */
