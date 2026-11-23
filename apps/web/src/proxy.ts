@@ -1,19 +1,36 @@
 /**
- * SIT-01 : à la racine, le site vitrine pour les visiteurs, « Mes posts » pour les personnes
- * connectées. Sans cookie de session, « / » affiche /site (même adresse, pour le
- * référencement) ; avec un cookie, l'application vérifie la session comme d'habitude.
+ * Avant chaque page :
+ * - SEC-06 : politique de sécurité du contenu, avec un nonce propre à la requête, que Next.js
+ *   pose sur ses scripts. Médias, exports et supervision gardent leurs propres en-têtes ;
+ * - SIT-01 : à la racine, le site vitrine pour les visiteurs, « Mes posts » pour les personnes
+ *   connectées. Sans cookie de session, « / » affiche /site (même adresse, pour le
+ *   référencement) ; avec un cookie, l'application vérifie la session comme d'habitude.
  */
+import { contentSecurityPolicy, isPageRoute } from '@posts-auto/core';
 import { type NextRequest, NextResponse } from 'next/server';
 
 export function proxy(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+  if (!isPageRoute(pathname)) return NextResponse.next();
+
+  const nonce = Buffer.from(crypto.randomUUID()).toString('base64');
+  const policy = contentSecurityPolicy(nonce, { development: process.env.NODE_ENV === 'development' });
+  const headers = new Headers(request.headers);
+  headers.set('x-nonce', nonce);
+  headers.set('Content-Security-Policy', policy);
+
   const hasSession = Boolean(request.cookies.get('session')?.value || request.cookies.get('__Host-session')?.value);
-  if (!hasSession) {
+  let response: NextResponse;
+  if (pathname === '/' && !hasSession) {
     // L'adresse de la page (paramètres du simulateur, message du formulaire) est conservée.
     const target = request.nextUrl.clone();
     target.pathname = '/site';
-    return NextResponse.rewrite(target);
+    response = NextResponse.rewrite(target, { request: { headers } });
+  } else {
+    response = NextResponse.next({ request: { headers } });
   }
-  return NextResponse.next();
+  response.headers.set('Content-Security-Policy', policy);
+  return response;
 }
 
-export const config = { matcher: '/' };
+export const config = { matcher: ['/((?!api/|_next/static|_next/image|favicon\\.ico|fonts/|marque/).*)'] };

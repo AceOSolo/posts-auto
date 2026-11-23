@@ -56,6 +56,28 @@ export interface LinkedInHttpClientOptions {
   readonly fetch?: typeof fetch;
   readonly timeoutMs?: number;
   readonly baseUrl?: string;
+  /** Attente maximale du traitement d'un média par LinkedIn. */
+  readonly mediaWaitMs?: number;
+  /** Pour les tests. */
+  readonly sleep?: (ms: number) => Promise<void>;
+}
+
+/** Intervalle entre deux lectures de l'état d'un média. */
+const MEDIA_POLL_MS = 1_500;
+const MEDIA_WAIT_MS = 45_000;
+const MEDIA_STATUS_TIMEOUT_MS = 5_000;
+/** État illisible (un jeton de profil ne peut pas relire ses images) : court délai de traitement. */
+const UNVERIFIABLE_MEDIA_PAUSE_MS = 3_000;
+
+/**
+ * Un post créé alors que son média est encore en traitement peut être refusé en 4xx : ce refus
+ * n'est pas définitif, le post n'existe pas et un nouvel essai réussira.
+ */
+function retryIfMediaNotReady(error: unknown): unknown {
+  if (!(error instanceof LinkedInError) || error.kind !== 'invalid') return error;
+  const detail = `${error.code ?? ''} ${error.message}`;
+  if (!/media|image|document|asset/i.test(detail) || !/process|not.?ready|not.?available|unavailable|waiting|pending/i.test(detail)) return error;
+  return new LinkedInError({ kind: 'conflict', phase: 'post_create', outcome: 'not_created', status: error.status, code: error.code, message: 'Média encore en cours de traitement chez LinkedIn', cause: error });
 }
 
 export class LinkedInHttpClient implements LinkedInPublisher {
@@ -63,6 +85,8 @@ export class LinkedInHttpClient implements LinkedInPublisher {
   readonly #fetch: typeof fetch;
   readonly #timeoutMs: number;
   readonly #baseUrl: string;
+  readonly #mediaWaitMs: number;
+  readonly #sleep: (ms: number) => Promise<void>;
 
   constructor(options: LinkedInHttpClientOptions) {
     if (!/^\d{6}$/.test(options.apiVersion)) throw new Error('apiVersion doit être au format AAAAMM');
@@ -70,6 +94,8 @@ export class LinkedInHttpClient implements LinkedInPublisher {
     this.#fetch = options.fetch ?? globalThis.fetch;
     this.#timeoutMs = options.timeoutMs ?? 30_000;
     this.#baseUrl = options.baseUrl ?? LINKEDIN_API_BASE;
+    this.#mediaWaitMs = options.mediaWaitMs ?? MEDIA_WAIT_MS;
+    this.#sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
   }
 
   async publish(accessToken: string, request: PublishRequest): Promise<PublishedPost> {
@@ -79,6 +105,11 @@ export class LinkedInHttpClient implements LinkedInPublisher {
       const id = await this.#uploadImage(accessToken, request.authorUrn, image);
       imageIds.push(image.altText === undefined ? { id } : { id, altText: image.altText });
     }
+    // L'API Images ne laisse pas un jeton de profil (w_member_social) relire son image.
+    if (imageIds.length > 0 && request.authorUrn.startsWith('urn:li:person:')) await this.#sleep(UNVERIFIABLE_MEDIA_PAUSE_MS);
+    else await this.#awaitMedia(accessToken, 'images', imageIds.map((image) => image.id));
+    const documentId = request.document === undefined ? null : await this.#uploadDocument(accessToken, request.authorUrn, request.document.bytes);
+    if (documentId !== null) await this.#awaitMedia(accessToken, 'documents', [documentId]);
 
     const body: Record<string, unknown> = {
       author: request.authorUrn,
@@ -90,12 +121,15 @@ export class LinkedInHttpClient implements LinkedInPublisher {
     };
     if (imageIds.length === 1) body['content'] = { media: imageIds[0] };
     if (imageIds.length > 1) body['content'] = { multiImage: { images: imageIds } };
-    if (request.document !== undefined) body['content'] = { media: { id: await this.#uploadDocument(accessToken, request.authorUrn, request.document.bytes), title: request.document.title.slice(0, 200) } };
+    if (request.document !== undefined && documentId !== null) body['content'] = { media: { id: documentId, title: request.document.title.slice(0, 200) } };
 
+    const hasMedia = imageIds.length > 0 || documentId !== null;
     const response = await this.#call('post_create', `${this.#baseUrl}/posts`, {
       method: 'POST',
       headers: this.#headers(accessToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(body),
+    }).catch((error: unknown) => {
+      throw hasMedia ? retryIfMediaNotReady(error) : error;
     });
     const postUrn = response.headers.get('x-restli-id');
     if (postUrn === null || !postUrn.startsWith('urn:li:')) {
@@ -118,6 +152,40 @@ export class LinkedInHttpClient implements LinkedInPublisher {
       headers: this.#headers(accessToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ actor: request.actorUrn, object: request.postUrn, message: { text: request.text } }),
     });
+  }
+
+  /**
+   * Attend que LinkedIn ait fini de traiter les médias (AVAILABLE). Si un état est illisible,
+   * on laisse un court délai et la création du post tranche : cette lecture ne bloque jamais.
+   * L'attente est bornée pour tout le post, afin de rester sous le verrou d'envoi (15 min).
+   */
+  async #awaitMedia(accessToken: string, resource: 'images' | 'documents', urns: readonly string[]): Promise<void> {
+    const deadline = Date.now() + this.#mediaWaitMs;
+    let paused = false;
+    for (const urn of urns) {
+      for (;;) {
+        let status: unknown;
+        try {
+          const response = await this.#call('image_upload', `${this.#baseUrl}/${resource}/${encodeURIComponent(urn)}`, { headers: this.#headers(accessToken, {}) }, MEDIA_STATUS_TIMEOUT_MS);
+          status = ((await response.json()) as { status?: unknown }).status;
+        } catch {
+          status = undefined;
+        }
+        if (status === 'AVAILABLE') break;
+        if (status === 'PROCESSING_FAILED') {
+          throw new LinkedInError({ kind: 'invalid', phase: 'image_upload', outcome: 'not_created', code: 'PROCESSING_FAILED', message: 'LinkedIn n’a pas pu traiter ce média' });
+        }
+        if (status !== 'PROCESSING' && status !== 'WAITING_UPLOAD') {
+          if (!paused) await this.#sleep(UNVERIFIABLE_MEDIA_PAUSE_MS);
+          paused = true;
+          break;
+        }
+        if (Date.now() >= deadline) {
+          throw new LinkedInError({ kind: 'server', phase: 'image_upload', outcome: 'not_created', code: 'MEDIA_PROCESSING', message: 'Média encore en cours de traitement chez LinkedIn' });
+        }
+        await this.#sleep(MEDIA_POLL_MS);
+      }
+    }
   }
 
   /** VIS-10 : POST /rest/documents?action=initializeUpload, puis envoi du PDF. */
@@ -169,10 +237,10 @@ export class LinkedInHttpClient implements LinkedInPublisher {
     };
   }
 
-  async #call(phase: LinkedInPhase, url: string, init: RequestInit): Promise<Response> {
+  async #call(phase: LinkedInPhase, url: string, init: RequestInit, timeoutMs: number = this.#timeoutMs): Promise<Response> {
     let response: Response;
     try {
-      response = await this.#fetch(url, { ...init, signal: AbortSignal.timeout(this.#timeoutMs) });
+      response = await this.#fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (error) {
       throw errorFromNetwork(phase, error);
     }

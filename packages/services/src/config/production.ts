@@ -7,6 +7,8 @@
  * Le paiement n'est pas obligatoire au démarrage : sans Stripe, les formules restent
  * « Bientôt disponible », ce qui permet un pilote avant l'ouverture commerciale.
  */
+import { type Kysely, sql } from 'kysely';
+
 type Env = Readonly<Record<string, string | undefined>>;
 
 const SIMULATED_MODES = ['LINKEDIN_MODE', 'AI_MODE', 'IMAGE_MODE', 'BILLING_MODE', 'SSO_MODE', 'CANVA_MODE'] as const;
@@ -68,6 +70,7 @@ export function checkProductionConfig(env: Env): ProductionConfigReport {
   if (env['IMAGE_MODE'] === 'higgsfield') {
     require('HIGGSFIELD_API_KEY_ID', 'aucune image ne peut être générée');
     require('HIGGSFIELD_API_KEY_SECRET', 'aucune image ne peut être générée');
+    if (!(Number.parseFloat(env['HIGGSFIELD_COST_USD'] ?? '') > 0)) warnings.push('HIGGSFIELD_COST_USD absent : le coût des images serait compté à zéro dans le suivi des marges');
   }
 
   if (!filled(env, 'STRIPE_SECRET_KEY')) warnings.push('Stripe non configuré : les formules restent indisponibles à la souscription');
@@ -78,6 +81,23 @@ export function checkProductionConfig(env: Env): ProductionConfigReport {
   if (!filled(env, 'SUPPORT_EMAIL')) warnings.push('SUPPORT_EMAIL absente : les signalements de contenu ne sont pas reçus');
 
   return { errors, warnings };
+}
+
+/** Connexion à la base avec un compte qui contournerait le cloisonnement des clients. */
+export class UnsafeDatabaseRoleError extends Error {
+  override readonly name = 'UnsafeDatabaseRoleError';
+}
+
+/**
+ * En production, l'application se connecte avec un compte sans privilège : une requête qui
+ * oublierait `asUser` ou `asSystem` échoue au lieu de lire les données de tous les clients.
+ */
+export async function assertLeastPrivilegeDatabase(db: Kysely<any>, env: Env): Promise<void> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (!isPublicDeployment(env)) return;
+  const { rows } = await sql<{ privileged: boolean }>`select (rolsuper or rolbypassrls) as privileged from pg_roles where rolname = session_user`.execute(db);
+  if (rows[0]?.privileged !== false) {
+    throw new UnsafeDatabaseRoleError('Démarrage refusé : DATABASE_URL utilise un compte superutilisateur. Utiliser le compte applicatif (APP_DB_USER), voir docs/deploiement.md.');
+  }
 }
 
 /** À appeler au démarrage du web et des tâches de fond : lève une erreur si la configuration est dangereuse. */

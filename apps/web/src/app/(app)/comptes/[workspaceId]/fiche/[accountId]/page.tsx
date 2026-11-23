@@ -156,7 +156,9 @@ export default async function AccountProfilePage({
 
       <section aria-labelledby="moments-titre" id="moments">
         <h2 id="moments-titre">Meilleurs moments pour publier</h2>
-        {moments.groups.length === 0 ? (
+        {moments.statsUnavailable ? (
+          <p className="muted">Les statistiques LinkedIn de ce profil ne sont pas disponibles pour le moment.</p>
+        ) : moments.groups.length === 0 ? (
           <p className="muted">
             Pas encore assez de posts mesurés pour conseiller un moment : {moments.measured} sur {moments.needed} (statistiques LinkedIn relevées une semaine après la publication, sur les six
             derniers mois).

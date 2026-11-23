@@ -27,7 +27,7 @@ function fakeServer(...handlers: Handler[]) {
     if (handler === undefined) throw new Error(`Appel inattendu : ${call.method} ${call.url}`);
     return typeof handler === 'function' ? handler(call) : handler;
   }) as typeof fetch;
-  return { calls, client: new LinkedInHttpClient({ apiVersion: '202610', fetch: fetchImpl }) };
+  return { calls, client: new LinkedInHttpClient({ apiVersion: '202610', fetch: fetchImpl, sleep: async () => {}, mediaWaitMs: 50 }) };
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -105,6 +105,69 @@ describe('publication d’un post', () => {
       expect((await failureOf(client.publish('TOKEN', bad))).kind).toBe('invalid');
     }
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('traitement des médias par LinkedIn', () => {
+  const pageRequest = (images = 1) => ({ ...request(images), authorUrn: 'urn:li:organization:42' });
+  const documentRequest = () => ({ ...request(), document: { bytes: new Uint8Array([1]), title: 'Carrousel' } });
+  const initDocument = () => json(200, { value: { uploadUrl: 'https://upload.example/doc', document: 'urn:li:document:DOC1' } });
+
+  it('page : attend que l’image soit disponible avant de créer le post', async () => {
+    const { calls, client } = fakeServer(initUpload(1), uploaded, json(200, { status: 'PROCESSING' }), json(200, { status: 'AVAILABLE' }), () => created('urn:li:share:9'));
+    await client.publish('TOKEN', pageRequest());
+    expect(calls[2]).toMatchObject({ method: 'GET', url: 'https://api.linkedin.com/rest/images/urn%3Ali%3Aimage%3AIMG1' });
+    expect(calls[4]).toMatchObject({ method: 'POST', url: 'https://api.linkedin.com/rest/posts' });
+  });
+
+  it('document : attend qu’il soit disponible avant de créer le post', async () => {
+    const { calls, client } = fakeServer(initDocument(), uploaded, json(200, { status: 'WAITING_UPLOAD' }), json(200, { status: 'AVAILABLE' }), () => created('urn:li:share:10'));
+    await client.publish('TOKEN', documentRequest());
+    expect(calls[2]?.url).toBe('https://api.linkedin.com/rest/documents/urn%3Ali%3Adocument%3ADOC1');
+    expect(calls[4]?.body).toMatchObject({ content: { media: { id: 'urn:li:document:DOC1', title: 'Carrousel' } } });
+  });
+
+  it('profil : ne tente pas de relire l’image, interdit à son jeton', async () => {
+    const { calls, client } = fakeServer(initUpload(1), uploaded, () => created('urn:li:share:11'));
+    await client.publish('TOKEN', request(1));
+    expect(calls.filter((c) => c.method === 'GET')).toHaveLength(0);
+  });
+
+  it('état illisible (403) : la publication continue', async () => {
+    const { calls, client } = fakeServer(initDocument(), uploaded, json(403, { message: 'forbidden' }), () => created('urn:li:share:12'));
+    await expect(client.publish('TOKEN', documentRequest())).resolves.toMatchObject({ postUrn: 'urn:li:share:12' });
+    expect(calls).toHaveLength(4);
+  });
+
+  it('traitement en échec : refus définitif, aucun post créé', async () => {
+    const { calls, client } = fakeServer(initUpload(1), uploaded, json(200, { status: 'PROCESSING_FAILED' }));
+    expect(await failureOf(client.publish('TOKEN', pageRequest()))).toMatchObject({ kind: 'invalid', code: 'PROCESSING_FAILED', outcome: 'not_created', retryable: false });
+    expect(calls).toHaveLength(3);
+  });
+
+  it('traitement trop long : nouvel essai possible, aucun post créé', async () => {
+    const processing = () => json(200, { status: 'PROCESSING' });
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('initializeUpload')) return initUpload(1);
+      if (init?.method === 'PUT') return uploaded();
+      if (url.includes('/rest/images/')) return processing();
+      throw new Error(`Appel inattendu : ${url}`);
+    }) as typeof fetch;
+    const client = new LinkedInHttpClient({ apiVersion: '202610', fetch: fetchImpl, sleep: async () => {}, mediaWaitMs: 0 });
+    expect(await failureOf(client.publish('TOKEN', pageRequest()))).toMatchObject({ kind: 'server', outcome: 'not_created', retryable: true });
+  });
+
+  it('refus 4xx de la création car le média n’est pas prêt : nouvel essai', async () => {
+    const { client } = fakeServer(initUpload(1), uploaded, () => json(422, { message: 'Image asset is still processing', code: 'INVALID_CONTENT' }));
+    expect(await failureOf(client.publish('TOKEN', request(1)))).toMatchObject({ kind: 'conflict', outcome: 'not_created', retryable: true, status: 422 });
+  });
+
+  it('un autre refus 4xx avec image reste définitif', async () => {
+    const { client } = fakeServer(initUpload(1), uploaded, () => json(422, { message: 'Commentary is too long', code: 'FIELD_LENGTH_TOO_LONG' }));
+    const error = await failureOf(client.publish('TOKEN', request(1)));
+    expect(error).toMatchObject({ kind: 'invalid', retryable: false });
+    expect(describeForUser(error)).toMatch(/trop long/);
   });
 });
 

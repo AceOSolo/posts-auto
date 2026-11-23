@@ -13,7 +13,9 @@
  * - Veille : toutes les heures, nouveaux articles des flux RSS des espaces (GEN-09).
  * - Apprentissage : chaque jour, préférences des titulaires tirées de leurs corrections (EDI-06).
  * - Rendez-vous récurrents : chaque jour, occurrences des 60 prochains jours (EDI-08).
+ * - Battement : toutes les minutes, lu par /sante pour voir un worker ou une publication à l'arrêt.
  * - Statistiques LinkedIn : toutes les 6 heures, à J+1, J+7 et J+30 ; abonnés des pages (SUI-03).
+ *   Profils : indisponibles tant que la conservation à 48 h n'est pas tranchée.
  * - Bilan du mois : enseignements (SUI-04) et rapport PDF par e-mail (SUI-05), en début de mois.
  * - Facturation : toutes les heures (quantités, relances d'impayé, alertes de quota, FAC-02 à FAC-06).
  * - Visuels à refaire : toutes les minutes (VIS-13). Les visuels des nouveaux posts sont
@@ -45,7 +47,7 @@ import {
   type LinkedInStats,
   LinkedInStatsClient,
 } from '@posts-auto/linkedin';
-import { type BillingProvider, FakeBilling, StripeBilling, assertProductionConfig, mailerFromEnv } from '@posts-auto/services';
+import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleError, assertLeastPrivilegeDatabase, assertProductionConfig, mailerFromEnv, recordHeartbeat } from '@posts-auto/services';
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi, imageGeneratorFromEnv } from '@posts-auto/visuals';
 import { runTokenCheck } from '../accounts/token-check.ts';
 import { runBillingTick } from '../billing/billing-job.ts';
@@ -75,12 +77,21 @@ const log =(level: 'info' | 'error', event: string, details: Record<string, unkn
   console[level === 'error' ? 'error' : 'log'](JSON.stringify({ at: new Date().toISOString(), level, event, ...details }));
 
 const db = createDatabase(env['DATABASE_URL'] ?? DEFAULT_DATABASE_URL, { maxConnections: 4 });
+try {
+  await assertLeastPrivilegeDatabase(db, env);
+} catch (error) {
+  if (error instanceof UnsafeDatabaseRoleError) throw error;
+  // Base momentanément injoignable : les tâches réessaient et /sante signale la panne.
+  log('error', 'demarrage.base_injoignable');
+}
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const media = new FileMediaStore(env['MEDIA_ROOT'] ?? path.join(repoRoot, '.media'));
 const cipher = TokenCipher.fromEnv(env);
 const fake = env['LINKEDIN_MODE'] === 'fake';
 const linkedin: LinkedInPublisher = fake ? new FakeLinkedIn() : new LinkedInHttpClient({ apiVersion: env['LINKEDIN_API_VERSION'] ?? '202610' });
-const linkedinStats: LinkedInStats = fake ? new FakeLinkedInStats() : new LinkedInStatsClient({ apiVersion: env['LINKEDIN_API_VERSION'] ?? '202610' });
+const linkedinStats: LinkedInStats = fake
+  ? new FakeLinkedInStats()
+  : new LinkedInStatsClient({ apiVersion: env['LINKEDIN_API_VERSION'] ?? '202610', onDenied: (status, resource) => log('error', 'linkedin.statistiques_refusees', { status, ressource: resource }) });
 const appUrl = (env['APP_URL'] ?? 'http://localhost:3000').replace(/\/$/, '');
 const redirectUri = `${appUrl}/comptes/connecter/retour`;
 const mailer = mailerFromEnv(env);
@@ -117,7 +128,17 @@ if (!aiReady) log('error', 'ia_non_configuree', { effet: 'rédaction, demandes, 
 const scheduler = startScheduler(
   [
     { name: 'validation-auto', intervalMs: 60_000, run: () => runAutoValidationTick({ db }) },
-    { name: 'publication', intervalMs: 60_000, run: () => runPublicationTick({ db, linkedin, media, cipher }) },
+    // Battements lus par /sante : le premier dit que la boucle tourne, le second que la publication aboutit.
+    { name: 'battement', intervalMs: 60_000, run: () => recordHeartbeat(db, 'worker') },
+    {
+      name: 'publication',
+      intervalMs: 60_000,
+      run: async () => {
+        const result = await runPublicationTick({ db, linkedin, media, cipher });
+        await recordHeartbeat(db, 'publication');
+        return result;
+      },
+    },
     { name: 'replanification', intervalMs: 15 * 60_000, run: () => runRescheduleTick({ db }) },
     { name: 'connexions', intervalMs: 24 * 3_600_000, run: () => runTokenCheck({ db, oauth, cipher }) },
     { name: 'rappels', intervalMs: 15 * 60_000, run: () => runValidationReminders({ db }) },
@@ -134,7 +155,7 @@ const scheduler = startScheduler(
         ]
       : []),
     { name: 'facturation', intervalMs: 60 * 60_000, run: () => runBillingTick({ db, provider: billing, media }) },
-    { name: 'statistiques', intervalMs: 6 * 3_600_000, run: () => runStatsTick({ db, stats: linkedinStats, cipher }) },
+    { name: 'statistiques', intervalMs: 6 * 3_600_000, run: () => runStatsTick({ db, stats: linkedinStats, cipher, memberStats: fake ? 'simulated' : 'unavailable' }) },
     { name: 'bilan-mensuel', intervalMs: 6 * 3_600_000, run: () => runMonthlyTick({ db }) },
     { name: 'veille', intervalMs: 60 * 60_000, run: () => runSourcesTick({ db }) },
     { name: 'evenements', intervalMs: 24 * 3_600_000, run: async () => ({ crees: await materializeRecurringEvents(db, new Date()) }) },
