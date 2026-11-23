@@ -125,6 +125,12 @@ export function errorFromNetwork(phase: LinkedInPhase, error: unknown): LinkedIn
   });
 }
 
+/** Un fichier du post n'existe plus : un nouvel essai échouerait de la même façon. */
+export const MEDIA_MISSING_CODE = 'MEDIA_NOT_FOUND';
+export const MEDIA_MISSING_MESSAGE = 'Une image de ce post est introuvable : retirez-la ou remplacez-la, puis réessayez la publication.';
+/** Le stockage des images ne répond pas : LinkedIn n'y est pour rien, un nouvel essai a du sens. */
+export const MEDIA_UNAVAILABLE_CODE = 'MEDIA_UNAVAILABLE';
+
 /** Les quotas de LinkedIn repartent à minuit UTC : premier essai utile après une limite d'appels. */
 export function afterRateLimitReset(at: Date): Date {
   return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1, 0, 5));
@@ -132,6 +138,7 @@ export function afterRateLimitReset(at: Date): Date {
 
 /** Les essais rapprochés sont épuisés, mais le post repartira seul : c'est ce que dit le message. */
 export function describeRecovery(error: LinkedInError): string {
+  if (error.code === MEDIA_UNAVAILABLE_CODE) return 'Les images de ce post sont momentanément inaccessibles : il repartira seul dès leur retour.';
   switch (error.kind) {
     case 'rate_limit':
       return 'LinkedIn limite temporairement les publications de ce compte : le post repartira seul après la remise à zéro de la limite.';
@@ -145,6 +152,7 @@ export function describeRecovery(error: LinkedInError): string {
 /** Plus aucun essai automatique n'est prévu : le message dit ce qu'il reste à faire. */
 export function describeFinalFailure(error: LinkedInError): string {
   if (error.outcome === 'unknown' || !error.retryable) return describeForUser(error);
+  if (error.code === MEDIA_UNAVAILABLE_CODE) return 'Les images de ce post sont restées inaccessibles : le post n’est pas parti. Utilisez « Réessayer la publication ».';
   return error.kind === 'rate_limit'
     ? 'LinkedIn limite encore les publications de ce compte : le post n’est pas parti. Utilisez « Réessayer la publication » un peu plus tard.'
     : 'LinkedIn est resté indisponible : le post n’est pas parti. Utilisez « Réessayer la publication ».';
@@ -155,6 +163,8 @@ export function describeForUser(error: LinkedInError): string {
   if (error.outcome === 'unknown') {
     return 'Publication incertaine : LinkedIn n’a pas confirmé la création du post. Vérifiez sur LinkedIn avant de réessayer, pour éviter un doublon.';
   }
+  if (error.code === MEDIA_MISSING_CODE) return MEDIA_MISSING_MESSAGE;
+  if (error.code === MEDIA_UNAVAILABLE_CODE) return 'Les images de ce post sont momentanément inaccessibles : nouvel essai plus tard.';
   switch (error.kind) {
     case 'auth':
       return 'La connexion LinkedIn de ce compte a expiré ou a été révoquée : reconnectez le compte.';

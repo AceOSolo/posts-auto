@@ -17,7 +17,7 @@ import { canManageAccounts, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
-import { CONSENT_TEXT_VERSION, type TokenEncryptor } from './accounts.ts';
+import { CONSENT_TEXT_VERSION, type TokenEncryptor, relaunchAfterReconnect } from './accounts.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
 
 export const PAGE_CHOICE_MINUTES = 15;
@@ -154,12 +154,12 @@ export async function confirmPageConnection(
         .where('workspace_id', '<>', input.workspaceId)
         .executeTakeFirst();
       if (elsewhere !== undefined) throw new RefusedError('account_in_other_workspace', `La page « ${page.name} » est déjà connectée dans un autre espace (LNK-06).`);
-      const existing = await trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', input.workspaceId).where('external_urn', '=', page.urn).executeTakeFirst();
+      const existing = await trx.selectFrom('social_accounts').select(['id', 'status']).where('workspace_id', '=', input.workspaceId).where('external_urn', '=', page.urn).executeTakeFirst();
       if (existing === undefined) {
         const allowed = canConnectAccount(await trialStateForWorkspace(trx, input.workspaceId, now));
         if (!allowed.ok) throw new RefusedError(allowed.code, connectRefusalMessage(allowed.code));
       }
-      const values = { display_name: page.name, profile_url: page.vanityName ? `https://www.linkedin.com/company/${page.vanityName}/` : null, status: 'connected' as const };
+      const values = { display_name: page.name, profile_url: page.vanityName ? `https://www.linkedin.com/company/${page.vanityName}/` : null, status: existing?.status === 'paused' ? ('paused' as const) : ('connected' as const) };
       const accountId = existing
         ? (await trx.updateTable('social_accounts').set(values).where('id', '=', existing.id).returning('id').executeTakeFirstOrThrow()).id
         : (await trx.insertInto('social_accounts').values({ ...values, workspace_id: input.workspaceId, kind: 'page', external_urn: page.urn }).returning('id').executeTakeFirstOrThrow()).id;
@@ -192,6 +192,7 @@ export async function confirmPageConnection(
           .execute();
       }
       await trx.insertInto('account_profiles').values({ account_id: accountId, workspace_id: input.workspaceId, ...(await accountProfileDefaults(trx)) }).onConflict((oc) => oc.column('account_id').doNothing()).execute();
+      if (existing !== undefined) await relaunchAfterReconnect(trx, accountId, now);
       await audit(trx, { workspaceId: input.workspaceId, actorUserId: input.userId, action: existing ? 'page.reconnectee' : 'page.connectee', entity: 'social_account', entityId: accountId, details: { urn: page.urn }, at: now });
     }
     await trx.deleteFrom('page_connections').where('id', '=', pending.id).execute();

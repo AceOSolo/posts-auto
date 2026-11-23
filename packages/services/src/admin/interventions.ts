@@ -285,14 +285,14 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
       await trx.updateTable('posts').set(postponedRetry(slot)).where('id', '=', post.id).execute();
       await trx
         .insertInto('post_status_history')
-        .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: from, to_status: from, actor_kind: 'user', actor_user_id: adminId, reason: `Relance par le support : créneau repris, nouvel essai le ${slot.at.toISOString()}`, at: now })
+        .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: from, to_status: from, actor_kind: 'user', actor_user_id: adminId, reason: slot.outsideHours ? 'Relance par le support hors des plages de publication : nouvel essai au prochain créneau libre' : `Relance par le support : créneau repris, nouvel essai le ${slot.at.toISOString()}`, at: now })
         .execute();
       await adminAudit(trx, { orgId: post.org_id, workspaceId: post.workspace_id, adminId, action: 'support.publication_relancee', entity: 'post', entityId: post.id, details: { postponedTo: slot.at.toISOString() }, at: now });
       return { postponedTo: slot.at };
     }
     await trx
       .updateTable('posts')
-      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null, publish_resume_until: null, ...(slot.kind === 'now' && { scheduled_at: slot.at, week_start: slot.weekStart }) })
+      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null, publish_resume_until: null, last_error: null, ...(slot.kind === 'now' && { scheduled_at: slot.at, week_start: slot.weekStart }) })
       .where('id', '=', post.id)
       .execute();
     await trx

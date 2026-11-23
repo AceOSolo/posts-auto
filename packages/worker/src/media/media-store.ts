@@ -13,6 +13,14 @@ export interface MediaStore {
   remove(storageKey: string): Promise<void>;
 }
 
+/** Le fichier n'existe plus : à distinguer d'une panne du stockage, qu'un nouvel essai résout. */
+export class MediaNotFoundError extends Error {
+  override readonly name = 'MediaNotFoundError';
+  constructor(storageKey: string, options?: ErrorOptions) {
+    super(`Média introuvable : ${storageKey}`, options);
+  }
+}
+
 /** Clé de stockage : segments séparés par « / », sans « .. », sans chemin absolu. */
 const KEY_PATTERN = /^(?!.*\.\.)[\w-]+(?:\/[\w.-]+)*$/;
 
@@ -26,7 +34,7 @@ export class MemoryMediaStore implements MediaStore {
   async read(storageKey: string): Promise<Uint8Array> {
     assertStorageKey(storageKey);
     const bytes = this.#files.get(storageKey);
-    if (bytes === undefined) throw new Error(`Média introuvable : ${storageKey}`);
+    if (bytes === undefined) throw new MediaNotFoundError(storageKey);
     return bytes;
   }
 
@@ -56,7 +64,12 @@ export class FileMediaStore implements MediaStore {
   }
 
   async read(storageKey: string): Promise<Uint8Array> {
-    return readFile(this.#pathOf(storageKey));
+    try {
+      return await readFile(this.#pathOf(storageKey));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new MediaNotFoundError(storageKey, { cause: error });
+      throw error;
+    }
   }
 
   async write(storageKey: string, bytes: Uint8Array): Promise<void> {

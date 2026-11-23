@@ -16,6 +16,8 @@ import {
   type Actor,
   ALWAYS_BLOCKING_ACCOUNT_STATUSES,
   API_PUBLISHABLE_ACCOUNT_STATUSES,
+  LATE_GRACE_MINUTES,
+  PUBLISH_RECOVERY_WINDOW_HOURS,
   type PostCommand,
   type PostStatus,
   SLOT_OCCUPYING_STATUSES,
@@ -30,14 +32,16 @@ import {
   type LinkedInPublisher,
   type PublishImage,
   LinkedInError,
+  MEDIA_MISSING_CODE,
+  MEDIA_UNAVAILABLE_CODE,
   afterRateLimitReset,
   describeFinalFailure,
   describeForUser,
   describeRecovery,
 } from '@posts-auto/linkedin';
 import { createHmac } from 'node:crypto';
-import type { MediaStore } from '../media/media-store.ts';
-import { enqueueTeamChat, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
+import { type MediaStore, MediaNotFoundError } from '../media/media-store.ts';
+import { enqueueTeamChat, sendBackToValidation, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
 import { alertRecipients, deciders, notify } from '../notifications/recipients.ts';
 import { describeSlot } from '../scheduling/reschedule-job.ts';
 import type { TokenCipher } from '../secrets/token-cipher.ts';
@@ -45,10 +49,9 @@ import type { TokenCipher } from '../secrets/token-cipher.ts';
 /** PUB-04 : 3 nouvelles tentatives, à 1, 5 puis 15 minutes. */
 export const RETRY_DELAYS_MINUTES = [1, 5, 15] as const;
 /** Après ces essais, un échec certain repart seul chaque heure, pendant cette durée au plus. */
-export const RECOVERY_WINDOW_HOURS = 26;
+export const RECOVERY_WINDOW_HOURS = PUBLISH_RECOVERY_WINDOW_HOURS;
 const RECOVERY_EVERY_MINUTES = 60;
-/** Au-delà de ce retard, un post validé suit RÈG-06 (départ immédiat ou nouveau créneau). */
-export const LATE_GRACE_MINUTES = 15;
+export { LATE_GRACE_MINUTES };
 /**
  * Durée du verrou d'envoi. Elle couvre le pire cas : 9 images (2 appels chacune) et la
  * création du post, à 30 s de délai maximal par appel, soit 9 min 30 s.
@@ -216,7 +219,7 @@ async function recoverInterruptedSends(deps: PublicationDeps, now: Date, report:
 // 2. Démarrage des posts dus
 // ---------------------------------------------------------------------------
 
-const BLOCKING_MARKER_REASON = 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] présent : nouvelle validation nécessaire (RÈG-05)';
+const BLOCKING_MARKER_REASON = 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] présent : nouvelle validation nécessaire';
 
 /** Sortie du circuit décidée par la file : le titulaire et les administrateurs savent pourquoi. */
 async function abandonWithAlert(
@@ -613,8 +616,95 @@ async function stopRecovery(trx: Tx, post: PostRef & { readonly account_id: stri
   report.failed.push(post.id);
 }
 
+const DISCONNECTED_DURING_SEND = 'Compte LinkedIn déconnecté pendant l’envoi, rien n’est parti : nouvelle validation nécessaire';
+const NO_SLOT_FOR_RETRY = 'Aucun créneau libre n’a été trouvé pour ce post : choisissez-en un, puis réessayez la publication.';
+
+/**
+ * RÈG-05 et RÈG-06 pour une tentative qui a attendu (pause, reconnexion, suspension) : un
+ * marqueur la renvoie en validation ; hors des plages permises, le post reste validé et prend
+ * le prochain créneau libre. Renvoie true si la tentative ne doit pas partir maintenant.
+ */
+async function holdLateAttempt(
+  trx: Tx,
+  post: PostRef & {
+    readonly account_id: string;
+    readonly scheduled_at: Date;
+    readonly must_publish_by: Date | null;
+    readonly week_start: string;
+    readonly has_blocking_markers: boolean | null;
+    readonly account_display_name: string | null;
+    readonly timezone: string;
+    readonly allowed_hours: unknown;
+    readonly holidays_calendar: string;
+    readonly slot_step_minutes: number;
+    readonly max_posts_per_account_per_day: number;
+    readonly min_gap_minutes: number;
+    readonly max_posts_per_slot: number;
+  },
+  now: Date,
+  report: PublicationReport,
+): Promise<boolean> {
+  if (post.has_blocking_markers !== false) {
+    await sendBackToValidation(trx, post, BLOCKING_MARKER_REASON, 'marqueur', now);
+    report.withdrawn.push(post.id);
+    return true;
+  }
+  if (now.getTime() - post.scheduled_at.getTime() <= LATE_GRACE_MINUTES * 60_000) return false;
+  const calendar = calendarOf(post as Parameters<typeof calendarOf>[0]);
+  const occupied = await trx
+    .selectFrom('posts')
+    .select(['id as postId', 'account_id as accountId', 'scheduled_at as at'])
+    .where('workspace_id', '=', post.workspace_id)
+    .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
+    .where('scheduled_at', '>=', addMinutes(now, -24 * 60))
+    .where('scheduled_at', '<=', addMinutes(now, 35 * 24 * 60))
+    .execute();
+  const decision = departureForValidatedPost(
+    {
+      postId: post.id,
+      accountId: post.account_id,
+      scheduledAt: post.scheduled_at,
+      ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
+    },
+    now,
+    { calendar, rules: slotRulesOf(post as Parameters<typeof slotRulesOf>[0]), occupied },
+  );
+  if (decision.kind === 'abandon') {
+    const message = decision.reason === 'evenement_passe' ? EVENT_PASSED_MESSAGE : NO_SLOT_FOR_RETRY;
+    await transition(trx, post, { type: 'markFailed', message }, now, { publish_lease_until: null, next_publish_attempt_at: null, publish_resume_until: null, last_error: message });
+    const recipients = await alertRecipients(trx, post.workspace_id, post.account_id);
+    await notify(trx, recipients, post.workspace_id, 'publication_erreur', { postId: post.id, message, uncertain: false }, ['email', 'in_app']);
+    await audit(trx, post.workspace_id, 'post.publication_echec', post.id, { cause: decision.reason }, now);
+    report.failed.push(post.id);
+    return true;
+  }
+  if (decision.kind === 'move') {
+    const weekStart = weekStartOf(decision.at, calendar);
+    await transition(
+      trx,
+      post,
+      { type: 'requeue', reason: `Départ manqué : ${describeSlot(post.scheduled_at, post.timezone)} → ${describeSlot(decision.at, post.timezone)}` },
+      now,
+      { scheduled_at: decision.at, week_start: weekStart, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null },
+    );
+    await notify(
+      trx,
+      await deciders(trx, post.account_id),
+      post.workspace_id,
+      'post_replanifie',
+      { postId: post.id, accountName: post.account_display_name, from: post.scheduled_at.toISOString(), to: decision.at.toISOString(), movedToAnotherWeek: weekStart !== post.week_start, late: true },
+      ['email', 'in_app'],
+    );
+    report.moved.push(post.id);
+    return true;
+  }
+  return false;
+}
+
 interface ClaimedAttempt {
   readonly attemptId: string;
+  /** Début de la tentative : une déconnexion survenue depuis annule toute relance. */
+  readonly startedAt: Date;
   readonly post: PostRef & { readonly account_id: string };
   readonly authorUrn: string;
   readonly accountName: string | null;
@@ -625,7 +715,7 @@ interface ClaimedAttempt {
   readonly media: readonly { storage_key: string; mime: string; alt_text: string | null }[];
 }
 
-async function claimNextAttempt(deps: PublicationDeps, now: Date): Promise<ClaimedAttempt | { readonly manualPostId: string } | null> {
+async function claimNextAttempt(deps: PublicationDeps, now: Date, report: PublicationReport): Promise<ClaimedAttempt | { readonly manualPostId: string } | { readonly heldPostId: string } | null> {
   const lease = deps.leaseMinutes ?? DEFAULT_LEASE_MINUTES;
   return asSystem(deps.db, async (trx) => {
     const post = await trx
@@ -640,11 +730,21 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date): Promise<Claim
         'p.status',
         'p.current_version_id',
         'p.scheduled_at',
+        'p.must_publish_by',
+        'p.week_start',
         'p.first_comment',
         'a.publish_mode as account_mode',
         'a.display_name as account_display_name',
         'a.holder_user_id',
         'cv.body as current_body',
+        'cv.has_blocking_markers',
+        'w.timezone',
+        'w.allowed_hours',
+        'w.holidays_calendar',
+        'w.slot_step_minutes',
+        'w.max_posts_per_account_per_day',
+        'w.min_gap_minutes',
+        'w.max_posts_per_slot',
       ])
       .where('p.status', '=', 'en_publication')
       .where('p.next_publish_attempt_at', '<=', now)
@@ -663,6 +763,8 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date): Promise<Claim
       .skipLocked()
       .executeTakeFirst();
     if (post === undefined) return null;
+
+    if (await holdLateAttempt(trx, post, now, report)) return { heldPostId: post.id };
 
     // PUB-09 : relance d'un compte passé en manuel : un nouvel e-mail, jamais l'API.
     if (post.account_mode === 'manual') {
@@ -710,6 +812,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date): Promise<Claim
 
     return {
       attemptId: attemptRow.id,
+      startedAt: now,
       post,
       authorUrn: account.external_urn,
       accountName: account.display_name,
@@ -722,18 +825,28 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date): Promise<Claim
 }
 
 /** Échec survenu chez nous, avant tout appel à LinkedIn : le post n'existe sûrement pas. */
-function localFailure(message: string, retryable: boolean, kind: LinkedInError['kind'] = 'invalid'): LinkedInError {
+function localFailure(message: string, retryable: boolean, kind: LinkedInError['kind'] = 'invalid', code: string | null = null): LinkedInError {
   return new LinkedInError({
     kind: retryable ? 'network' : kind,
     phase: 'image_upload',
     outcome: 'not_created',
+    code,
     message,
   });
 }
 
+/** Fichier disparu : échec définitif, avec l'action à faire. Stockage en panne : nouvel essai. */
+function mediaFailure(error: unknown): LinkedInError {
+  const detail = error instanceof Error ? error.message : String(error);
+  return error instanceof MediaNotFoundError
+    ? localFailure(`Image introuvable : ${detail}`, false, 'invalid', MEDIA_MISSING_CODE)
+    : localFailure(`Image illisible : ${detail}`, true, 'network', MEDIA_UNAVAILABLE_CODE);
+}
+
 async function processNextAttempt(deps: PublicationDeps, clock: () => Date, report: PublicationReport): Promise<boolean> {
-  const claimed = await claimNextAttempt(deps, clock());
+  const claimed = await claimNextAttempt(deps, clock(), report);
   if (claimed === null) return false;
+  if ('heldPostId' in claimed) return true;
   if ('manualPostId' in claimed) {
     report.manual.push(claimed.manualPostId);
     return true;
@@ -840,8 +953,7 @@ async function prepare(
       });
     }
   } catch (error) {
-    // Stockage momentanément indisponible : sans danger, nouvel essai.
-    return { ok: false, error: localFailure(`Image illisible : ${error instanceof Error ? error.message : String(error)}`, true) };
+    return { ok: false, error: mediaFailure(error) };
   }
   return { ok: true, token, text: claimed.body, images: document === undefined ? images : [], ...(document !== undefined && { document }) };
 }
@@ -858,7 +970,7 @@ async function prepareWebhook(
       images.push({ bytes: await deps.media.read(item.storage_key), mime: item.mime as LinkedInImageMime, ...(item.alt_text === null ? {} : { altText: item.alt_text }) });
     }
   } catch (error) {
-    return { ok: false, error: localFailure(`Image illisible : ${error instanceof Error ? error.message : String(error)}`, true) };
+    return { ok: false, error: mediaFailure(error) };
   }
   return { ok: true, text: claimed.body, images };
 }
@@ -981,6 +1093,20 @@ async function recordFailure(
       .forUpdate()
       .executeTakeFirstOrThrow();
 
+    // LNK-05 : déconnecté pendant cet envoi, sans rien créer sur LinkedIn. Aucune relance ne
+    // survit, même si le compte a été reconnecté entre-temps.
+    const account = await trx.selectFrom('social_accounts').select(['disconnected_at', 'holder_user_id']).where('id', '=', claimed.post.account_id).executeTakeFirstOrThrow();
+    if (error.outcome === 'not_created' && account.disconnected_at !== null && account.disconnected_at.getTime() >= claimed.startedAt.getTime()) {
+      const unsent = { ...current, account_id: claimed.post.account_id };
+      if (account.holder_user_id === null) {
+        await transition(trx, unsent, { type: 'stopRetry', reason: 'compte_deconnecte' }, at, { publish_lease_until: null, next_publish_attempt_at: null, publish_resume_until: null });
+      } else {
+        await sendBackToValidation(trx, unsent, DISCONNECTED_DURING_SEND, 'deconnexion', at);
+      }
+      report.withdrawn.push(current.id);
+      return;
+    }
+
     // Limite d'appels : les quotas repartent à minuit UTC, inutile d'insister avant.
     const delay = error.kind === 'rate_limit' ? undefined : RETRY_DELAYS_MINUTES[RETRY_DELAYS_MINUTES.length - current.publish_retries_left];
     if (error.retryable && current.publish_retries_left > 0 && delay !== undefined) {
@@ -1035,7 +1161,7 @@ async function recordFailure(
     if (error.kind === 'auth') {
       // Le jeton ne fonctionne plus : les autres posts du compte attendront la reconnexion, et le
       // refus reste mémorisé : seule une reconnexion le lève (LNK-04).
-      await trx.updateTable('social_accounts').set({ status: 'expired' }).where('id', '=', claimed.post.account_id).execute();
+      await trx.updateTable('social_accounts').set({ status: 'expired' }).where('id', '=', claimed.post.account_id).where('status', '<>', 'revoked').execute();
       const revoked = await trx
         .updateTable('social_tokens')
         .set({ revoked_at: at, expiry_alerts_sent: ['j14', 'j3', 'j0'] })

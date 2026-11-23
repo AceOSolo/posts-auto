@@ -231,7 +231,11 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
         [
           payload['cause'] === 'marqueur'
             ? 'Ce post validé contient un passage à compléter : il ne partira pas tant qu’il n’est pas complété et validé.'
-            : 'Ce post validé a été modifié par une autre personne : relisez-le et validez-le pour qu’il parte.',
+            : payload['cause'] === 'visuel'
+              ? 'Un nouveau visuel a été préparé pour ce post : relisez-le et validez-le pour qu’il parte à son créneau.'
+              : payload['cause'] === 'deconnexion'
+                ? 'Le compte LinkedIn a été déconnecté avant le départ de ce post : une fois le compte reconnecté, relisez-le et validez-le pour qu’il parte.'
+                : 'Ce post validé a été modifié par une autre personne : relisez-le et validez-le pour qu’il parte.',
         ],
         postAction,
         footer,

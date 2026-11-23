@@ -758,6 +758,7 @@ export interface SocialAccounts {
   avatar_url: string | null;
   billable: Generated<boolean>;
   created_at: Generated<Timestamp>;
+  disconnected_at: Timestamp | null;
   display_name: string | null;
   external_urn: string;
   holder_user_id: string | null;
