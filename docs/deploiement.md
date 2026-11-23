@@ -93,3 +93,5 @@ Les migrations passent avant le redémarrage du web et des tâches de fond. Reve
 | Canva (facultatif) | Intégration Canva Connect | `https://app.<domaine>/visuels/canva/retour` |
 
 Une fois les clés en place, `docker compose -f compose.prod.yaml run --rm worker verifier-integrations` vérifie chaque service, sans rien publier : voir `docs/recette-integrations.md`.
+
+Les prix, les identifiants Stripe et l'identité de l'éditeur se renseignent dans le back-office, page « Offre et éditeur ». `docker compose -f compose.prod.yaml run --rm worker verifier-vente` liste ce qui manque encore pour vendre.

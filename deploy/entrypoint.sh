@@ -1,5 +1,5 @@
 #!/bin/sh
-# Point d'entrée de l'image : « web » (par défaut), « worker », « migrate », « verifier-integrations » ou « admin-add <e-mail> ».
+# Point d'entrée de l'image : « web » (par défaut), « worker », « migrate », « verifier-integrations », « verifier-vente » ou « admin-add <e-mail> ».
 set -e
 cd /app
 case "${1:-web}" in
@@ -14,6 +14,9 @@ case "${1:-web}" in
     ;;
   verifier-integrations)
     exec node_modules/.bin/tsx packages/worker/src/cli/verify-integrations.ts
+    ;;
+  verifier-vente)
+    exec node_modules/.bin/tsx packages/worker/src/cli/verify-sale.ts
     ;;
   admin-add)
     shift

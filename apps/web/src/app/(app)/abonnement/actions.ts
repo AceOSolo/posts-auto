@@ -10,12 +10,14 @@ import {
   buyQuotaPack,
   completeSimulatedCheckout,
   openBillingPortal,
+  requestOfferContact,
   setOveragePolicy,
   startSubscription,
 } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { appUrl, billing, billingSimulated, database } from '../../../server/context.ts';
+import { demoNotifier } from '../../../server/demo.ts';
 import { requireUserId } from '../../../server/session.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -80,6 +82,14 @@ export async function packAction(workspaceId: string, form: FormData): Promise<v
       cancel: `${pageOf(workspaceId)}?message=paiement-annule`,
     }),
   );
+}
+
+/** Fin d'essai sans formule achetable : la personne demande à être recontactée. */
+export async function requestContactAction(workspaceId: string): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    await requestOfferContact(database(), demoNotifier(), userId, workspaceId, now);
+    return `/abonnement/${workspaceId}?message=contact-demande`;
+  });
 }
 
 /** Retour vers une page de l'application seulement (pas de redirection ouverte). */

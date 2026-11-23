@@ -210,7 +210,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   trop_d_espaces: { tone: 'error', text: 'Votre organisation compte plus d’espaces que cette formule n’en permet : choisissez la formule Agence.' },
   vente_non_ouverte: { tone: 'error', text: 'La souscription en ligne ouvrira très prochainement. Demandez à être recontacté.' },
   'contact-demande': { tone: 'success', text: 'Demande reçue : nous revenons vers vous pour mettre en place votre abonnement.' },
-  'offre-enregistree': { tone: 'success', text: 'Offre enregistrée.' },
+  'tarif-enregistre': { tone: 'success', text: 'Prix et identifiants Stripe enregistrés.' },
   'identite-enregistree': { tone: 'success', text: 'Identité de l’éditeur enregistrée.' },
   prix_invalide: { tone: 'error', text: 'Prix invalide : indiquez un montant en euros, par exemple 49 ou 49,90.' },
   prix_manquant: { tone: 'error', text: 'Indiquez le prix affiché qui correspond à cet identifiant Stripe.' },
