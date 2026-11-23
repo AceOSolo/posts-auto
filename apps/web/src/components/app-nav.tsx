@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { type NavContext, type NavSection, type NavTab, type Reminder, type SectionId, buildSections, locate, workspaceInPath } from './app-nav-model.ts';
+import { type NavContext, type NavRole, type NavSection, type NavTab, type Reminder, type SectionId, buildSections, locate, workspaceInPath } from './app-nav-model.ts';
 
 /** Dernier espace ouvert, relu par le layout pour le retrouver au prochain chargement. */
 const WORKSPACE_COOKIE = 'rostra_espace';
@@ -18,7 +18,7 @@ const ICONS: Record<SectionId, ReactNode> = {
 
 interface AppNavProps {
   readonly brand: ReactNode;
-  readonly workspaces: readonly { readonly id: string; readonly name: string }[];
+  readonly workspaces: readonly { readonly id: string; readonly name: string; readonly role: string | null }[];
   readonly initialWorkspaceId: string | null;
   readonly owned: NavContext['owned'];
   readonly platformAdmin: boolean;
@@ -54,7 +54,12 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
     tabsRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   }, [pathname]);
 
-  const sections = buildSections({ workspaceId, owned, platformAdmin });
+  const roleIn = (id: string | null): NavRole | null => {
+    if (id === null) return null;
+    if (owned.some((org) => org.workspaceIds.includes(id))) return 'owner';
+    return (workspaces.find((w) => w.id === id)?.role ?? null) as NavRole | null;
+  };
+  const sections = buildSections({ workspaceId, role: roleIn(workspaceId), owned, platformAdmin });
   const { section: current, tab: currentTab } = locate(sections, pathname);
   const badges: Partial<Record<SectionId, { readonly count: number; readonly label: string }>> = {
     valider: { count: toValidate, label: `${toValidate} post${toValidate > 1 ? 's' : ''} à valider` },
@@ -64,7 +69,7 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
   function switchWorkspace(nextId: string) {
     setRemembered(nextId);
     if (inPath === null || current === null || currentTab === null) return;
-    const nextSections = buildSections({ workspaceId: nextId, owned, platformAdmin });
+    const nextSections = buildSections({ workspaceId: nextId, role: roleIn(nextId), owned, platformAdmin });
     const nextSection = nextSections.find((s) => s.id === current.id);
     const nextTab = nextSection?.tabs.find((t) => t.label === currentTab.label);
     router.push(nextTab?.href ?? nextSection?.href ?? '/');
@@ -94,7 +99,8 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
         {brand}
       </Link>
 
-      {workspaces.length > 1 && workspaceId !== null && (
+      {/* Valider et Mon compte ne dépendent pas d'un espace : le sélecteur n'y changerait rien. */}
+      {workspaces.length > 1 && workspaceId !== null && inPath !== null && (
         <div className="workspace-switch">
           <label htmlFor="espace-courant" className="visually-hidden">
             Espace de travail

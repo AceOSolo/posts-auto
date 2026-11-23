@@ -5,16 +5,19 @@ import {
   ForbiddenError,
   grantSupportAccess,
   invitationMail,
+  invitationTarget,
   inviteMember,
+  issueInvitationLink,
   MEMBER_ROLES,
   type MemberRole,
   NotFoundError,
   RefusedError,
   removeMember,
   removeTeamChat,
-  requestLoginLink,
   revokeSupportAccess,
   setAccountPaused,
+  askHolderToReconnect,
+  getTeamChat,
   setDelegates,
   setTeamChat,
   testTeamChat,
@@ -64,16 +67,30 @@ export async function inviteAction(workspaceId: string, formData: FormData): Pro
       workspace: await trx.selectFrom('workspaces').select('name').where('id', '=', workspaceId).executeTakeFirstOrThrow(),
       inviter: await trx.selectFrom('users').select('full_name').where('id', '=', userId).executeTakeFirst(),
     }));
-    const link = await requestLoginLink(database(), invited.email, now);
-    if (link.kind === 'send') {
-      const url = `${appUrl()}/connexion/lien?jeton=${encodeURIComponent(link.token)}`;
-      await mailer().send({
-        to: { email: invited.email },
-        ...invitationMail({ appUrl: appUrl(), recipientName: null }, url, context.workspace.name, context.inviter?.full_name ?? null),
-        tag: 'invitation',
-      });
-    }
+    await sendInvitation(invited.email, context.workspace.name, context.inviter?.full_name ?? null, now);
     return invited.alreadyMember ? 'deja-membre' : 'invite';
+  });
+}
+
+/** Lien valable 7 jours pour une première visite, 15 minutes pour un compte déjà actif. */
+async function sendInvitation(email: string, workspaceName: string, inviterName: string | null, now: Date): Promise<void> {
+  const link = await issueInvitationLink(database(), email, now);
+  if (link.kind !== 'send') throw new RefusedError('trop', 'Trop de demandes de lien.');
+  const url = `${appUrl()}/connexion/lien?jeton=${encodeURIComponent(link.token)}`;
+  await mailer().send({ to: { email }, ...invitationMail({ appUrl: appUrl(), recipientName: null }, url, workspaceName, inviterName, link.validDays), tag: 'invitation' });
+}
+
+/** Renvoie l'invitation d'une personne qui ne s'est pas encore connectée. */
+export async function resendInvitationAction(workspaceId: string, memberId: string): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    if (!UUID.test(memberId)) throw new NotFoundError('Membre');
+    const target = await invitationTarget(database(), userId, workspaceId, memberId);
+    const context = await asUser(database(), userId, async (trx) => ({
+      workspace: await trx.selectFrom('workspaces').select('name').where('id', '=', workspaceId).executeTakeFirstOrThrow(),
+      inviter: await trx.selectFrom('users').select('full_name').where('id', '=', userId).executeTakeFirst(),
+    }));
+    await sendInvitation(target.email, context.workspace.name, context.inviter?.full_name ?? null, now);
+    return 'invitation-renvoyee';
   });
 }
 
@@ -88,8 +105,8 @@ export async function changeRoleAction(workspaceId: string, memberId: string, fo
 export async function removeMemberAction(workspaceId: string, memberId: string): Promise<void> {
   await run(workspaceId, async (userId, now) => {
     if (!UUID.test(memberId)) throw new NotFoundError('Membre');
-    await removeMember(database(), userId, workspaceId, memberId, now);
-    return 'membre-retire';
+    const removal = await removeMember(database(), userId, workspaceId, memberId, now);
+    return removal.disconnected > 0 ? 'membre-retire-profil' : 'membre-retire';
   });
 }
 
@@ -111,6 +128,15 @@ export async function pauseAction(workspaceId: string, accountId: string, formDa
   }, '', '/comptes');
 }
 
+/** Compte d'un collègue à reconnecter : seul le titulaire peut le faire, on le lui demande. */
+export async function askReconnectAction(workspaceId: string, accountId: string): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    if (!UUID.test(accountId)) throw new NotFoundError('Compte');
+    await askHolderToReconnect(database(), userId, accountId, now);
+    return 'reconnexion-demandee';
+  }, '', '/comptes');
+}
+
 /** ADM-02 : accord pour une intervention du support, limité dans le temps. */
 export async function grantSupportAction(workspaceId: string, formData: FormData): Promise<void> {
   await run(workspaceId, async (userId, now) => {
@@ -127,11 +153,15 @@ export async function revokeSupportAction(workspaceId: string, grantId: string):
   }, INTEGRATIONS);
 }
 
-/** Messagerie d'équipe : relie un canal Slack ou Teams, ou change les événements annoncés. */
+/**
+ * Messagerie d'équipe : réglages d'un canal déjà relié. Aucun nouveau canal ne se crée ici,
+ * car cela demanderait au client de fabriquer un webhook.
+ */
 export async function saveTeamChatAction(workspaceId: string, formData: FormData): Promise<void> {
   await run(workspaceId, async (userId, now) => {
     const cipher = tokenCipher();
     if (cipher === null) return 'chiffrement-non-configure';
+    if ((await getTeamChat(database(), userId, workspaceId)) === null) return 'messagerie_absente';
     await setTeamChat(
       database(),
       cipher,

@@ -76,7 +76,6 @@ export default async function GenerationPage({
             <label className="check">
               <input type="checkbox" name="auto" defaultChecked={status.autoGeneration} /> Rédiger automatiquement chaque semaine
             </label>
-            <p className="hint">À n’activer qu’une fois l’ancien outil de rédaction arrêté, pour ne pas recevoir deux séries de posts.</p>
             <div className="inline-fields">
               <div>
                 <label htmlFor="jour">Jour</label>

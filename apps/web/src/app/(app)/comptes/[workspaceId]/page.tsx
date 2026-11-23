@@ -7,7 +7,7 @@ import { PageHeader } from '../../../../components/page-header.tsx';
 import { database, linkedinCommunityApi } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
-import { delegatesAction, pauseAction } from '../../espace/actions.ts';
+import { askReconnectAction, delegatesAction, pauseAction } from '../../espace/actions.ts';
 import { autoValidateAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
 import { AccountAvatar } from './account-avatar.tsx';
 import styles from './comptes.module.css';
@@ -20,7 +20,7 @@ const STATUS: Record<string, string> = {
   connected: 'Connecté',
   expiring: 'Expire bientôt',
   expired: 'À reconnecter',
-  paused: 'Suspendu',
+  paused: 'Arrêté',
 };
 const dateFormat = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'Europe/Paris' });
 
@@ -29,12 +29,12 @@ function accountState(account: AccountSummary): { text: string; tone: 'stateOk' 
   if (account.connectionExpiresAt === null || account.status === 'expired') {
     return { text: 'Connexion à renouveler : les posts de ce compte ne partiront pas.', tone: 'stateError' };
   }
-  if (account.status === 'paused') return { text: 'Compte suspendu : rien n’est rédigé ni publié.', tone: 'stateWarning' };
+  if (account.status === 'paused') return { text: 'Compte arrêté : rien n’est rédigé ni publié, et il n’est plus facturé à partir du mois suivant.', tone: 'stateWarning' };
   if (account.status === 'expiring') {
     return { text: `La connexion expire le ${dateFormat.format(account.connectionExpiresAt)} : reconnectez ce compte pour que ses posts continuent de partir.`, tone: 'stateWarning' };
   }
   if (account.publishMode === 'manual') {
-    return { text: 'En pause : plus rien ne part tout seul. Au créneau, le post validé est envoyé par e-mail au titulaire.', tone: 'stateWarning' };
+    return { text: 'Publication à la main : au créneau, le post validé est envoyé par e-mail au titulaire. Le compte reste facturé.', tone: 'stateWarning' };
   }
   if (account.publishMode === 'webhook') {
     return { text: `Publication par un ancien scénario (${account.webhookHost ?? 'webhook'}). Reprenez la publication dans les options.`, tone: 'stateInfo' };
@@ -61,6 +61,10 @@ export default async function AccountsPage({
   const accounts = await listWorkspaceAccounts(database(), userId, workspaceId);
   const delegates = new Map(canManage ? await Promise.all(accounts.map(async (account) => [account.id, new Set(await listDelegates(database(), userId, account.id))] as const)) : []);
   const hasMine = accounts.some((account) => account.isMine && account.kind === 'profile');
+  // Matrice 3.3 : un lecteur ne connecte ni profil ni page ; seuls les gestionnaires connectent les pages.
+  const myRole = members.find((member) => member.userId === userId)?.role;
+  const canConnectProfile = canManage || (myRole !== undefined && myRole !== 'viewer');
+  const showPages = canManage && linkedinCommunityApi();
 
   return (
     <>
@@ -69,14 +73,14 @@ export default async function AccountsPage({
         action={
           <div className={styles.headerActions}>
             {/* LNK-02 : une personne qui administre les pages sur LinkedIn les ajoute en une fois. */}
-            {linkedinCommunityApi() && (
+            {showPages && (
               <form action={startPagesConnection.bind(null, workspaceId)}>
                 <button type="submit" {...(hasMine ? { className: 'primary' } : {})}>
                   Connecter des pages d’entreprise
                 </button>
               </form>
             )}
-            {!hasMine && (
+            {!hasMine && canConnectProfile && (
               <Link href={`/comptes/${workspaceId}/connecter`} className="button primary">
                 Connecter mon profil LinkedIn
               </Link>
@@ -104,7 +108,7 @@ export default async function AccountsPage({
                       {!account.isMine && account.holderName ? ` · ${account.holderName}` : ''}
                     </p>
                     {account.publishMode === 'manual' ? (
-                      <span className="badge status-a_valider">En pause</span>
+                      <span className="badge status-a_valider">Publication à la main</span>
                     ) : account.connectionExpiresAt === null ? (
                       <span className="badge status-erreur">À reconnecter</span>
                     ) : (
@@ -118,9 +122,25 @@ export default async function AccountsPage({
                     Reconnecter mon profil
                   </Link>
                 )}
+                {/* Page : une nouvelle connexion renouvelle son accès. */}
+                {account.kind === 'page' && needsReconnect && showPages && (
+                  <form action={startPagesConnection.bind(null, workspaceId)}>
+                    <button type="submit" className="primary">
+                      Reconnecter cette page
+                    </button>
+                  </form>
+                )}
+                {/* Profil d'un collègue : lui seul peut le reconnecter. */}
+                {account.kind === 'profile' && !account.isMine && needsReconnect && canManage && account.holderUserId !== null && (
+                  <form action={askReconnectAction.bind(null, workspaceId, account.id)}>
+                    <button type="submit">Lui demander de se reconnecter</button>
+                  </form>
+                )}
                 {/* VAL-11 : le titulaire seul peut publier sans validation, sur son propre compte. */}
                 {account.isMine &&
                   account.publishMode === 'auto' &&
+                  !needsReconnect &&
+                  account.status !== 'paused' &&
                   (account.autoValidate ? (
                     <form action={autoValidateAction.bind(null, workspaceId, account.id)}>
                       <input type="hidden" name="actif" value="non" />
@@ -160,7 +180,8 @@ export default async function AccountsPage({
                     {account.canDisconnect && (
                       <form action={publishModeAction.bind(null, workspaceId, account.id)}>
                         <input type="hidden" name="mode" value={account.publishMode === 'auto' ? 'manual' : 'auto'} />
-                        <button type="submit">{account.publishMode === 'auto' ? 'Mettre en pause' : 'Reprendre la publication'}</button>
+                        <button type="submit">{account.publishMode === 'auto' ? 'Publier moi-même' : 'Reprendre la publication automatique'}</button>
+                        {account.publishMode === 'auto' && <p className="hint">Au créneau, le post validé vous est envoyé par e-mail. Le compte reste facturé.</p>}
                       </form>
                     )}
                     {/* ROL-01 : qui peut valider à la place du titulaire. */}
@@ -169,7 +190,7 @@ export default async function AccountsPage({
                         <fieldset>
                           <legend>Peuvent valider à la place du titulaire</legend>
                           {members
-                            .filter((member) => member.userId !== account.holderUserId)
+                            .filter((member) => member.userId !== account.holderUserId && member.role !== 'viewer')
                             .map((member) => (
                               <label key={member.userId} className="check">
                                 <input type="checkbox" name="delegue" value={member.userId} defaultChecked={delegates.get(account.id)?.has(member.userId) ?? false} />{' '}
@@ -184,7 +205,7 @@ export default async function AccountsPage({
                     {canManage && (
                       <form action={pauseAction.bind(null, workspaceId, account.id)}>
                         <input type="hidden" name="pause" value={account.status === 'paused' ? 'non' : 'oui'} />
-                        <button type="submit">{account.status === 'paused' ? 'Reprendre ce compte' : 'Suspendre ce compte'}</button>
+                        <button type="submit">{account.status === 'paused' ? 'Reprendre ce compte' : 'Arrêter ce compte et sa facturation'}</button>
                         {account.status !== 'paused' && <p className="hint">Rien n’est plus rédigé ni publié, et le compte n’est plus facturé à partir du mois suivant.</p>}
                       </form>
                     )}

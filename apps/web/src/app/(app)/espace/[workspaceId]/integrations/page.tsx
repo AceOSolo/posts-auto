@@ -42,45 +42,35 @@ export default async function IntegrationsPage({
 
   return (
     <>
-      <PageHeader title="Intégrations et support" description="Facultatif : Rostra fonctionne sans aucun de ces réglages." />
+      <PageHeader title={teamChat === null ? 'Support' : 'Intégrations et support'} />
       <Flash code={message} />
 
-      <details id="messagerie" open={teamChat !== null || (typeof message === 'string' && /messagerie|chat|webhook/i.test(message))}>
-        <summary>Messagerie d’équipe (Slack ou Teams)</summary>
-        <p className="hint">
-          Annoncez dans un canal de l’équipe les posts prêts à valider, les échecs de publication et les posts publiés : quelques réactions et commentaires de l’équipe dans la
-          première heure aident un post à être vu. Dans Slack, créez un « webhook entrant » ; dans Teams, un flux Workflows « Publier dans un canal quand une requête webhook est
-          reçue ». Collez ici l’adresse obtenue : elle est chiffrée et ne sera plus affichée.
-        </p>
-        {teamChat !== null && (
+      {/* Aucun canal à créer ici. Un espace déjà relié garde ses annonces et ses réglages. */}
+      {teamChat !== null && (
+        <details id="messagerie" open>
+          <summary>Messagerie d’équipe ({CHAT_PROVIDERS[teamChat.provider]})</summary>
           <p>
             {`Reliée à ${CHAT_PROVIDERS[teamChat.provider]} (${teamChat.urlHint})`}
             {teamChat.lastSentAt !== null && ` · dernier message le ${when.format(teamChat.lastSentAt)}`}
             {teamChat.lastError !== null && <strong>{` · dernier envoi en échec : ${teamChat.lastError}`}</strong>}
           </p>
-        )}
-        <form action={saveTeamChatAction.bind(null, workspaceId)} className="stack">
-          <label htmlFor="messagerie-service">Messagerie</label>
-          <select id="messagerie-service" name="messagerie" defaultValue={teamChat?.provider ?? 'slack'}>
-            {Object.entries(CHAT_PROVIDERS).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <label htmlFor="messagerie-adresse">{teamChat === null ? 'Adresse du webhook' : 'Nouvelle adresse du webhook (laisser vide pour garder la même)'}</label>
-          <input id="messagerie-adresse" name="adresse" type="url" inputMode="url" autoComplete="off" maxLength={1000} required={teamChat === null} placeholder="https://hooks.slack.com/services/…" />
-          <fieldset>
-            <legend>Annoncer</legend>
-            {Object.entries(CHAT_EVENTS).map(([value, label]) => (
-              <label key={value} className="check">
-                <input type="checkbox" name="evenements" value={value} defaultChecked={teamChat === null || teamChat.events.includes(value as keyof typeof CHAT_EVENTS)} /> {label}
-              </label>
-            ))}
-          </fieldset>
-          <button type="submit">{teamChat === null ? 'Relier la messagerie' : 'Enregistrer'}</button>
-        </form>
-        {teamChat !== null && (
+          <form action={saveTeamChatAction.bind(null, workspaceId)} className="stack">
+            <input type="hidden" name="messagerie" value={teamChat.provider} />
+            <fieldset>
+              <legend>Annoncer</legend>
+              {Object.entries(CHAT_EVENTS).map(([value, label]) => (
+                <label key={value} className="check">
+                  <input type="checkbox" name="evenements" value={value} defaultChecked={teamChat.events.includes(value as keyof typeof CHAT_EVENTS)} /> {label}
+                </label>
+              ))}
+            </fieldset>
+            <details>
+              <summary>Changer de canal</summary>
+              <label htmlFor="messagerie-adresse">Nouvelle adresse du canal (laisser vide pour garder la même)</label>
+              <input id="messagerie-adresse" name="adresse" type="url" inputMode="url" autoComplete="off" maxLength={1000} />
+            </details>
+            <button type="submit">Enregistrer</button>
+          </form>
           <div className="inline-fields">
             <form action={testTeamChatAction.bind(null, workspaceId)}>
               <button type="submit">Envoyer un message d’essai</button>
@@ -89,8 +79,8 @@ export default async function IntegrationsPage({
               <button type="submit">Retirer la messagerie</button>
             </form>
           </div>
-        )}
-      </details>
+        </details>
+      )}
 
       <details id="support" open={supportGrants.length > 0}>
         <summary>Accès du support</summary>

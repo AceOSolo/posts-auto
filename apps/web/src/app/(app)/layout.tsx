@@ -1,4 +1,4 @@
-import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, ownedOrganizations, trialBanners } from '@posts-auto/services';
+import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, myPendingErasures, ownedOrganizations, trialBanners } from '@posts-auto/services';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
@@ -23,6 +23,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const announcements = await activeAnnouncements(database(), new Date());
   const support = (await currentSession())?.supportAdminId ?? null;
   const rememberedWorkspace = (await cookies()).get('rostra_espace')?.value;
+  const erasures = await myPendingErasures(database(), userId);
+  const longDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' });
   const plural = (count: number, word: string) => `${count} ${word}${count > 1 ? 's' : ''}`;
 
   // Ce qui peut attendre va dans « À faire » : annonces, essai en cours (ONB-06), double authentification (SEC-04).
@@ -53,15 +55,15 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   ];
   const maintenance = announcements.filter((a) => a.level === 'maintenance');
   const expiredTrials = trials.filter((trial) => trial.expired);
-  const hasNotices = support !== null || maintenance.length > 0 || expiredTrials.length > 0;
+  const hasNotices = support !== null || maintenance.length > 0 || expiredTrials.length > 0 || erasures.length > 0;
 
   return (
     <div className="app-shell">
       <AppNav
         brand={<Logo title="Rostra" />}
-        workspaces={workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name }))}
+        workspaces={workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, role: workspace.role }))}
         initialWorkspaceId={workspaces.find((workspace) => workspace.id === rememberedWorkspace)?.id ?? workspaces[0]?.id ?? null}
-        owned={owned.map((org) => ({ label: org.kind === 'agence' ? 'Clients' : 'Espaces', workspaceId: org.workspaceId }))}
+        owned={owned.map((org) => ({ label: org.kind === 'agence' ? 'Clients' : 'Espaces', workspaceId: org.workspaceId, workspaceIds: org.workspaceIds }))}
         platformAdmin={platformAdmin}
         unread={unread}
         toValidate={toValidate}
@@ -86,6 +88,16 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                 <span>
                   <strong>Maintenance</strong> : {a.message}
                 </span>
+              </p>
+            ))}
+            {/* Suppression définitive programmée : la date, et où l'annuler. */}
+            {erasures.map((erasure) => (
+              <p key={erasure.key} className="notice" role="status">
+                <span>
+                  <strong>Suppression le {longDate.format(erasure.dueAt)}</strong> :{' '}
+                  {erasure.scope === 'compte' ? 'votre compte et vos données personnelles.' : erasure.scope === 'espace' ? `l’espace « ${erasure.name} ».` : `les données de « ${erasure.name} ».`}
+                </span>
+                {erasure.href !== null && <Link href={erasure.href}>Voir</Link>}
               </p>
             ))}
             {/* ONB-06 : essai terminé, la rédaction est arrêtée. */}

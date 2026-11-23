@@ -52,7 +52,7 @@ export default async function DashboardPage({
           </Link>
         }
         menu={[
-          { label: 'Exporter tous les posts (CSV)', href: `/tableau/${workspaceId}/export`, download: true },
+          { label: 'Exporter tous les posts (Excel)', href: `/tableau/${workspaceId}/export`, download: true },
           { label: 'Rapport PDF du mois en cours', href: `/tableau/${workspaceId}/rapport`, download: true },
           { label: 'Rapport PDF du mois dernier', href: `/tableau/${workspaceId}/rapport?mois=precedent`, download: true },
         ]}

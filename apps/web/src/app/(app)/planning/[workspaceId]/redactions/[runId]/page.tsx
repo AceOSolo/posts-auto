@@ -62,8 +62,7 @@ export default async function GenerationReportPage({ params }: { params: Promise
       </p>
       <h1>Rapport de rédaction</h1>
       <p className="muted">
-        {dateTime.format(run.startedAt)} · semaines du {run.weeks.map(mondayLabel).join(' et du ')} · modèle {run.model ?? 'inconnu'}, consignes{' '}
-        {run.promptVersion ?? '?'}
+        {dateTime.format(run.startedAt)} · semaines du {run.weeks.map(mondayLabel).join(' et du ')}
       </p>
       {run.error && <p className="flash error">Rédaction interrompue : {run.error}</p>}
 

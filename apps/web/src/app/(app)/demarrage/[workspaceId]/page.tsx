@@ -335,7 +335,7 @@ function SampleAndOptions({ onboarding, step }: { onboarding: Onboarding; step: 
               <OpenStep workspaceId={workspaceId} step={step} target="import">
                 Importer votre planning existant
               </OpenStep>
-              <span className="hint">Fichier CSV ou feuille Google Sheets partagée par lien.</span>
+              <span className="hint">Fichier Excel enregistré en CSV, ou feuille Google Sheets partagée par lien.</span>
             </li>
           </ul>
           {closed ? (
@@ -404,7 +404,7 @@ export default async function OnboardingPage({
           <section aria-labelledby="etape-titre" className={`card ${styles.stepCard}`}>
             <p className={styles.eyebrow}>
               Étape {activeIndex + 1} sur {steps.length}
-              {!activeStep.done && ` · environ ${GUIDE[activeStep.key].time}`}
+              {!activeStep.done && ` · ${GUIDE[activeStep.key].time}`}
             </p>
             <h2 id="etape-titre">{GUIDE[activeStep.key].heading}</h2>
             <p>{GUIDE[activeStep.key].why}</p>

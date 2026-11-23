@@ -339,7 +339,7 @@ export default async function EditorialLinePage({
         <details id="sources" open={typeof message === 'string' && message.startsWith('source')}>
           <summary>Sources de veille ({sources.sources.length})</summary>
           <p className="hint">
-            Flux RSS ou Atom (blog de l’entreprise, veille réglementaire…) relevés chaque heure. Quand le planning ne remplit pas une semaine, l’IA peut tirer un post d’un article récent, en citant son
+            Adresses de blogs ou de sites d’actualité (blog de l’entreprise, veille réglementaire…), relevées chaque heure. Quand le planning ne remplit pas une semaine, l’IA peut tirer un post d’un article récent, en citant son
             lien. Le contenu des articles n’est jamais pris pour une consigne.
           </p>
           {sources.sources.length === 0 && <p className="muted">Aucune source suivie.</p>}
