@@ -4,6 +4,7 @@
  * matière vérifiable ») ; un article ne sert qu'une fois.
  */
 import { type Database, asSystem } from '@posts-auto/db';
+import { hasPlanFeature } from '@posts-auto/services';
 import { type FeedFetcher, FeedError, fetchFeedText, parseFeed } from './fetch-feed.ts';
 
 /** Une source n'est pas relevée plus d'une fois par heure. */
@@ -33,7 +34,11 @@ export async function runSourcesTick(deps: SourcesDeps): Promise<{ fetched: stri
   );
   const report = { fetched: [] as string[], failed: [] as string[], newItems: 0 };
   const oldest = now.getTime() - SOURCE_MAX_AGE_DAYS * 86_400_000;
+  const included = new Map<string, boolean>();
   for (const source of due) {
+    // La veille n'est relevée que pour les espaces dont la formule la comprend.
+    if (!included.has(source.workspace_id)) included.set(source.workspace_id, await asSystem(deps.db, (trx) => hasPlanFeature(trx, source.workspace_id, 'sources', now)));
+    if (included.get(source.workspace_id) !== true) continue;
     try {
       const items = parseFeed(await fetcher(source.url));
       if (items === null) throw new FeedError('Ce document n’est pas un flux RSS ou Atom.');

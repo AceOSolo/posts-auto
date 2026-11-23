@@ -28,13 +28,15 @@ export interface TrialState {
   readonly daysLeft: number;
   readonly accounts: number;
   readonly posts: number;
+  /** A eu un abonnement, aujourd'hui terminé : ce n'est plus un essai. */
+  readonly subscriptionEnded: boolean;
 }
 
 export async function trialStateForOrg(trx: Tx, orgId: string, now: Date): Promise<TrialState> {
   const org = await trx.selectFrom('organizations').select(['trial_ends_at']).where('id', '=', orgId).executeTakeFirstOrThrow();
   // En essai tant qu'aucun abonnement n'a pris le relais (un client Stripe seul ne suffit pas :
-  // le paiement a pu être abandonné).
-  const subscribed = await trx.selectFrom('subscriptions').select('status').where('org_id', '=', orgId).where('status', 'in', ['active', 'past_due', 'unpaid']).executeTakeFirst();
+  // le paiement a pu être abandonné). Un abonnement résilié ne redonne pas l'essai.
+  const subscribed = await trx.selectFrom('subscriptions').select('status').where('org_id', '=', orgId).where('status', 'in', ['active', 'past_due', 'unpaid', 'canceled']).executeTakeFirst();
   const onTrial = org.trial_ends_at !== null && subscribed === undefined;
   const accounts = await trx
     .selectFrom('social_accounts as a')
@@ -61,6 +63,7 @@ export async function trialStateForOrg(trx: Tx, orgId: string, now: Date): Promi
     daysLeft: onTrial && endsAt !== null && !expired ? Math.ceil((endsAt.getTime() - now.getTime()) / 86_400_000) : 0,
     accounts: accounts.n,
     posts: posts.n,
+    subscriptionEnded: subscribed?.status === 'canceled',
   };
 }
 
@@ -114,8 +117,64 @@ export async function trialBanners(
 }
 
 /** Un nouveau compte LinkedIn peut-il être connecté ? */
-export function canConnectAccount(state: TrialState): { readonly ok: true } | { readonly ok: false; readonly code: 'essai_comptes' | 'essai_termine' } {
+export function canConnectAccount(state: TrialState): { readonly ok: true } | { readonly ok: false; readonly code: ConnectRefusal } {
+  if (state.subscriptionEnded) return { ok: false, code: 'abonnement_termine' };
   if (!state.onTrial) return { ok: true };
   if (state.expired) return { ok: false, code: 'essai_termine' };
   return state.accounts < TRIAL_MAX_ACCOUNTS ? { ok: true } : { ok: false, code: 'essai_comptes' };
+}
+
+export type ConnectRefusal = 'essai_comptes' | 'essai_termine' | 'abonnement_termine';
+
+/** Motif d'un refus de connexion, avec l'action suivante. */
+export function connectRefusalMessage(code: ConnectRefusal): string {
+  if (code === 'abonnement_termine') return 'Votre abonnement est terminé : réabonnez-vous depuis la page Abonnement pour connecter un nouveau compte.';
+  if (code === 'essai_termine') return 'L’essai gratuit est terminé : choisissez une formule depuis la page Abonnement pour connecter un nouveau compte.';
+  return `L’essai gratuit est limité à ${TRIAL_MAX_ACCOUNTS} comptes LinkedIn : choisissez une formule depuis la page Abonnement pour en connecter davantage.`;
+}
+
+/** Relances de fin d'essai : trois jours avant, la veille, puis le jour de la fin. */
+export const TRIAL_REMINDER_STEPS = [
+  { key: 'j3', daysBefore: 3 },
+  { key: 'j1', daysBefore: 1 },
+  { key: 'fin', daysBefore: 0 },
+] as const;
+
+/** Au-delà, un essai terminé n'est plus relancé (organisations anciennes à la mise en service). */
+const TRIAL_REMINDER_LATE_DAYS = 2;
+
+export interface TrialReminder {
+  readonly orgId: string;
+  readonly step: (typeof TRIAL_REMINDER_STEPS)[number]['key'];
+  readonly endsAt: Date;
+  readonly ownerIds: readonly string[];
+}
+
+/** Relances dues ; chacune n'est renvoyée qu'une fois par date de fin. L'appelant envoie les messages. */
+export async function dueTrialReminders(db: Database, now: Date): Promise<TrialReminder[]> {
+  const from = new Date(now.getTime() - TRIAL_REMINDER_LATE_DAYS * 86_400_000);
+  const to = new Date(now.getTime() + TRIAL_REMINDER_STEPS[0].daysBefore * 86_400_000);
+  return asSystem(db, async (trx) => {
+    const orgs = await trx
+      .selectFrom('organizations as o')
+      .select(['o.id', 'o.trial_ends_at', 'o.trial_reminders_sent'])
+      .where('o.trial_ends_at', '>=', from)
+      .where('o.trial_ends_at', '<=', to)
+      .where((eb) => eb.not(eb.exists(eb.selectFrom('subscriptions as s').select('s.org_id').whereRef('s.org_id', '=', 'o.id').where('s.status', 'in', ['active', 'past_due', 'unpaid', 'canceled']))))
+      .execute();
+    const reminders: TrialReminder[] = [];
+    for (const org of orgs) {
+      const endsAt = org.trial_ends_at as Date;
+      const daysLeft = (endsAt.getTime() - now.getTime()) / 86_400_000;
+      const stamp = (key: string) => `${key}:${endsAt.toISOString()}`;
+      // L'étape la plus avancée atteinte ; les précédentes sont considérées comme faites (pas de rafale).
+      const step = [...TRIAL_REMINDER_STEPS].reverse().find((s) => daysLeft <= s.daysBefore);
+      if (step === undefined || org.trial_reminders_sent.includes(stamp(step.key))) continue;
+      const done = TRIAL_REMINDER_STEPS.filter((s) => s.daysBefore >= step.daysBefore).map((s) => stamp(s.key));
+      await trx.updateTable('organizations').set({ trial_reminders_sent: [...new Set([...org.trial_reminders_sent, ...done])] }).where('id', '=', org.id).execute();
+      const owners = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', org.id).where('role', '=', 'owner').execute();
+      reminders.push({ orgId: org.id, step: step.key, endsAt, ownerIds: owners.map((o) => o.user_id) });
+    }
+    return reminders;
+  });
 }

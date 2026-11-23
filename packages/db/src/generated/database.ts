@@ -431,6 +431,7 @@ export interface Organizations {
   status: Generated<string>;
   stripe_customer_id: string | null;
   trial_ends_at: Timestamp | null;
+  trial_reminders_sent: Generated<string[]>;
   updated_at: Generated<Timestamp>;
 }
 
@@ -785,6 +786,7 @@ export interface Subscriptions {
   current_period_start: Timestamp;
   org_id: string;
   overage_policy: Generated<string>;
+  paid_quantity: number | null;
   past_due_since: Timestamp | null;
   plan_key: string;
   quantity: Generated<number>;

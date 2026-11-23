@@ -6,7 +6,7 @@
  */
 import { verifyAnthropicModel } from '@posts-auto/ai';
 import { DEFAULT_DATABASE_URL, asSystem, createDatabase } from '@posts-auto/db';
-import { STRIPE_API_VERSION, checkProductionConfig } from '@posts-auto/services';
+import { STRIPE_API_VERSION, checkProductionConfig, stripePriceProblem } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { TokenCipher } from '../secrets/token-cipher.ts';
 
@@ -102,18 +102,23 @@ try {
       return env['STRIPE_SECRET_KEY']?.startsWith('sk_live_') ? 'clé live' : 'clé de test';
     });
     await check('Stripe : prix des formules et des packs', async () => {
-      const plans = await asSystem(db, (trx) => trx.selectFrom('plans').select(['key', 'stripe_price_monthly', 'stripe_price_yearly']).where('active', '=', true).execute());
-      const packs = await asSystem(db, (trx) => trx.selectFrom('quota_pack_offers').select(['key', 'stripe_price']).where('active', '=', true).execute());
-      const ids = [...plans.flatMap((p) => [p.stripe_price_monthly, p.stripe_price_yearly]), ...packs.map((p) => p.stripe_price)].filter((id): id is string => id !== null);
-      if (ids.length === 0) throw new Error('aucun prix Stripe renseigné dans les formules (décision 0007)');
-      for (const id of ids) {
+      const plans = await asSystem(db, (trx) => trx.selectFrom('plans').select(['key', 'stripe_price_monthly', 'stripe_price_yearly', 'price_monthly_cents', 'price_yearly_cents']).where('active', '=', true).execute());
+      const packs = await asSystem(db, (trx) => trx.selectFrom('quota_pack_offers').select(['key', 'stripe_price', 'price_cents']).where('active', '=', true).execute());
+      // Chaque identifiant Stripe, avec le montant affiché au client et la périodicité attendue.
+      const expected = new Map<string, { cents: number | null; interval: 'month' | 'year' | null }>();
+      for (const p of plans) {
+        if (p.stripe_price_monthly !== null) expected.set(p.stripe_price_monthly, { cents: p.price_monthly_cents, interval: 'month' });
+        if (p.stripe_price_yearly !== null) expected.set(p.stripe_price_yearly, { cents: p.price_yearly_cents, interval: 'year' });
+      }
+      for (const p of packs) if (p.stripe_price !== null) expected.set(p.stripe_price, { cents: p.price_cents, interval: null });
+      if (expected.size === 0) throw new Error('aucun prix Stripe renseigné dans les formules (décision 0007)');
+      for (const [id, wanted] of expected) {
         const price = await getJson(`https://api.stripe.com/v1/prices/${encodeURIComponent(id)}`, headers);
         if (price.status !== 200) throw new Error(`prix ${id} introuvable chez Stripe`);
-        if (price.body['active'] !== true) throw new Error(`prix ${id} inactif chez Stripe`);
-        // Prix affichés hors taxes : sans ce réglage, Stripe peut prélever la TVA sur le montant affiché.
-        if (price.body['tax_behavior'] !== 'exclusive') throw new Error(`prix ${id} : régler le comportement fiscal sur « hors taxes » (exclusive)`);
+        const problem = stripePriceProblem(wanted, price.body);
+        if (problem !== null) throw new Error(`prix ${id} : ${problem}`);
       }
-      return `${ids.length} prix vérifiés`;
+      return `${expected.size} prix vérifiés (montant, devise, hors taxes, périodicité)`;
     });
     if (!env['STRIPE_WEBHOOK_SECRET']?.startsWith('whsec_')) ko('Stripe : secret du webhook', 'STRIPE_WEBHOOK_SECRET absent ou mal formé');
     else

@@ -37,6 +37,8 @@ export interface Allowance {
   readonly periodEnd: Date | null;
   readonly posts: Quota;
   readonly images: Quota;
+  /** Images ajoutées par les packs du mois de quota : elles s'ajoutent au budget d'images de l'espace. */
+  readonly imagePacks: number;
   readonly canPublish: boolean;
   readonly overagePolicy: 'suspend' | 'packs';
   /** Pourquoi la rédaction s'arrête (rapports, suivi des demandes), quand elle s'arrête. */
@@ -55,6 +57,8 @@ const TRIAL_OVER = 'Essai gratuit terminé : la rédaction reprendra avec l’ab
 const TRIAL_LIMIT = `Limite de l’essai gratuit atteinte (${TRIAL_MAX_POSTS} posts rédigés) : la rédaction reprendra avec l’abonnement.`;
 const QUOTA_PACKS = 'Quota de posts du mois atteint : achetez un pack pour continuer, ou attendez le mois de quota suivant.';
 const QUOTA_SUSPEND = 'Quota de posts du mois atteint : la rédaction reprendra au début du mois de quota suivant.';
+const OVER_WORKSPACE_LIMIT = (max: number) =>
+  `Votre formule permet ${max} espace${max > 1 ? 's' : ''} : la rédaction est arrêtée dans celui-ci. Passez à la formule Agence pour la reprendre ; les posts déjà validés partent toujours.`;
 
 /** FAC-06 : l'abonnement est-il suspendu pour impayé à cette date ? */
 export function isUnpaidSuspended(sub: { readonly status: string; readonly past_due_since: Date | null }, now: Date): boolean {
@@ -91,8 +95,14 @@ export function workspaceNotBlockedByPayment(column: string, now: Date) {
   )`;
 }
 
-/** Comptes facturés : tous sauf ceux en pause (LNK-07) ou déconnectés. */
-export const BILLABLE_ACCOUNT_STATUSES = ['connected', 'expiring', 'expired'] as const;
+/**
+ * Comptes facturés : ceux qui peuvent publier. Un compte expiré, en pause (LNK-07) ou
+ * déconnecté sort de la quantité à la période suivante.
+ */
+export const BILLABLE_ACCOUNT_STATUSES = ['connected', 'expiring'] as const;
+
+/** Comptes qui ouvrent droit au quota : un compte expiré reste payé jusqu'à la fin de la période. */
+export const QUOTA_ACCOUNT_STATUSES = [...BILLABLE_ACCOUNT_STATUSES, 'expired'] as const;
 
 async function usage(trx: Tx, workspaceId: string, since: Date, kind: 'text' | 'image'): Promise<number> {
   const row = await trx
@@ -141,6 +151,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
       periodEnd: null,
       posts: quota(0, 0),
       images: quota(0, 0),
+      imagePacks: 0,
       canPublish: false,
       reason: EDITOR_SUSPENDED,
       limitReason: EDITOR_SUSPENDED,
@@ -157,17 +168,37 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
         periodEnd,
         posts: quota(0, 0),
         images: quota(0, 0),
+        imagePacks: 0,
         canPublish: false,
         reason: SUSPENDED,
         limitReason: SUSPENDED,
       };
     }
-    const plan = await trx.selectFrom('plans').select(['posts_per_account', 'images_per_account']).where('key', '=', sub.plan_key).executeTakeFirstOrThrow();
+    const plan = await trx.selectFrom('plans').select(['posts_per_account', 'images_per_account', 'max_workspaces']).where('key', '=', sub.plan_key).executeTakeFirstOrThrow();
+    // Formule changée pour une formule à moins d'espaces : les plus anciens restent actifs.
+    if (plan.max_workspaces !== null) {
+      const kept = await trx.selectFrom('workspaces').select('id').where('org_id', '=', orgId).orderBy('created_at').orderBy('id').limit(plan.max_workspaces).execute();
+      if (!kept.some((w) => w.id === workspaceId)) {
+        const reason = OVER_WORKSPACE_LIMIT(plan.max_workspaces);
+        return {
+          ...base,
+          mode: 'subscribed',
+          periodStart,
+          periodEnd,
+          posts: quota(await usage(trx, workspaceId, periodStart, 'text'), 0),
+          images: quota(await usage(trx, workspaceId, periodStart, 'image'), 0),
+          imagePacks: 0,
+          canPublish: true,
+          reason,
+          limitReason: reason,
+        };
+      }
+    }
     const accounts = await trx
       .selectFrom('social_accounts')
       .select(sql<number>`count(*)::int`.as('n'))
       .where('workspace_id', '=', workspaceId)
-      .where('status', 'in', [...BILLABLE_ACCOUNT_STATUSES])
+      .where('status', 'in', [...QUOTA_ACCOUNT_STATUSES])
       .executeTakeFirstOrThrow();
     const packs = await trx
       .selectFrom('quota_packs')
@@ -178,7 +209,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
     const posts = quota(await usage(trx, workspaceId, periodStart, 'text'), plan.posts_per_account * accounts.n + packs.posts);
     const images = plan.images_per_account === null ? quota(await usage(trx, workspaceId, periodStart, 'image'), null) : quota(await usage(trx, workspaceId, periodStart, 'image'), plan.images_per_account * accounts.n + packs.images);
     const limitReason = base.overagePolicy === 'packs' ? QUOTA_PACKS : QUOTA_SUSPEND;
-    return { ...base, mode: 'subscribed', periodStart, periodEnd, posts, images, canPublish: true, reason: posts.remaining === 0 ? limitReason : null, limitReason };
+    return { ...base, mode: 'subscribed', periodStart, periodEnd, posts, images, imagePacks: packs.images, canPublish: true, reason: posts.remaining === 0 ? limitReason : null, limitReason };
   }
 
   const canceled = sub !== undefined && sub.status === 'canceled';
@@ -191,6 +222,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
       periodEnd: null,
       posts: quota(0, 0),
       images: quota(0, 0),
+      imagePacks: 0,
       canPublish: false,
       reason: CANCELED_UNPAID,
       limitReason: CANCELED_UNPAID,
@@ -198,7 +230,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
   }
   const trial = await trialStateForOrg(trx, orgId, now);
   // Un abonnement résilié ne redonne ni l'essai ni l'accès sans limite du pilote.
-  if (trial.endsAt === null && !canceled) return { ...base, mode: 'pilot', periodStart: null, periodEnd: null, posts: UNLIMITED, images: UNLIMITED, canPublish: true, reason: null, limitReason: '' };
+  if (trial.endsAt === null && !canceled) return { ...base, mode: 'pilot', periodStart: null, periodEnd: null, posts: UNLIMITED, images: UNLIMITED, imagePacks: 0, canPublish: true, reason: null, limitReason: '' };
   // Fin d'essai lue sur la date : un paiement commencé mais pas abouti ne prolonge pas l'essai.
   if (canceled || trial.endsAt === null || now.getTime() >= trial.endsAt.getTime()) {
     const reason = canceled ? CANCELED : TRIAL_OVER;
@@ -209,6 +241,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
       periodEnd: trial.endsAt,
       posts: quota(trial.posts, 0),
       images: UNLIMITED,
+      imagePacks: 0,
       canPublish: true,
       reason,
       limitReason: reason,
@@ -222,6 +255,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
     periodEnd: trial.endsAt,
     posts,
     images: UNLIMITED,
+    imagePacks: 0,
     canPublish: true,
     reason: posts.remaining === 0 ? TRIAL_LIMIT : null,
     limitReason: TRIAL_LIMIT,

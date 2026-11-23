@@ -13,6 +13,7 @@ import { sql } from 'kysely';
 import { PDFDocument, type PDFFont, type PDFPage, StandardFonts, rgb } from 'pdf-lib';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { learningConsented } from '../accounts/learning-consent.ts';
+import { hasPlanFeature, requirePlanFeature, workspaceFeatures } from '../billing/entitlements.ts';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
 
 export interface Insight {
@@ -381,8 +382,9 @@ async function memberRole(db: Database, userId: string, workspaceId: string) {
 }
 
 /** SUI-05 : rapport PDF d'un mois (`month` : un instant du mois voulu), pour les membres de l'espace. */
-export async function monthlyReportPdf(db: Database, userId: string, workspaceId: string, month: Date): Promise<{ pdf: Uint8Array; fileName: string }> {
+export async function monthlyReportPdf(db: Database, userId: string, workspaceId: string, month: Date, now: Date = new Date()): Promise<{ pdf: Uint8Array; fileName: string }> {
   await memberRole(db, userId, workspaceId);
+  await asSystem(db, (trx) => requirePlanFeature(trx, workspaceId, 'rapports', now));
   const { start, end } = parisMonth(month);
   const data = await asSystem(db, (trx) => monthlyReportData(trx, workspaceId, start, end));
   const label = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit' }).format(start);
@@ -397,22 +399,30 @@ export async function monthlyOverview(db: Database, userId: string, workspaceId:
     const data = await monthlyReportData(trx, workspaceId, start, end);
     const stored = await trx.selectFrom('monthly_insights').select(['month', 'insights']).where('workspace_id', '=', workspaceId).orderBy('month', 'desc').limit(1).executeTakeFirst();
     const ws = await trx.selectFrom('workspaces').select('monthly_report_email').where('id', '=', workspaceId).executeTakeFirstOrThrow();
+    const features = await workspaceFeatures(trx, workspaceId, now);
+    const statsIncluded = features.has('statistiques');
     return {
-      totals: data.totals,
-      published: data.published,
-      followers: data.followers,
-      lastInsights: stored === undefined ? null : { month: new Date(stored.month), insights: stored.insights as unknown as Insight[] },
-      reportByEmail: ws.monthly_report_email,
+      // Sans la fonction dans la formule, aucun chiffre ne sort du service.
+      totals: statsIncluded ? data.totals : (Object.fromEntries(Object.keys(data.totals).map((key) => [key, 0])) as typeof data.totals),
+      published: statsIncluded ? data.published : [],
+      followers: statsIncluded ? data.followers : [],
+      lastInsights: !statsIncluded || stored === undefined ? null : { month: new Date(stored.month), insights: stored.insights as unknown as Insight[] },
+      reportByEmail: ws.monthly_report_email && features.has('rapports'),
       canManage: canManageContent(role),
+      statsIncluded,
+      reportsIncluded: features.has('rapports'),
     };
   });
 }
 
 /** SUI-05 : envoi automatique du rapport, chaque mois, aux administrateurs (facultatif). */
-export async function setMonthlyReportEmail(db: Database, userId: string, workspaceId: string, enabled: boolean): Promise<void> {
+export async function setMonthlyReportEmail(db: Database, userId: string, workspaceId: string, enabled: boolean, now: Date = new Date()): Promise<void> {
   const role = await memberRole(db, userId, workspaceId);
   if (!canManageContent(role)) throw new ForbiddenError('monthlyReport');
-  await asSystem(db, (trx) => trx.updateTable('workspaces').set({ monthly_report_email: enabled }).where('id', '=', workspaceId).execute());
+  await asSystem(db, async (trx) => {
+    if (enabled) await requirePlanFeature(trx, workspaceId, 'rapports', now);
+    await trx.updateTable('workspaces').set({ monthly_report_email: enabled }).where('id', '=', workspaceId).execute();
+  });
 }
 
 /**
@@ -434,7 +444,7 @@ export async function closeMonth(db: Database, now: Date): Promise<{ readonly in
         await trx.insertInto('monthly_insights').values({ workspace_id: w.id, month: monthKey, insights: JSON.stringify(data.insights), created_at: now }).onConflict((oc) => oc.columns(['workspace_id', 'month']).doNothing()).execute();
         insights += 1;
       }
-      if (w.monthly_report_email) {
+      if (w.monthly_report_email && (await hasPlanFeature(trx, w.id, 'rapports', now))) {
         const sent = await trx
           .insertInto('monthly_reports_sent')
           .values({ workspace_id: w.id, month: monthKey, sent_at: now })

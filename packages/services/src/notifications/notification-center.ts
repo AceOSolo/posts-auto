@@ -78,6 +78,11 @@ export function describeNotification(kind: string, payload: Record<string, unkno
         title: payload['step'] === 'j14' ? 'Abonnement impayé : rédaction et publication suspendues' : 'Paiement de l’abonnement en échec : mettez à jour votre moyen de paiement',
         href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : null,
       };
+    case 'fin_essai':
+      return {
+        title: payload['step'] === 'fin' ? 'Essai gratuit terminé : choisissez votre formule' : `Votre essai gratuit se termine ${payload['step'] === 'j1' ? 'demain' : 'dans 3 jours'}`,
+        href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : null,
+      };
     case 'quota_alerte':
       return {
         title: String(payload['kind']).endsWith('_100')

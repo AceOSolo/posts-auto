@@ -10,7 +10,7 @@ import { AUTO_VALIDATION_REASON, type Actor, applyPostCommand } from '@posts-aut
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth } from '@posts-auto/linkedin';
 import { loadAccess } from '../access.ts';
-import { TRIAL_MAX_ACCOUNTS, canConnectAccount, trialStateForWorkspace } from '../billing/trial.ts';
+import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
 
@@ -80,14 +80,7 @@ export async function connectProfile(
     // Une reconnexion (compte déjà dans l'espace) reste toujours possible.
     if (existing === undefined) {
       const allowed = canConnectAccount(await trialStateForWorkspace(trx, input.workspaceId, now));
-      if (!allowed.ok) {
-        throw new RefusedError(
-          allowed.code,
-          allowed.code === 'essai_termine'
-            ? 'L’essai gratuit est terminé : un nouveau compte se connecte avec l’abonnement.'
-            : `L’essai gratuit est limité à ${TRIAL_MAX_ACCOUNTS} comptes LinkedIn.`,
-        );
-      }
+      if (!allowed.ok) throw new RefusedError(allowed.code, connectRefusalMessage(allowed.code));
     }
 
     const values = {

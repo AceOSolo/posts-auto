@@ -1,6 +1,6 @@
 /** SUI-05 : rapport mensuel PDF de l'espace (mois en cours, ou ?mois=precedent), pour ses membres. */
-import { NotFoundError, monthlyReportPdf } from '@posts-auto/services';
-import { database } from '../../../../../server/context.ts';
+import { NotFoundError, RefusedError, monthlyReportPdf } from '@posts-auto/services';
+import { appUrl, database } from '../../../../../server/context.ts';
 import { currentUserId } from '../../../../../server/session.ts';
 
 export const dynamic = 'force-dynamic';
@@ -19,6 +19,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ work
     report = await monthlyReportPdf(database(), userId, workspaceId, month);
   } catch (error) {
     if (error instanceof NotFoundError) return new Response('Introuvable', { status: 404 });
+    if (error instanceof RefusedError) return Response.redirect(`${appUrl()}/tableau/${workspaceId}?message=${encodeURIComponent(error.code)}`, 303);
     throw error;
   }
   return new Response(new Uint8Array(report.pdf), {

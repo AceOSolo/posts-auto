@@ -240,6 +240,32 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
             footer,
           );
     }
+    case 'fin_essai': {
+      // Trois jours avant, la veille, puis le jour de la fin de l'essai.
+      const subscribe = { label: 'Choisir ma formule', url: `${ctx.appUrl}/abonnement/${encodeURIComponent(workspaceId)}` };
+      const day = new Intl.DateTimeFormat('fr-FR', { timeZone: ctx.timeZone ?? 'Europe/Paris', day: 'numeric', month: 'long' }).format(new Date(str(payload['endsAt'], new Date().toISOString())));
+      return payload['step'] === 'fin'
+        ? compose(
+            ctx,
+            'Votre essai gratuit est terminé',
+            [
+              'La rédaction de nouveaux posts est en pause. Vos posts déjà validés continuent de partir et vos données sont conservées.',
+              'Choisissez votre formule pour reprendre, ou demandez à être recontacté depuis la page Abonnement.',
+            ],
+            subscribe,
+            footer,
+          )
+        : compose(
+            ctx,
+            payload['step'] === 'j1' ? 'Votre essai gratuit se termine demain' : 'Votre essai gratuit se termine dans 3 jours',
+            [
+              `Votre essai gratuit se termine le ${day}. Ensuite, la rédaction de nouveaux posts s’arrête ; les posts déjà validés partent toujours.`,
+              'Choisissez votre formule pour continuer sans interruption, ou demandez à être recontacté depuis la page Abonnement.',
+            ],
+            subscribe,
+            footer,
+          );
+    }
     case 'quota_alerte': {
       // FAC-04, RÈG-20 : alerte à 80 %, puis au plafond.
       const full = String(payload['kind']).endsWith('_100');

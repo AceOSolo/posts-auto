@@ -144,6 +144,21 @@ export class StripeBilling implements BillingProvider {
   }
 }
 
+/**
+ * Contrôle d'un prix Stripe face au prix affiché : actif, en euros, hors taxes, même montant
+ * et même périodicité. Renvoie le problème en clair, ou null si tout concorde.
+ */
+export function stripePriceProblem(expected: { readonly cents: number | null; readonly interval: 'month' | 'year' | null }, price: Readonly<Record<string, unknown>>): string | null {
+  if (price['active'] !== true) return 'inactif chez Stripe';
+  if (price['tax_behavior'] !== 'exclusive') return 'régler le comportement fiscal sur « hors taxes » (exclusive)';
+  if (price['currency'] !== 'eur') return `devise ${String(price['currency'])} au lieu de l’euro`;
+  if (expected.cents === null) return 'aucun prix affiché en face de cet identifiant';
+  if (price['unit_amount'] !== expected.cents) return `montant Stripe ${String(price['unit_amount'])} centimes, prix affiché ${expected.cents} centimes`;
+  const interval = (price['recurring'] as { interval?: string } | null | undefined)?.interval ?? null;
+  if (interval !== expected.interval) return `périodicité Stripe ${interval ?? 'paiement unique'}, attendue ${expected.interval ?? 'paiement unique'}`;
+  return null;
+}
+
 /** Vérifie la signature d'un événement Stripe (en-tête Stripe-Signature) ; lève BillingError sinon. */
 export function verifyStripeSignature(payload: string, header: string | null, secret: string, now: Date, toleranceSeconds = 300): void {
   if (header === null) throw new BillingError('Signature absente.');

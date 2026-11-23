@@ -112,7 +112,8 @@ export async function loadVisualContext(trx: Tx, media: MediaStore, workspaceId:
     .where('at', '>=', startOfLocalMonth(now, settings.calendar))
     .executeTakeFirstOrThrow();
 
-  const imageQuota = (await allowanceForWorkspace(trx, workspaceId, now)).images.remaining;
+  const allowance = await allowanceForWorkspace(trx, workspaceId, now);
+  const imageQuota = allowance.images.remaining;
 
   const rows = await trx
     .selectFrom('templates')
@@ -166,8 +167,9 @@ export async function loadVisualContext(trx: Tx, media: MediaStore, workspaceId:
     templates,
     library: library.map((p) => ({ id: p.id, label: p.label, folder: p.folder, tags: p.tags, storageKey: p.storage_key, aiGenerated: p.ai_generated })),
     avatars: new Map(avatarRows.map((a) => [a.account_id, { assetId: a.asset_id, storageKey: a.storage_key }])),
-    // Budget de l'espace (VIS-05) et, pour un abonné, quota d'images de sa formule (FAC-04).
-    imagesLeft: Math.min(Math.max(0, workspace.image_budget_monthly - used.n), imageQuota ?? Number.POSITIVE_INFINITY),
+    // Budget de l'espace (VIS-05), augmenté des packs achetés, et, pour un abonné, quota
+    // d'images de sa formule (FAC-04).
+    imagesLeft: Math.min(Math.max(0, workspace.image_budget_monthly + allowance.imagePacks - used.n), imageQuota ?? Number.POSITIVE_INFINITY),
   };
 }
 
