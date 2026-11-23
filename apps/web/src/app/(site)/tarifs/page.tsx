@@ -29,7 +29,6 @@ export default async function PricingPage({ searchParams }: { searchParams: Prom
   const rows: readonly (readonly [string, readonly boolean[]])[] = [
     ['Planning, validation, publication', plans.map(() => true)],
     ['Visuels à votre charte', plans.map(() => true)],
-    ['Slack et Microsoft Teams', plans.map(() => true)],
     ['Modèles Canva', has('canva')],
     ['Sources externes et veille', has('sources')],
     ['Statistiques LinkedIn', has('statistiques')],

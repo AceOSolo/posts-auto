@@ -52,7 +52,7 @@ const FEATURES: readonly { title: string; text: string; visuel: string }[] = [
   { visuel: 'validation', title: 'Validation sur téléphone', text: 'Valider, corriger ou refuser, avec l’aperçu LinkedIn.' },
   { visuel: 'delegation', title: 'Délégation', text: 'Quelqu’un valide à votre place, et tout reste tracé.' },
   { visuel: 'publication', title: 'Publication automatique', text: 'Profils et pages, au créneau prévu, sans doublon.' },
-  { visuel: 'canaux', title: 'Slack et Microsoft Teams', text: 'Les posts à valider arrivent dans le canal de l’équipe.' },
+  { visuel: 'canaux', title: 'Rappels par e-mail', text: 'Chaque titulaire relit et valide depuis le message, sans se connecter.' },
   { visuel: 'stats', title: 'Statistiques et rapports', text: 'Meilleurs moments, enseignements et rapport PDF mensuel.' },
 ];
 

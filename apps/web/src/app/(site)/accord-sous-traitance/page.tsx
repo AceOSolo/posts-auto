@@ -66,8 +66,9 @@ export default function DataProcessingAgreementPage() {
 
       <h2>11. Fin du contrat</h2>
       <p>
-        Le client peut exporter ses données pendant toute la durée du service. Au terme du contrat, les données sont conservées 90 jours pour permettre leur restitution, puis supprimées, y compris les copies, sauf obligation légale de conservation (factures : 10 ans).
+        Le client peut exporter ses données pendant toute la durée du service et jusqu’à leur suppression. Elles sont conservées 90 jours après la fin de l’essai, la fin de l’abonnement ou la suspension pour impayé, puis supprimées après un préavis par e-mail à 30 jours, 7 jours et 1 jour, sauf obligation légale de conservation (factures : 10 ans). Une suppression demandée par le client intervient après 30 jours pour une organisation ou un espace, 14 jours pour un compte personnel, et s’annule pendant ce délai.
       </p>
+      <p>Les copies de sauvegarde s’effacent par rotation, environ 15 jours après la suppression. Les posts déjà publiés restent sur LinkedIn, où leur titulaire peut les retirer.</p>
 
       <h2>12. Audit</h2>
       <p>Le sous-traitant met à disposition du client les informations nécessaires pour démontrer le respect du présent accord. Le client peut procéder à un audit, moyennant un préavis raisonnable, sans perturber le service ni compromettre la confidentialité des autres clients.</p>

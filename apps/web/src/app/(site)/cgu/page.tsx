@@ -42,6 +42,9 @@ export default function TermsOfUsePage() {
       <p>
         Voir la <Link href="/confidentialite">politique de confidentialité</Link> et l’<Link href="/accord-sous-traitance">accord de sous-traitance</Link>, qui s’applique aux données traitées pour le compte du client.
       </p>
+      <p>
+        Les données sont conservées 90 jours après la fin de l’essai, la fin de l’abonnement ou la suspension pour impayé, puis supprimées après un préavis par e-mail à 30 jours, 7 jours et 1 jour. Une suppression demandée par le client intervient après 30 jours pour une organisation ou un espace, 14 jours pour un compte personnel, et s’annule pendant ce délai.
+      </p>
       <h2>9. Droit applicable</h2>
       <p>
         Droit français. À défaut d’accord amiable, tout litige relève de la compétence du <Champ k="tribunal" />.

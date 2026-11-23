@@ -14,7 +14,7 @@ export default function TermsOfSalePage() {
       <h2>2. Droit de rétractation</h2>
       <p>Le service étant réservé aux professionnels, le droit de rétractation des consommateurs ne s’applique pas, sous réserve des cas prévus à l’article L221-3 du code de la consommation.</p>
       <h2>3. Essai gratuit</h2>
-      <p>Essai de 14 jours, sans carte bancaire, limité à 3 comptes LinkedIn et 10 posts rédigés. À la fin de l’essai, la rédaction s’arrête ; les posts déjà validés partent toujours.</p>
+      <p>Essai de 14 jours, sans carte bancaire, limité à 3 comptes LinkedIn et 10 posts rédigés. À la fin de l’essai, la rédaction s’arrête ; les posts déjà validés partent toujours. Sans souscription, les données sont conservées 90 jours après la fin de l’essai, puis supprimées après un préavis par e-mail à 30 jours, 7 jours et 1 jour.</p>
       <h2>4. Prix</h2>
       <p>
         Les prix sont exprimés en euros hors taxes, par compte LinkedIn et par mois ou par an, selon la formule affichée sur la page Tarifs au jour de la souscription. La TVA applicable est ajoutée ; l’autoliquidation s’applique aux clients assujettis d’un autre État membre.
@@ -42,9 +42,10 @@ export default function TermsOfSalePage() {
         L’abonnement mensuel est sans engagement et se renouvelle chaque mois. L’abonnement annuel est souscrit pour 12 mois, payés d’avance, et se renouvelle chaque année. Le client résilie à tout moment depuis le portail de facturation ; l’abonnement prend fin à l’échéance de la période
         en cours. La période déjà payée n’est pas remboursée, sauf manquement grave de l’éditeur non corrigé dans les 30 jours suivant sa notification.
       </p>
+      <p>Les données sont conservées 90 jours après la fin de l’abonnement, puis supprimées après un préavis par e-mail à 30 jours, 7 jours et 1 jour. Une nouvelle souscription avant cette date annule la suppression.</p>
       <h2>8. Impayés</h2>
       <p>
-        En cas d’échec de paiement, des relances sont envoyées à J+3 et J+7. À J+14, la rédaction et la publication sont suspendues jusqu’au règlement. Les données sont conservées 90 jours après la suspension, puis supprimées.
+        En cas d’échec de paiement, des relances sont envoyées à J+3 et J+7. À J+14, la rédaction et la publication sont suspendues jusqu’au règlement. Les données sont conservées 90 jours après la suspension, puis supprimées après un préavis par e-mail à 30 jours, 7 jours et 1 jour. Le règlement avant cette date annule la suppression.
       </p>
       <h2>9. Responsabilité</h2>
       <p>

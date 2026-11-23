@@ -36,9 +36,16 @@ export default function PrivacyPage() {
         sont signalées comme telles.
       </p>
       <h2>Durées de conservation</h2>
-      <p>
-        Pendant l’abonnement, puis 90 jours après sa fin ou sa suspension, sauf obligations légales (factures : 10 ans). Demandes de démonstration : 3 ans après le dernier contact.
-      </p>
+      <ul>
+        <li>Données du service : pendant l’essai ou l’abonnement, puis 90 jours après la fin de l’essai, la fin de l’abonnement ou la suspension pour impayé.</li>
+        <li>Avant toute suppression automatique, le propriétaire est prévenu par e-mail 30 jours, 7 jours et 1 jour avant. La date recule si un préavis part en retard : le dernier précède toujours la suppression d’au moins 24 heures. Un abonnement souscrit ou réglé avant cette date annule la suppression.</li>
+        <li>Suppression demandée : 30 jours pour une organisation ou un espace, 14 jours pour un compte personnel. La demande s’annule pendant ce délai.</li>
+        <li>Suspension décidée par l’éditeur : aucune suppression automatique.</li>
+        <li>Sauvegardes : les données supprimées s’en effacent par rotation, environ 15 jours après.</li>
+        <li>Posts déjà publiés : ils restent sur LinkedIn, où leur titulaire peut les retirer. Après la suppression d’un compte personnel, ils restent dans l’historique de l’organisation, sans identifier la personne.</li>
+        <li>Preuve d’acceptation des conditions : conservée après la suppression, sans adresse IP et sans lien avec ce qui a été supprimé.</li>
+        <li>Factures : 10 ans. Demandes de démonstration : 3 ans après le dernier contact.</li>
+      </ul>
       <h2>Sous-traitants</h2>
       <p>
         Voir la <Link href="/sous-traitants">liste des sous-traitants</Link>. Les données sont hébergées dans l’Union européenne ; les transferts hors UE éventuels sont encadrés par les
