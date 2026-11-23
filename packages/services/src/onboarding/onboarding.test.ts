@@ -1,8 +1,9 @@
+import { DEFAULT_WORKSPACE_CALENDAR } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../errors.ts';
-import { applySuggestedSlots, getOnboarding, launchFirstGeneration, pendingOnboardings, saveCompanyInfo, setOnboardingClosed, suggestedSlots } from './onboarding.ts';
+import { applySuggestedSlots, getOnboarding, launchFirstGeneration, pendingOnboardings, saveCompanyInfo, setOnboardingClosed, suggestedSlots, suggestedSlotsForAccounts } from './onboarding.ts';
 import { confirmSignup, requestSignup } from './signup.ts';
 
 let db: Database;
@@ -103,6 +104,36 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
     expect(slots.find((s) => s.account_id === empty)?.usual_slots).toEqual([{ weekday: 2, time: '09:00' }]);
     expect(slots.find((s) => s.account_id === chosen)?.usual_slots).toEqual([{ weekday: 5, time: '16:00' }]);
     expect((await getOnboarding(db, other.userId, other.workspaceId)).steps.find((s) => s.key === 'creneaux')?.done).toBe(true);
+  });
+
+  it('plusieurs comptes : les créneaux annoncés sont distincts, et ce sont ceux appliqués (W2-09)', async () => {
+    const other = await newWorkspace('multi-comptes@exemple.fr');
+    const accounts = [
+      await createAccount(db, other.workspaceId, { holder_user_id: other.userId }),
+      await createAccount(db, other.workspaceId, { holder_user_id: other.userId }),
+      await createAccount(db, other.workspaceId, { holder_user_id: other.userId }),
+    ];
+    const announced = (await getOnboarding(db, other.userId, other.workspaceId)).accountsToFinish;
+    expect(announced.map((a) => a.suggestedSlots[0]?.time).sort()).toEqual(['09:00', '09:30', '10:00']);
+    await applySuggestedSlots(db, other.userId, other.workspaceId, NOW);
+    const applied = await asSystem(db, (trx) => trx.selectFrom('account_profiles').select(['account_id', 'usual_slots']).where('account_id', 'in', accounts).execute());
+    for (const account of announced) expect(applied.find((row) => row.account_id === account.id)?.usual_slots).toEqual(account.suggestedSlots);
+  });
+
+  it('les propositions évitent les créneaux déjà choisis et restent dans les plages', () => {
+    const calendar = { ...DEFAULT_WORKSPACE_CALENDAR, allowedHours: { 2: [{ start: '09:00', end: '10:00' }] } };
+    const proposals = suggestedSlotsForAccounts(
+      [
+        { id: 'pris', postsPerWeek: 1, usualSlots: [{ weekday: 2 as const, time: '09:00' }] },
+        { id: 'a', postsPerWeek: 1, usualSlots: [] },
+        { id: 'b', postsPerWeek: 1, usualSlots: [] },
+      ],
+      calendar,
+      30,
+    );
+    expect(proposals.has('pris')).toBe(false);
+    expect(proposals.get('a')).toEqual([{ weekday: 2, time: '09:30' }]);
+    expect(proposals.get('b')).toEqual([{ weekday: 2, time: '10:00' }]);
   });
 
   it('première rédaction : demandée, et celle de chaque semaine activée pour un nouvel espace', async () => {

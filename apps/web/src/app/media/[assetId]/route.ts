@@ -3,7 +3,7 @@
  * jamais d'adresse publique (SEC-07 : URL privées).
  */
 import { findMediaForUser } from '@posts-auto/services';
-import { database, mediaStore } from '../../../server/context.ts';
+import { database, readMediaIfPresent } from '../../../server/context.ts';
 import { logDeniedAccess } from '../../../server/security-log.ts';
 import { currentUserId } from '../../../server/session.ts';
 
@@ -20,7 +20,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ ass
     logDeniedAccess({ userId, resource: 'media', id: assetId });
     return new Response('Introuvable', { status: 404 });
   }
-  const bytes = await mediaStore().read(media.storageKey);
+  const bytes = await readMediaIfPresent(media.storageKey);
+  if (bytes === null) return new Response('Introuvable', { status: 404 });
   return new Response(new Uint8Array(bytes), {
     headers: {
       'Content-Type': media.mime,
