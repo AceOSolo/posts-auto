@@ -23,6 +23,7 @@ beforeAll(async () => {
   await addMember(db, workspaceId, people.viewer, 'viewer');
   await addMember(db, other, people.stranger, 'admin');
   accountId = await createAccount(db, workspaceId, { display_name: 'JP' });
+  await asSystem(db, (trx) => trx.insertInto('editorial_lines').values({ workspace_id: workspaceId, version: 1, rules: '{}' }).execute());
 });
 afterAll(() => closeTestDatabase(db));
 
@@ -47,7 +48,7 @@ describe('pilotage de la rédaction (GEN-01, GEN-11)', () => {
     expect(await generationStatus(db, people.viewer, workspaceId, NOW)).toMatchObject({ autoGeneration: true, cron: '0 8 * * 1' });
   });
 
-  it('rapports résumés et coût du mois', async () => {
+  it('rapports résumés ; le coût de l’IA et le modèle ne sortent jamais vers le client', async () => {
     const run = await asSystem(db, async (trx) => {
       const row = await trx
         .insertInto('generation_runs')
@@ -69,6 +70,8 @@ describe('pilotage de la rédaction (GEN-01, GEN-11)', () => {
         .values([
           { workspace_id: workspaceId, run_id: row.id, provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'write', kind: 'text', cost_usd: '0.30', cost_eur: '0.26', counted_in_quota: true, at: NOW },
           { workspace_id: workspaceId, run_id: row.id, provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'verify', kind: 'text', cost_usd: '0.12', cost_eur: '0.10', counted_in_quota: false, at: NOW },
+          // Une image comptée au quota n'est pas un post rédigé.
+          { workspace_id: workspaceId, run_id: row.id, provider: 'higgsfield', model: 'soul', purpose: 'image', kind: 'image', units: 1, cost_usd: '0.05', cost_eur: '0.04', counted_in_quota: true, at: NOW },
           // Mois précédent : pas compté.
           { workspace_id: workspaceId, provider: 'anthropic', model: 'claude-opus-5-5', purpose: 'write', kind: 'text', cost_usd: '9', cost_eur: '8', counted_in_quota: true, at: new Date('2026-10-30T09:00:00Z') },
         ])
@@ -76,10 +79,70 @@ describe('pilotage de la rédaction (GEN-01, GEN-11)', () => {
       return row.id;
     });
     const status = await generationStatus(db, people.viewer, workspaceId, NOW);
-    expect(status.runs[0]).toMatchObject({ id: run, status: 'done', created: 2, withMarkers: 1, unplaced: 1, errors: 0, costUsd: 0.42 });
-    expect(status.month).toEqual({ costUsd: 0.42, costEur: 0.36, countedPosts: 1 });
-    expect(await getGenerationRun(db, people.viewer, workspaceId, run)).toMatchObject({ weeks: ['2026-11-16', '2026-11-23'], model: 'claude-opus-5-5', promptVersion: 'v1' });
+    expect(status.runs[0]).toMatchObject({ id: run, status: 'done', created: 2, withMarkers: 1, unplaced: 1, errors: 0 });
+    expect(status.month).toEqual({ countedPosts: 1 });
+    const detail = await getGenerationRun(db, people.viewer, workspaceId, run);
+    expect(detail).toMatchObject({ weeks: ['2026-11-16', '2026-11-23'] });
+    const visible = JSON.stringify({ status, detail });
+    for (const hidden of ['claude-opus', 'costUsd', 'costEur', 'promptVersion', '0.42']) expect(visible).not.toContain(hidden);
     await expect(getGenerationRun(db, people.stranger, workspaceId, run)).rejects.toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe('état réel de la rédaction', () => {
+  async function workspaceWith(options: { account?: boolean; line?: boolean; trialEnded?: boolean } = {}) {
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const user = await createUser(db, 'gestion');
+    await addMember(db, ws, user, 'admin');
+    if (options.account !== false) await createAccount(db, ws, { display_name: 'Compte' });
+    if (options.line !== false) await asSystem(db, (trx) => trx.insertInto('editorial_lines').values({ workspace_id: ws, version: 1, rules: '{}' }).execute());
+    if (options.trialEnded) await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: new Date(NOW.getTime() - 86_400_000) }).where('id', '=', org.orgId).execute());
+    return { ws, user };
+  }
+
+  it('sans compte, sans ligne ou sans quota : la demande est refusée, avec la prochaine action', async () => {
+    const noAccount = await workspaceWith({ account: false });
+    await expect(requestGeneration(db, noAccount.user, noAccount.ws, NOW)).rejects.toMatchObject({ code: 'redaction_sans_compte' });
+    expect((await generationStatus(db, noAccount.user, noAccount.ws, NOW)).blocker).toMatchObject({ code: 'redaction_sans_compte', href: `/comptes/${noAccount.ws}` });
+    const noLine = await workspaceWith({ line: false });
+    await expect(requestGeneration(db, noLine.user, noLine.ws, NOW)).rejects.toMatchObject({ code: 'redaction_sans_ligne' });
+    const over = await workspaceWith({ trialEnded: true });
+    await expect(requestGeneration(db, over.user, over.ws, NOW)).rejects.toMatchObject({ code: 'redaction_quota' });
+    expect((await generationStatus(db, over.user, over.ws, NOW)).blocker).toMatchObject({ code: 'redaction_quota', href: `/abonnement/${over.ws}`, message: expect.stringContaining('abonnement') });
+    const asked = await asSystem(db, (trx) => trx.selectFrom('workspaces').select('generation_requested_at').where('id', 'in', [noAccount.ws, noLine.ws, over.ws]).execute());
+    expect(asked.every((w) => w.generation_requested_at === null)).toBe(true);
+  });
+
+  it('dit où en est la rédaction : demandée, en cours, relance, échec, suspension', async () => {
+    const { ws, user } = await workspaceWith();
+    const phase = async (at = NOW) => (await generationStatus(db, user, ws, at)).phase;
+    expect(await phase()).toBe('idle');
+    await requestGeneration(db, user, ws, NOW);
+    expect(await phase()).toBe('requested');
+    const later = new Date(NOW.getTime() + 60_000);
+    const run = await asSystem(db, async (trx) => {
+      await trx.updateTable('workspaces').set({ generation_requested_at: null }).where('id', '=', ws).execute();
+      return trx.insertInto('generation_runs').values({ workspace_id: ws, kind: 'weekly', status: 'running', started_at: later, lease_until: new Date(later.getTime() + 600_000) }).returning('id').executeTakeFirstOrThrow();
+    });
+    expect(await phase(later)).toBe('running');
+    const retryAt = new Date(later.getTime() + 120_000);
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('generation_runs').set({ status: 'failed', finished_at: later, lease_until: null, error: 'Fournisseur injoignable' }).where('id', '=', run.id).execute();
+      await trx.updateTable('workspaces').set({ generation_retry_at: retryAt, generation_failures: 1 }).where('id', '=', ws).execute();
+    });
+    expect(await generationStatus(db, user, ws, later)).toMatchObject({ phase: 'retrying', retryAt });
+    await asSystem(db, (trx) => trx.insertInto('ai_service_hold').values({ reason: 'quota', detail: 'plafond', since: later, until: new Date(later.getTime() + 1_800_000) }).execute());
+    expect(await phase(later)).toBe('held');
+    await asSystem(db, async (trx) => {
+      await trx.deleteFrom('ai_service_hold').execute();
+      await trx.updateTable('workspaces').set({ generation_retry_at: null, generation_failures: 0 }).where('id', '=', ws).execute();
+    });
+    expect(await phase(later)).toBe('failed');
+    // « Réessayer » repart de zéro.
+    await requestGeneration(db, user, ws, new Date(later.getTime() + 1000));
+    expect(await asSystem(db, (trx) => trx.selectFrom('workspaces').select(['generation_retry_at', 'generation_failures']).where('id', '=', ws).executeTakeFirstOrThrow())).toEqual({ generation_retry_at: null, generation_failures: 0 });
+    expect(await phase(later)).toBe('requested');
   });
 });
 

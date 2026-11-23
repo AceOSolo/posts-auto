@@ -25,6 +25,20 @@ describe('garde de mise en production', () => {
     expect(() => assertProductionConfig(complete)).not.toThrow();
   });
 
+  it('un NODE_ENV oublié sur une adresse publique ne désactive pas la garde', () => {
+    const { NODE_ENV: _omitted, ...withoutNodeEnv } = complete;
+    expect(isPublicDeployment(withoutNodeEnv)).toBe(true);
+    expect(checkProductionConfig({ ...withoutNodeEnv, AI_MODE: 'fake' }).errors.join(' ')).toContain('AI_MODE=fake');
+  });
+
+  it('jamais de texte simulé sur un vrai LinkedIn, même en local', () => {
+    const local = { NODE_ENV: 'production', APP_URL: 'http://localhost:3000', AI_MODE: 'fake', LINKEDIN_MODE: 'api', LINKEDIN_CLIENT_ID: 'id' };
+    expect(checkProductionConfig(local).errors.join(' ')).toContain('texte de démonstration');
+    expect(() => assertProductionConfig(local)).toThrow('Démarrage refusé');
+    expect(checkProductionConfig({ ...local, LINKEDIN_MODE: 'fake' }).errors).toEqual([]);
+    expect(checkProductionConfig({ NODE_ENV: 'development', AI_MODE: 'fake' }).errors).toEqual([]);
+  });
+
   it.each([
     [{ NODE_ENV: 'development', APP_URL: 'https://app.exemple.fr', BILLING_MODE: 'fake' }],
     [{ NODE_ENV: 'production', APP_URL: 'http://localhost:3000', BILLING_MODE: 'fake' }],

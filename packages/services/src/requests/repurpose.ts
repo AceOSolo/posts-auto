@@ -8,6 +8,7 @@ import { type TextModel, costUsd, proposeAngles } from '@posts-auto/ai';
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { canPropose, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
+import { assertAiAllowed } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { SafeFetchError } from '../net/safe-fetch.ts';
 import { type PageFetcher, fetchPage, pageText } from '../onboarding/editorial-proposal.ts';
@@ -21,6 +22,14 @@ export interface RepurposeOutcome {
   readonly ideaIds: readonly string[];
   /** Consignes trouvées dans l'article et ignorées. */
   readonly suspicious: readonly string[];
+}
+
+/** Un même article n'est décliné qu'une fois, tant que ses idées n'ont pas été écartées. */
+async function assertNotDeclined(db: Database, workspaceId: string, urls: readonly string[]): Promise<void> {
+  const existing = await asSystem(db, (trx) =>
+    trx.selectFrom('ideas').select('id').where('workspace_id', '=', workspaceId).where('link', 'in', [...urls]).where('status', '<>', 'dismissed').limit(1).executeTakeFirst(),
+  );
+  if (existing !== undefined) throw new RefusedError('article_deja_decline', 'Cet article a déjà été décliné : ses idées sont dans votre boîte à idées.');
 }
 
 export async function ideasFromArticle(
@@ -52,6 +61,8 @@ export async function ideasFromArticle(
       .executeTakeFirstOrThrow(),
   );
   if (Number(recent.n) >= REPURPOSES_PER_HOUR) throw new RefusedError('trop_de_declinaisons', 'Trop de déclinaisons demandées : réessayez dans une heure.');
+  await assertAiAllowed(db, workspaceId, now);
+  await assertNotDeclined(db, workspaceId, [url]);
 
   let article: { url: string; text: string };
   try {
@@ -62,6 +73,8 @@ export async function ideasFromArticle(
     throw new RefusedError('site_illisible', `L’article n’a pas pu être lu : ${error.message}`);
   }
   if (article.text.length < 200) throw new RefusedError('article_vide', 'La page ne contient pas assez de texte pour en tirer des posts.');
+  // L'adresse finale peut différer de celle collée (redirection).
+  if (article.url !== url) await assertNotDeclined(db, workspaceId, [article.url]);
 
   const { angles, suspicious, call } = await proposeAngles(model, {
     companyName: workspace.name,

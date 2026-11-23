@@ -9,8 +9,9 @@
  */
 import { asDocument, costUsd } from '@posts-auto/ai';
 import { asSystem } from '@posts-auto/db';
-import { learningConsented } from '@posts-auto/services';
+import { learningConsented, workspaceMayUseAi } from '@posts-auto/services';
 import { z } from 'zod';
+import { activeAiHold } from './ai-guard.ts';
 import { ACTIVE_ACCOUNT_STATUSES } from './load.ts';
 import type { GenerationDeps } from './weekly.ts';
 
@@ -43,6 +44,7 @@ export interface LearningReport {
 export async function runLearningTick(deps: GenerationDeps): Promise<LearningReport> {
   const { db, model } = deps;
   const now = (deps.clock ?? (() => new Date()))();
+  if ((await activeAiHold(db, now)) !== null) return { updated: [], skipped: 0 };
   const accounts = await asSystem(db, (trx) =>
     trx
       .selectFrom('social_accounts as a')
@@ -51,6 +53,8 @@ export async function runLearningTick(deps: GenerationDeps): Promise<LearningRep
       .where('a.status', 'in', [...ACTIVE_ACCOUNT_STATUSES])
       // LNK-09 : rien n'est appris d'un profil sans l'accord de son titulaire.
       .where(learningConsented('a'))
+      // A5-09 : pas d'appel à l'IA après l'essai, une résiliation ou pendant une suspension.
+      .where(workspaceMayUseAi('a.workspace_id', now))
       .execute(),
   );
   const report = { updated: [] as string[], skipped: 0 };

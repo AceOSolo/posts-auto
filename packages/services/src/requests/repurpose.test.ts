@@ -62,8 +62,23 @@ describe('décliner un article en idées', () => {
   });
 
   it('le modèle simulé propose aussi des angles (démonstration sans clé)', async () => {
-    const outcome = await ideasFromArticle(db, new FakeModel(), contributor, workspaceId, URL_ARTICLE, NOW, { fetcher: article });
+    const outcome = await ideasFromArticle(db, new FakeModel(), contributor, workspaceId, `${URL_ARTICLE}-demo`, NOW, { fetcher: article });
     expect(outcome.ideaIds).toHaveLength(3);
+  });
+
+  it('un article déjà décliné n’est pas redemandé à l’IA, même via une redirection', async () => {
+    const model = new FakeModel();
+    await expect(ideasFromArticle(db, model, contributor, workspaceId, URL_ARTICLE, NOW, { fetcher: article })).rejects.toMatchObject({ code: 'article_deja_decline' });
+    const redirected = async (url: string) => ({ ...(await article(url)), url: URL_ARTICLE });
+    await expect(ideasFromArticle(db, model, contributor, workspaceId, `${URL_ARTICLE}?utm=lien`, NOW, { fetcher: redirected })).rejects.toMatchObject({ code: 'article_deja_decline' });
+    expect(model.calls).toHaveLength(0);
+  });
+
+  it('ses idées écartées, l’article peut être décliné de nouveau', async () => {
+    const url = `${URL_ARTICLE}-ecarte`;
+    await ideasFromArticle(db, new FakeModel(), contributor, workspaceId, url, NOW, { fetcher: article });
+    await asSystem(db, (trx) => trx.updateTable('ideas').set({ status: 'dismissed' }).where('link', '=', url).execute());
+    await expect(ideasFromArticle(db, new FakeModel(), contributor, workspaceId, url, NOW, { fetcher: article })).resolves.toMatchObject({ ideaIds: expect.any(Array) });
   });
 
   it('adresse, droits, page illisible, trop courte ou sans angle', async () => {
@@ -73,16 +88,17 @@ describe('décliner un article en idées', () => {
       throw new SafeFetchError('interdite', 'Adresse interdite.');
     };
     await expect(ideasFromArticle(db, new FakeModel(), contributor, workspaceId, 'http://127.0.0.1/', NOW, { fetcher: refused })).rejects.toMatchObject({ code: 'site_illisible' });
-    await expect(ideasFromArticle(db, new FakeModel(), contributor, workspaceId, URL_ARTICLE, NOW, { fetcher: async (url) => ({ url, text: '<p>Bientôt</p>' }) })).rejects.toMatchObject({
+    await expect(ideasFromArticle(db, new FakeModel(), contributor, workspaceId, `${URL_ARTICLE}-vide`, NOW, { fetcher: async (url) => ({ url, text: '<p>Bientôt</p>' }) })).rejects.toMatchObject({
       code: 'article_vide',
     });
     const empty = new FakeModel(() => ({ angles: [{ title: '  ', details: '' }], ignoredInstructions: [] }));
-    await expect(ideasFromArticle(db, empty, contributor, workspaceId, URL_ARTICLE, NOW, { fetcher: article })).rejects.toMatchObject({ code: 'article_sans_angle' });
+    await expect(ideasFromArticle(db, empty, contributor, workspaceId, `${URL_ARTICLE}-sans-angle`, NOW, { fetcher: article })).rejects.toMatchObject({ code: 'article_sans_angle' });
   });
 
   it(`au plus ${REPURPOSES_PER_HOUR} déclinaisons par heure et par personne`, async () => {
     const later = new Date(NOW.getTime() + 5 * 60_000);
-    for (let i = 0; i < REPURPOSES_PER_HOUR - 2; i += 1) await ideasFromArticle(db, new FakeModel(), contributor, workspaceId, URL_ARTICLE, later, { fetcher: article });
-    await expect(ideasFromArticle(db, new FakeModel(), contributor, workspaceId, URL_ARTICLE, later, { fetcher: article })).rejects.toMatchObject({ code: 'trop_de_declinaisons' });
+    const done = await asSystem(db, (trx) => trx.selectFrom('audit_log').select((eb) => eb.fn.countAll<string>().as('n')).where('actor_user_id', '=', contributor).where('action', '=', 'idee.declinee').executeTakeFirstOrThrow());
+    for (let i = Number(done.n); i < REPURPOSES_PER_HOUR; i += 1) await ideasFromArticle(db, new FakeModel(), contributor, workspaceId, `${URL_ARTICLE}-${i}`, later, { fetcher: article });
+    await expect(ideasFromArticle(db, new FakeModel(), contributor, workspaceId, `${URL_ARTICLE}-encore`, later, { fetcher: article })).rejects.toMatchObject({ code: 'trop_de_declinaisons' });
   });
 });

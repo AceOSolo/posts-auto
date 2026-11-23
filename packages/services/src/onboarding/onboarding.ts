@@ -15,7 +15,7 @@ import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
 import { saveAccountProfile } from '../editorial/account-profiles.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
-import { configureGeneration, requestGeneration } from '../planning/generation.ts';
+import { configureGeneration, generationProgress, requestGeneration } from '../planning/generation.ts';
 import { type SamplePost, parseSamplePost } from './sample-post.ts';
 
 export const COMPANY_SIZES = ['1-9', '10-49', '50-249', '250+'] as const;
@@ -24,8 +24,13 @@ export type CompanySize = (typeof COMPANY_SIZES)[number];
 export type OnboardingStepKey = 'entreprise' | 'comptes' | 'ligne' | 'creneaux' | 'redaction';
 export const ONBOARDING_STEP_KEYS: readonly OnboardingStepKey[] = ['entreprise', 'comptes', 'ligne', 'creneaux', 'redaction'];
 
-/** Où en est la première rédaction : elle prend plusieurs minutes et peut échouer. */
-export type GenerationProgress = 'aucune' | 'demandee' | 'en_cours' | 'echec' | 'faite';
+/**
+ * Où en est la première rédaction : elle prend plusieurs minutes et peut échouer.
+ * - `relance` : un essai a échoué, le suivant est programmé ;
+ * - `en_pause` : service d'IA suspendu, la demande repartira seule ;
+ * - `sans_post` : terminée sans aucun post à valider. « Faite » exige au moins un post.
+ */
+export type GenerationProgress = 'aucune' | 'demandee' | 'en_cours' | 'relance' | 'en_pause' | 'echec' | 'sans_post' | 'faite';
 
 export interface OnboardingStep {
   readonly key: OnboardingStepKey;
@@ -58,6 +63,10 @@ export interface Onboarding {
   /** Charte visuelle enregistrée (facultative). */
   readonly brandDone: boolean;
   readonly generation: GenerationProgress;
+  /** Prochain essai automatique, ou fin prévue de la suspension. */
+  readonly generationRetryAt: Date | null;
+  /** Posts rédigés : déjà déposés pendant la rédaction, à valider ensuite. */
+  readonly generationPosts: number;
   /** La rédaction de chaque semaine est activée. */
   readonly autoGeneration: boolean;
   /** Lancer la première rédaction activera aussi celle de chaque semaine. */
@@ -87,7 +96,7 @@ async function requireRole(trx: Tx, userId: string, workspaceId: string) {
   return role;
 }
 
-async function computeSteps(trx: Tx, workspaceId: string) {
+async function computeSteps(trx: Tx, workspaceId: string, now: Date) {
   const ws = encodeURIComponent(workspaceId);
   const workspace = await trx
     .selectFrom('workspaces')
@@ -109,19 +118,33 @@ async function computeSteps(trx: Tx, workspaceId: string) {
     .where('a.status', '<>', 'revoked')
     .execute();
   const editorial = await trx.selectFrom('editorial_lines').select('id').where('workspace_id', '=', workspaceId).limit(1).executeTakeFirst();
-  const latestRun = await trx.selectFrom('generation_runs').select(['status', 'started_at']).where('workspace_id', '=', workspaceId).orderBy('started_at', 'desc').limit(1).executeTakeFirst();
   const finishedRun = await trx.selectFrom('generation_runs').select('id').where('workspace_id', '=', workspaceId).where('status', '=', 'done').limit(1).executeTakeFirst();
+  const posts = await trx
+    .selectFrom('posts')
+    .select((eb) => eb.fn.countAll<string>().as('n'))
+    .where('workspace_id', '=', workspaceId)
+    .where('status', '<>', 'remplace')
+    .executeTakeFirstOrThrow();
+  const postCount = Number(posts.n);
+  const progress = await generationProgress(trx, workspaceId, now);
 
+  // « Faite » : une rédaction a abouti et il y a au moins un post. Jamais « Tout est prêt » à vide.
   const generation: GenerationProgress =
-    finishedRun !== undefined
+    finishedRun !== undefined && postCount > 0
       ? 'faite'
-      : latestRun?.status === 'running'
+      : progress.phase === 'running'
         ? 'en_cours'
-        : workspace.generation_requested_at !== null && (latestRun === undefined || workspace.generation_requested_at.getTime() > latestRun.started_at.getTime())
+        : progress.phase === 'requested'
           ? 'demandee'
-          : latestRun?.status === 'failed'
-            ? 'echec'
-            : 'aucune';
+          : progress.phase === 'retrying'
+            ? 'relance'
+            : progress.phase === 'held'
+              ? 'en_pause'
+              : progress.phase === 'failed'
+                ? 'echec'
+                : finishedRun !== undefined
+                  ? 'sans_post'
+                  : 'aucune';
 
   const accountsToFinish: AccountToFinish[] = accounts
     .map((a) => ({
@@ -178,19 +201,25 @@ async function computeSteps(trx: Tx, workspaceId: string) {
           ? 'Faite : les posts attendent leur validation.'
           : generation === 'echec'
             ? 'La dernière rédaction n’a pas abouti.'
-            : generation === 'aucune'
-              ? 'L’IA rédige les posts des deux prochaines semaines.'
-              : 'L’IA rédige vos posts.',
+            : generation === 'relance'
+              ? 'Un nouvel essai est programmé.'
+              : generation === 'en_pause'
+                ? 'Rédaction retardée : elle repartira seule.'
+                : generation === 'sans_post'
+                  ? 'Terminée sans aucun post à valider.'
+                  : generation === 'aucune'
+                    ? 'L’IA rédige les posts des deux prochaines semaines.'
+                    : 'L’IA rédige vos posts.',
       href: `/planning/${ws}/redactions`,
     },
   ];
-  return { steps, workspace, generation, accountsToFinish };
+  return { steps, workspace, generation, generationRetryAt: progress.retryAt, generationPosts: generation === 'en_cours' ? progress.postsInRun : postCount, accountsToFinish };
 }
 
-export async function getOnboarding(db: Database, userId: string, workspaceId: string): Promise<Onboarding> {
+export async function getOnboarding(db: Database, userId: string, workspaceId: string, now: Date = new Date()): Promise<Onboarding> {
   return asUser(db, userId, async (trx) => {
     const role = await requireRole(trx, userId, workspaceId);
-    const { steps, workspace, generation, accountsToFinish } = await computeSteps(trx, workspaceId);
+    const { steps, workspace, generation, generationRetryAt, generationPosts, accountsToFinish } = await computeSteps(trx, workspaceId, now);
     const post = await trx.selectFrom('posts').select('id').where('workspace_id', '=', workspaceId).limit(1).executeTakeFirst();
     return {
       workspaceId,
@@ -201,6 +230,8 @@ export async function getOnboarding(db: Database, userId: string, workspaceId: s
       current: steps.find((s) => !s.done)?.key ?? null,
       brandDone: workspace.branding !== null,
       generation,
+      generationRetryAt,
+      generationPosts,
       autoGeneration: workspace.auto_generation,
       weeklyOnLaunch: !workspace.auto_generation && (role === 'owner' || role === 'admin') && post === undefined,
       accountsToFinish,
@@ -285,7 +316,7 @@ export async function pendingOnboardings(db: Database, userId: string): Promise<
     const result: { workspaceId: string; workspaceName: string; doneCount: number; total: number }[] = [];
     for (const w of workspaces) {
       if (!canManageContent(await workspaceRole(trx, userId, w.id))) continue;
-      const { steps, workspace } = await computeSteps(trx, w.id);
+      const { steps, workspace } = await computeSteps(trx, w.id, new Date());
       const doneCount = steps.filter((s) => s.done).length;
       // Toutes les étapes faites : plus besoin de l'indicateur, même si l'assistant n'a pas été fermé.
       if (doneCount < steps.length) result.push({ workspaceId: w.id, workspaceName: workspace.name, doneCount, total: steps.length });

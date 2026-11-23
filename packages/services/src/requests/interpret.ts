@@ -7,6 +7,7 @@ import { type Interpretation, type TextModel, costUsd, interpretRequest } from '
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { canPropose, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
+import { assertAiAllowed } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 
 /** Au plus 20 pré-remplissages par personne et par heure : chaque clic coûte un appel à l'IA. */
@@ -25,10 +26,13 @@ export async function interpretPostRequest(
 ): Promise<Interpretation> {
   const text = cleanText(rawText, 5000);
   if (text === null) throw new RefusedError('demande_vide', 'Décrivez d’abord le post souhaité.');
-  const { accounts, timeZone } = await asUser(db, userId, async (trx) => {
+  await asUser(db, userId, async (trx) => {
     const role = await workspaceRole(trx, userId, workspaceId);
     if (role === null) throw new NotFoundError('Espace');
     if (!canPropose(role)) throw new ForbiddenError('requestPost');
+  });
+  await assertAiAllowed(db, workspaceId, now);
+  const { accounts, timeZone } = await asUser(db, userId, async (trx) => {
     const recent = await trx
       .selectFrom('audit_log')
       .select((eb) => eb.fn.countAll<string>().as('n'))

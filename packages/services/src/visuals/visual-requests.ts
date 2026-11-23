@@ -9,6 +9,7 @@
  */
 import { type Database, asUser } from '@posts-auto/db';
 import { audit } from '../audit.ts';
+import { assertAiAllowed } from '../billing/allowance.ts';
 import { RefusedError } from '../errors.ts';
 import { MAX_PHOTOS_PER_POST, editablePost } from '../posts/post-media.ts';
 
@@ -27,6 +28,8 @@ export async function requestVisualRedo(
 ): Promise<void> {
   if (!PHOTO_MODES.includes(input.photoMode)) throw new RefusedError('photo_mode', 'Choix de photo inconnu.');
   const instruction = input.instruction?.replace(/\s+/g, ' ').trim().slice(0, 1000) || null;
+  const visible = await asUser(db, userId, (trx) => trx.selectFrom('posts').select('workspace_id').where('id', '=', postId).executeTakeFirst());
+  if (visible !== undefined) await assertAiAllowed(db, visible.workspace_id, now);
   await asUser(db, userId, async (trx) => {
     const status = await trx.selectFrom('posts').select('status').where('id', '=', postId).executeTakeFirst();
     if (status !== undefined && !VISUAL_STATUSES.includes(status.status)) {

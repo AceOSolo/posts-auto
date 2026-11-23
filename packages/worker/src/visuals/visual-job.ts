@@ -11,7 +11,9 @@
 import { ModelError, type TextModel } from '@posts-auto/ai';
 import { addMinutes, applyPostCommand } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
+import { workspaceMayUseAi } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
+import { activeAiHold } from '../generation/ai-guard.ts';
 import type { MediaStore } from '../media/media-store.ts';
 import { type AccountVisual, type CanvaRenderer, prepareVisual, storeVisual } from './prepare.ts';
 import { imagesGeneratedFor, loadPreviousVisual, openVisualSession, photoPlan } from './session.ts';
@@ -43,12 +45,16 @@ export interface VisualTickReport {
 export async function runVisualTick(deps: VisualJobDeps): Promise<VisualTickReport> {
   const clock = deps.clock ?? (() => new Date());
   const now = clock();
+  // Suspension de l'IA : les visuels attendent sa levée, sans consommer d'essai.
+  if ((await activeAiHold(deps.db, now)) !== null) return { done: [], dropped: [], retrying: [], failed: [] };
   const claimed = await asSystem(deps.db, async (trx) => {
     const rows = await trx
       .selectFrom('visual_tasks')
       .select('post_id')
       .where('failed_at', 'is', null)
       .where((eb) => eb.or([eb('lease_until', 'is', null), eb('lease_until', '<', now)]))
+      // A5-09 : pas d'appel à l'IA après l'essai, une résiliation ou pendant une suspension.
+      .where(workspaceMayUseAi('visual_tasks.workspace_id', now))
       .orderBy('created_at')
       .limit(BATCH)
       .forUpdate()
@@ -137,6 +143,16 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
     return stored ? 'done' : 'dropped';
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (error instanceof ModelError && error.suspendsTasks) {
+      await asSystem(db, (trx) =>
+        trx
+          .updateTable('visual_tasks')
+          .set((eb) => ({ lease_until: null, error: message, attempts: eb('attempts', '-', 1) }))
+          .where('post_id', '=', postId)
+          .execute(),
+      );
+      return 'retrying';
+    }
     const retryable = !(error instanceof FinalError) && (error instanceof ModelError ? error.retryable : true);
     const failed = !retryable || task.attempts >= VISUAL_TASK_MAX_ATTEMPTS;
     await asSystem(db, (trx) =>

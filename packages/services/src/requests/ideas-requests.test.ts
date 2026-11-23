@@ -3,7 +3,7 @@ import { addMember, closeTestDatabase, createAccount, createOrganization, create
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
-import { createPostRequest, listIdeas, listPostRequests, saveIdea, setIdeaStatus } from './ideas-requests.ts';
+import { createPostRequest, listIdeas, listPostRequests, retryPostRequest, saveIdea, setIdeaStatus } from './ideas-requests.ts';
 
 let db: Database;
 let workspaceId: string;
@@ -31,6 +31,30 @@ beforeAll(async () => {
   foreign = await createAccount(db, otherWorkspace);
 });
 afterAll(() => closeTestDatabase(db));
+
+describe('demandes et limite de rédaction', () => {
+  it('essai terminé : la demande est refusée tout de suite, avec la raison, et rien n’est enregistré', async () => {
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const user = await createUser(db, 'fin-essai-demande');
+    await addMember(db, ws, user, 'editor');
+    const account = await createAccount(db, ws, { display_name: 'Compte' });
+    await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: new Date(NOW.getTime() - 86_400_000) }).where('id', '=', org.orgId).execute());
+    await expect(createPostRequest(db, media, user, ws, { rawText: 'Un post sur le salon', accountIds: [account] }, NOW)).rejects.toMatchObject({ code: 'redaction_quota', message: expect.stringContaining('abonnement') });
+    expect((await listPostRequests(db, user, ws)).requests).toEqual([]);
+  });
+
+  it('« Réessayer » : réservé à l’auteur et à la gestion du contenu, sur une demande non aboutie', async () => {
+    const id = await createPostRequest(db, media, people.contributor, workspaceId, { rawText: 'Demande à relancer', accountIds: [jp] }, NOW);
+    await expect(retryPostRequest(db, people.contributor, workspaceId, id, NOW)).rejects.toMatchObject({ code: 'demande_en_cours' });
+    await asSystem(db, (trx) => trx.updateTable('post_requests').set({ status: 'impossible', attempts: 5, last_error: 'panne', followup: 'Non aboutie' }).where('id', '=', id).execute());
+    await expect(retryPostRequest(db, people.other, workspaceId, id, NOW)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(retryPostRequest(db, people.stranger, workspaceId, id, NOW)).rejects.toBeInstanceOf(NotFoundError);
+    await retryPostRequest(db, people.contributor, workspaceId, id, NOW);
+    const row = await asSystem(db, (trx) => trx.selectFrom('post_requests').select(['status', 'attempts', 'last_error']).where('id', '=', id).executeTakeFirstOrThrow());
+    expect(row).toEqual({ status: 'new', attempts: 0, last_error: null });
+  });
+});
 
 describe('idées (IDE-01)', () => {
   it('une contributrice propose une idée ; elle et la gestion du contenu peuvent la modifier, pas une autre contributrice', async () => {

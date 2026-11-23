@@ -9,9 +9,10 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { PostStatus } from '@posts-auto/core';
-import { type Database, type Tx, asUser } from '@posts-auto/db';
+import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { canManageContent, canPropose, workspaceRole } from '../access.ts';
 import { audit, cleanLines, cleanText } from '../audit.ts';
+import { allowanceForWorkspace } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
@@ -240,6 +241,9 @@ export async function createPostRequest(
     if (!result.ok) throw new RefusedError(result.code, `Photo n°${index + 1} refusée.`);
     return { mime: result.mime, bytes: result.bytes };
   });
+  // A3-13 : dire la limite avant d'accepter une demande qui ne pourrait pas être rédigée.
+  const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
+  if (allowance.posts.remaining === 0) throw new RefusedError('redaction_quota', allowance.reason ?? allowance.limitReason);
 
   return asUser(db, userId, async (trx) => {
     if (!canPropose(await requireRole(trx, userId, workspaceId))) throw new ForbiddenError('requestPost');
@@ -259,6 +263,28 @@ export async function createPostRequest(
     }
     await audit(trx, { workspaceId, actorUserId: userId, action: 'demande.creee', entity: 'post_request', entityId: request.id, details: { accounts: accountIds.length, photos: checked.length }, at: now });
     return request.id;
+  });
+}
+
+/**
+ * « Réessayer » sur une demande qui n'a pas abouti : elle repart telle quelle, sans re-saisie,
+ * avec tous ses essais. Réservé à son auteur et à la gestion du contenu.
+ */
+export async function retryPostRequest(db: Database, userId: string, workspaceId: string, requestId: string, now: Date): Promise<void> {
+  const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
+  await asUser(db, userId, async (trx) => {
+    const role = await requireRole(trx, userId, workspaceId);
+    const request = await trx.selectFrom('post_requests').select(['status', 'created_by']).where('id', '=', requestId).where('workspace_id', '=', workspaceId).executeTakeFirst();
+    if (request === undefined) throw new NotFoundError('Demande');
+    if (!canManageContent(role) && !(canPropose(role) && request.created_by === userId)) throw new ForbiddenError('retryRequest');
+    if (request.status !== 'impossible') throw new RefusedError('demande_en_cours', 'Cette demande est déjà en cours ou traitée.');
+    if (allowance.posts.remaining === 0) throw new RefusedError('redaction_quota', allowance.reason ?? allowance.limitReason);
+    await trx
+      .updateTable('post_requests')
+      .set({ status: 'new', attempts: 0, retry_at: null, last_error: null, processed_at: null, followup: 'Nouvel essai demandé : la rédaction reprend.' })
+      .where('id', '=', requestId)
+      .execute();
+    await audit(trx, { workspaceId, actorUserId: userId, action: 'demande.relancee', entity: 'post_request', entityId: requestId, details: {}, at: now });
   });
 }
 

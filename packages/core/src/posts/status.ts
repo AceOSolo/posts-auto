@@ -329,10 +329,16 @@ export type TextEditOutcome =
  * RÈG-07 : un post validé puis corrigé reste validé si la correction vient du
  * titulaire ou d'un délégué ; sinon il repasse « à valider ». De même pour un post en
  * erreur : sa relance publierait un texte que le titulaire n'a pas vu.
+ * Un post « à modifier » corrigé à la main repasse « à valider » : la personne a fait la
+ * modification elle-même, y compris quand la reprise par l'IA a échoué.
  * Le droit de corriger (rôle éditeur, admin, titulaire) est vérifié en amont.
  */
 export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date): TextEditOutcome {
   if (!EDITABLE_STATUSES.has(post.status)) return { allowed: false };
+
+  if (post.status === 'modif') {
+    return { allowed: true, statusChange: { from: 'modif', to: 'a_valider', actor, at, reason: 'Texte corrigé à la main : à valider' } };
+  }
 
   const editedByOutsider = actor.kind === 'user' && actor.accountRelation === 'none';
   if ((post.status === 'valide' || post.status === 'erreur') && editedByOutsider) {

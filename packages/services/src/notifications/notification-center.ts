@@ -64,13 +64,25 @@ export function describeNotification(kind: string, payload: Record<string, unkno
         title: payload['impossible'] === true ? 'Votre demande de post n’a pas pu être traitée' : 'Votre demande de post est rédigée',
         href: str(payload['workspaceId']) ? `/demandes/${encodeURIComponent(str(payload['workspaceId']))}` : null,
       };
-    case 'generation_terminee':
+    case 'generation_terminee': {
+      const created = Number(payload['created']);
+      const workspace = str(payload['workspaceId']) ? encodeURIComponent(str(payload['workspaceId'])) : null;
+      if (payload['failed'] === true) return { title: 'Votre rédaction n’a pas abouti : relancez-la en un clic', href: workspace === null ? null : `/planning/${workspace}/redactions` };
+      if (payload['first'] === true && created > 0) {
+        return { title: 'Votre premier post est prêt', href: str(payload['firstPostId']) ? `/posts/${encodeURIComponent(str(payload['firstPostId']))}` : '/' };
+      }
       return {
-        title: `Rédaction terminée : ${String(payload['created'])} post(s) rédigé(s)`,
-        href: str(payload['workspaceId']) && str(payload['runId']) ? `/planning/${encodeURIComponent(str(payload['workspaceId']))}/redactions/${encodeURIComponent(str(payload['runId']))}` : null,
+        title: created === 0 ? 'Rédaction terminée sans nouveau post' : `Rédaction terminée : ${created} post${created > 1 ? 's' : ''} rédigé${created > 1 ? 's' : ''}`,
+        href: workspace !== null && str(payload['runId']) ? `/planning/${workspace}/redactions/${encodeURIComponent(str(payload['runId']))}` : null,
       };
+    }
+    case 'ia_suspendue':
+      return { title: payload['reason'] === 'auth' ? 'Clé du fournisseur d’IA refusée : tâches en attente' : 'Plafond de dépenses de l’IA atteint : tâches en attente', href: '/admin/supervision' };
     case 'reprise_manuelle':
-      return { title: `Un post de ${account} doit être repris à la main (3 reprises déjà faites)`, href: post };
+      return {
+        title: payload['panne'] === true ? `La modification d’un post de ${account} n’a pas pu être faite : corrigez-le vous-même` : `Un post de ${account} doit être repris à la main (3 reprises déjà faites)`,
+        href: post,
+      };
     case 'publication_manuelle':
       return { title: `À publier maintenant sur ${account} (publication manuelle) : texte et images envoyés par e-mail`, href: post };
     case 'impaye':

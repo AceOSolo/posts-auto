@@ -19,9 +19,13 @@ export interface ProductionConfigReport {
 
 const filled = (env: Env, key: string) => (env[key] ?? '').trim() !== '';
 
-/** Vrai pour un serveur en production joignable ailleurs que sur la machine elle-même. */
+/**
+ * Vrai pour un serveur en production joignable ailleurs que sur la machine elle-même.
+ * `NODE_ENV=development` est un choix explicite ; un `NODE_ENV` oublié sur une adresse
+ * publique ne désactive pas la garde.
+ */
 export function isPublicDeployment(env: Env): boolean {
-  if (env['NODE_ENV'] !== 'production') return false;
+  if (env['NODE_ENV'] !== 'production' && (env['NODE_ENV'] !== undefined || !filled(env, 'APP_URL'))) return false;
   if (!filled(env, 'APP_URL')) return true;
   try {
     return !LOCAL_HOSTS.has(new URL(env['APP_URL'] as string).hostname);
@@ -30,8 +34,15 @@ export function isPublicDeployment(env: Env): boolean {
   }
 }
 
+/** Texte simulé et vrai LinkedIn : la seule combinaison qui publierait une démonstration chez un client. */
+const SIMULATED_TEXT_ON_REAL_LINKEDIN = 'AI_MODE=fake avec un vrai LinkedIn : un texte de démonstration serait publié';
+
+function simulatedTextCanBePublished(env: Env): boolean {
+  return env['AI_MODE'] === 'fake' && env['LINKEDIN_MODE'] !== 'fake' && filled(env, 'LINKEDIN_CLIENT_ID');
+}
+
 export function checkProductionConfig(env: Env): ProductionConfigReport {
-  if (!isPublicDeployment(env)) return { errors: [], warnings: [] };
+  if (!isPublicDeployment(env)) return { errors: simulatedTextCanBePublished(env) ? [SIMULATED_TEXT_ON_REAL_LINKEDIN] : [], warnings: [] };
   const errors: string[] = [];
   const warnings: string[] = [];
   const require = (key: string, effect: string) => {

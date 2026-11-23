@@ -92,6 +92,15 @@ export interface AccountWebhooks {
   workspace_id: string;
 }
 
+export interface AiServiceHold {
+  alerted_at: Timestamp | null;
+  detail: string;
+  id: Generated<number>;
+  reason: string;
+  since: Timestamp;
+  until: Timestamp;
+}
+
 export interface AiUsage {
   account_id: string | null;
   at: Generated<Timestamp>;
@@ -536,6 +545,7 @@ export interface PostRequests {
   processed_at: Timestamp | null;
   raw_text: string | null;
   requester_label: string | null;
+  retry_at: Timestamp | null;
   status: Generated<string>;
   title: string | null;
   updated_at: Generated<Timestamp>;
@@ -565,6 +575,7 @@ export interface Posts {
   last_error: string | null;
   motif: string | null;
   must_publish_by: Timestamp | null;
+  needs_human_review: Generated<boolean>;
   next_publish_attempt_at: Timestamp | null;
   origin: string;
   original_scheduled_at: Timestamp | null;
@@ -579,6 +590,7 @@ export interface Posts {
   reschedule_count: Generated<number>;
   rework_attempts: Generated<number>;
   rework_lease_until: Timestamp | null;
+  rework_retry_at: Timestamp | null;
   scheduled_at: Timestamp;
   source_note: string | null;
   status: Generated<string>;
@@ -901,7 +913,9 @@ export interface Workspaces {
   company_size: string | null;
   created_at: Generated<Timestamp>;
   generation_cron: Generated<string>;
+  generation_failures: Generated<number>;
   generation_requested_at: Timestamp | null;
+  generation_retry_at: Timestamp | null;
   holidays_calendar: Generated<string>;
   id: Generated<string>;
   image_budget_monthly: Generated<number>;
@@ -928,6 +942,7 @@ export interface DB {
   account_followers: AccountFollowers;
   account_profiles: AccountProfiles;
   account_webhooks: AccountWebhooks;
+  ai_service_hold: AiServiceHold;
   ai_usage: AiUsage;
   announcements: Announcements;
   api_keys: ApiKeys;
