@@ -1,6 +1,6 @@
 'use server';
 
-import { type PlannedEntry, type RowTarget, pamEntries, parseCsv, readPamLayout, readSubjectSheet } from '@posts-auto/core';
+import { type PlannedEntry, type RowTarget, pamEntries, parseCsv, pastWeekColumns, readPamLayout, readSubjectSheet } from '@posts-auto/core';
 import {
   addPlanningEntry,
   addWorldDay,
@@ -17,6 +17,7 @@ import {
   NotFoundError,
   parseRowKey,
   placeSubject,
+  planningGrid,
   RefusedError,
   requestGeneration,
   saveEvent,
@@ -251,10 +252,12 @@ export async function previewImportAction(workspaceId: string, form: FormData): 
   }
   if (content.trim() === '') redirect(`/planning/${workspaceId}/import?message=fichier_vide${fromWizard}`);
   const kind = text(form, 'type') === 'banque' ? 'banque' : 'planning';
+  // Sans année choisie, l'aperçu retient la prochaine occurrence des semaines du fichier.
   const year = Number.parseInt(text(form, 'annee'), 10);
+  const chosenYear = Number.isNaN(year) ? '' : `&annee=${year}`;
   const draftId = randomUUID();
   await mediaStore().write(draftKey(workspaceId, draftId), new TextEncoder().encode(content.slice(0, IMPORT_MAX_BYTES)));
-  redirect(`/planning/${workspaceId}/import?brouillon=${draftId}&type=${kind}&annee=${Number.isNaN(year) ? new Date().getFullYear() : year}${fromWizard}`);
+  redirect(`/planning/${workspaceId}/import?brouillon=${draftId}&type=${kind}${chosenYear}${fromWizard}`);
 }
 
 /** Étape 2 : applique le choix fait pour chaque ligne et crée les sujets. */
@@ -274,6 +277,9 @@ export async function runImportAction(workspaceId: string, draftId: string, kind
     }
     const layout = readPamLayout(table, year);
     if (layout === null) throw new RefusedError('format_non_reconnu', 'Format non reconnu.');
+    // Des sujets entièrement dans le passé ne seraient jamais rédigés : rien n'est importé.
+    const { currentWeek } = await planningGrid(database(), userId, workspaceId, { weeks: 1 }, now);
+    if (pastWeekColumns(layout, currentWeek).length === layout.weekColumns.length) throw new RefusedError('import_semaines_passees', 'Toutes les semaines du fichier sont passées.');
     const targets = new Map<string, RowTarget>();
     layout.rows.forEach((row, i) => {
       const choice = text(form, `ligne-${i}`);

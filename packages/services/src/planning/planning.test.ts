@@ -120,6 +120,50 @@ describe('cases et sujets (PLA-01, PLA-02, PLA-07)', () => {
   });
 });
 
+describe('posts rédigés hors du planning', () => {
+  const WEEK = '2027-05-03';
+  const at = (day: string) => new Date(`${day}T10:00:00Z`);
+
+  it('la grille les montre à leur semaine, avec leur état, sans doublon ni post remplacé', async () => {
+    const free = await createPost(db, workspaceId, jp, { body: 'Texte de la première rédaction.', source_note: 'Sujet choisi par l’IA', status: 'a_valider', scheduled_at: at('2027-05-04'), week_start: WEEK });
+    const published = await createPost(db, workspaceId, page, { body: 'Première ligne du post publié.\n\nSuite.', source_note: null, status: 'publie', published_at: at('2027-05-05'), published_manually: true, scheduled_at: at('2027-05-05'), week_start: WEEK });
+    const failed = await createPost(db, workspaceId, jp, { body: 'Texte en échec.', source_note: 'Sujet en échec', status: 'erreur', scheduled_at: at('2027-05-06'), week_start: WEEK });
+    const replaced = await createPost(db, workspaceId, jp, { body: 'Ancienne version.', status: 'remplace', scheduled_at: at('2027-05-04'), week_start: WEEK });
+    const refused = await createPost(db, workspaceId, jp, { body: 'Refusé.', status: 'refuse', scheduled_at: at('2027-05-07'), week_start: WEEK });
+    const cell = await addPlanningEntry(db, people.editor, workspaceId, row(), WEEK, 'Sujet du planning', NOW);
+    const fromCell = await createPost(db, workspaceId, jp, { body: 'Issu du sujet.', planning_cell_id: cell, status: 'a_valider', scheduled_at: at('2027-05-07'), week_start: WEEK });
+    await createPost(db, otherWorkspace, foreignAccount, { body: 'Autre client.', status: 'a_valider', scheduled_at: at('2027-05-04'), week_start: WEEK });
+
+    // Un lecteur voit la même grille que l'équipe.
+    const grid = await planningGrid(db, people.viewer, workspaceId, { from: WEEK, weeks: 1 }, NOW);
+    const jpPosts = grid.posts[cellKey(row(), WEEK)] ?? [];
+    expect(jpPosts.map((p) => [p.id, p.status, p.title, p.cell.state, p.cell.needsAttention])).toEqual([
+      [free, 'a_valider', 'Sujet choisi par l’IA', 'drafted', false],
+      [failed, 'erreur', 'Sujet en échec', 'drafted', true],
+    ]);
+    const pagePosts = grid.posts[cellKey({ kind: 'account', accountId: page }, WEEK)] ?? [];
+    expect(pagePosts).toMatchObject([{ id: published, status: 'publie', title: 'Première ligne du post publié.', cell: { state: 'published' } }]);
+    const shown = Object.values(grid.posts).flat().map((p) => p.id);
+    for (const hidden of [replaced, refused, fromCell]) expect(shown).not.toContain(hidden);
+    expect(grid.entries[cellKey(row(), WEEK)]?.[0]?.posts.map((p) => p.id)).toEqual([fromCell]);
+  });
+
+  it('le filtre par compte et la période s’appliquent aussi aux posts', async () => {
+    const onlyPage = await planningGrid(db, people.editor, workspaceId, { from: WEEK, weeks: 1, accountId: page }, NOW);
+    expect(onlyPage.posts[cellKey(row(), WEEK)]).toBeUndefined();
+    expect(onlyPage.posts[cellKey({ kind: 'account', accountId: page }, WEEK)]).toHaveLength(1);
+    const before = await planningGrid(db, people.editor, workspaceId, { from: '2027-04-26', weeks: 1 }, NOW);
+    expect(before.posts).toEqual({});
+  });
+
+  it('un post du dimanche soir à Paris reste dans sa semaine', async () => {
+    const week = '2027-06-07';
+    const sunday = await createPost(db, workspaceId, jp, { body: 'Dimanche soir.', status: 'valide', scheduled_at: new Date('2027-06-13T21:30:00Z'), week_start: week });
+    expect((await planningGrid(db, people.editor, workspaceId, { from: week, weeks: 1 }, NOW)).posts[cellKey(row(), week)]?.map((p) => p.id)).toContain(sunday);
+    expect((await planningGrid(db, people.editor, workspaceId, { from: '2027-06-14', weeks: 1 }, NOW)).posts).toEqual({});
+  });
+});
+
 describe('double clic et déplacement (A3-10, A3-17)', () => {
   const SUBMISSION = '33333333-3333-4333-8333-333333333333';
   const FAR = '2027-02-01';

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detectDelimiter, isoWeekNumber, mondayOfIsoWeek, parseCsv, subjectsOfCell, weekFromHeader } from './csv.ts';
-import { type RowTarget, pamEntries, readPamLayout, readSubjectSheet } from './pam-import.ts';
+import { type RowTarget, pamEntries, pastWeekColumns, proposedPlanYear, readPamLayout, readSubjectSheet } from './pam-import.ts';
 
 describe('lecture CSV', () => {
   it('guillemets, guillemets doublés, retours à la ligne dans une cellule, BOM', () => {
@@ -108,6 +108,49 @@ describe('import du planning (PLA-05)', () => {
     expect(weeks('21/12;28/12;04/01;11/01')).toEqual(['2026-12-21', '2026-12-28', '2027-01-04', '2027-01-11']);
     // Une année écrite dans l'en-tête fait foi.
     expect(weeks('S52;2027-01-04;2027-01-11;2027-01-18')).toEqual(['2026-12-21', '2027-01-04', '2027-01-11', '2027-01-18']);
+  });
+
+  describe('année proposée quand le fichier ne la donne pas (V1-06)', () => {
+    const plan = (headers: string) => parseCsv(`Ligne;${headers}\nJean-Pierre;a;b;c;d`);
+    const NOVEMBER = '2026-11-23';
+
+    it('un plan de début d’année importé en fin d’année vise l’année suivante', () => {
+      const table = plan('S1;S2;S3');
+      const year = proposedPlanYear(table, NOVEMBER);
+      expect(year).toBe(2027);
+      expect(readPamLayout(table, year)?.weekColumns.map((w) => w.weekStart)).toEqual(['2027-01-04', '2027-01-11', '2027-01-18']);
+    });
+
+    it('les variantes sans année suivent la même règle', () => {
+      expect(proposedPlanYear(plan('05/01;12/01;19/01'), NOVEMBER)).toBe(2027);
+      expect(proposedPlanYear(plan('5 janvier;12 janvier;19 janvier'), NOVEMBER)).toBe(2027);
+    });
+
+    it('un plan en cours, à venir ou à cheval sur deux années garde l’année en cours', () => {
+      expect(proposedPlanYear(plan('S47;S48;S49'), NOVEMBER)).toBe(2026);
+      expect(proposedPlanYear(plan('S50;S51;S52'), NOVEMBER)).toBe(2026);
+      expect(proposedPlanYear(plan('S51;S52;S1;S2'), NOVEMBER)).toBe(2026);
+    });
+
+    it('la dernière semaine d’une année ISO reste dans son année', () => {
+      // Vendredi 1er janvier 2027 : semaine 53 de 2026, commencée le 28 décembre.
+      expect(proposedPlanYear(plan('S1;S2;S3'), '2026-12-28')).toBe(2027);
+      expect(proposedPlanYear(plan('S52;S53'), '2026-12-28')).toBe(2026);
+    });
+
+    it('une année écrite dans l’en-tête fait foi, même passée', () => {
+      const table = plan('2026-01-05;2026-01-12');
+      expect(proposedPlanYear(table, NOVEMBER)).toBe(2026);
+      const layout = readPamLayout(table, 2026);
+      if (layout === null) throw new Error('mise en page non reconnue');
+      expect(pastWeekColumns(layout, NOVEMBER).map((w) => w.weekStart)).toEqual(['2026-01-05', '2026-01-12']);
+    });
+
+    it('signale seulement les semaines passées d’un plan en cours', () => {
+      const layout = readPamLayout(plan('S47;S48;S49'), 2026);
+      if (layout === null) throw new Error('mise en page non reconnue');
+      expect(pastWeekColumns(layout, NOVEMBER).map((w) => w.header)).toEqual(['S47']);
+    });
   });
 
   it('relit le fichier exporté par Rostra, sans l’état ajouté aux sujets (A3-12)', () => {

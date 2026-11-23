@@ -7,6 +7,7 @@ import { AutoSubmitSelect } from '../../../../components/auto-submit-select.tsx'
 import { Flash } from '../../../../components/flash.tsx';
 import { NextStep } from '../../../../components/next-step.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
+import { STATUS_LABELS } from '../../../../components/status-badge.tsx';
 import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
@@ -149,6 +150,7 @@ export default async function PlanningPage({
                 </th>
                 {grid.weeks.map((w) => {
                   const entries = grid.entries[cellKey(row.row, w.weekStart)] ?? [];
+                  const posts = grid.posts[cellKey(row.row, w.weekStart)] ?? [];
                   const href = `/planning/${workspaceId}/case?ligne=${encodeURIComponent(row.key)}&semaine=${w.weekStart}`;
                   return (
                     <td key={w.weekStart} className={w.weekStart === grid.currentWeek ? 'current' : undefined}>
@@ -159,6 +161,15 @@ export default async function PlanningPage({
                             {entry.status.needsAttention && ' · à traiter'}
                           </span>
                           <span className="chip-text">{entry.content}</span>
+                        </Link>
+                      ))}
+                      {posts.map((post) => (
+                        <Link key={post.id} href={`/posts/${post.id}`} className={`chip state-${post.cell.state}${post.cell.needsAttention ? ' attention' : ''}`}>
+                          <span className="chip-state">
+                            {STATUS_LABELS[post.status]}
+                            {post.cell.needsAttention && ' · à traiter'}
+                          </span>
+                          <span className="chip-text">{post.title}</span>
                         </Link>
                       ))}
                       {entries.length === 0 && grid.canEdit && (
