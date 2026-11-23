@@ -74,7 +74,7 @@ export async function editablePost(
   if (edit.statusChange !== null) {
     if (post.status === 'erreur') await refuseReviewWhileUncertain(trx, post.id);
     // En erreur ou en reprise, le post n'occupait plus son créneau : il a pu être repris.
-    const slot = post.status === 'erreur' || post.status === 'modif' ? await recoverSlot(trx, post, now, { mayLeaveNow: false }) : ({ kind: 'free' } as const);
+    const slot = post.status === 'erreur' || post.status === 'modif' ? await recoverSlot(trx, post, now) : ({ kind: 'free' } as const);
     await trx
       .updateTable('posts')
       .set({

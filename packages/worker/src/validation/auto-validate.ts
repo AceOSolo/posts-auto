@@ -44,6 +44,7 @@ export async function runAutoValidationTick(deps: AutoValidationDeps): Promise<{
       .where('a.status', 'in', ['connected', 'expiring'])
       .where('a.publish_mode', '=', 'auto')
       .where('v.has_blocking_markers', '=', false)
+      .where('p.first_comment_has_markers', '=', false)
       .where(({ exists, not, selectFrom }) => not(exists(selectFrom('post_status_history as h').select('h.id').whereRef('h.post_id', '=', 'p.id').where('h.actor_kind', '=', 'user'))))
       .where(({ exists, not, selectFrom }) => not(exists(selectFrom('post_versions as human').select('human.id').whereRef('human.post_id', '=', 'p.id').where('human.author_kind', '<>', 'ai'))))
       .where(({ exists, not, selectFrom }) => not(exists(selectFrom('visual_tasks as t').select('t.post_id').whereRef('t.post_id', '=', 'p.id'))))

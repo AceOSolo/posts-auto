@@ -122,6 +122,10 @@ export type PostCommand =
   | { readonly type: 'requestChanges'; readonly note: string }
   /** VAL-02 : refuser, motif obligatoire ; « autre » exige une précision. */
   | { readonly type: 'refuse'; readonly reason: RefusalReason; readonly details?: string }
+  /** Le titulaire refuse un post déjà validé, tant qu'il n'est pas parti : son refus l'emporte. */
+  | { readonly type: 'overrideRefuse'; readonly reason: RefusalReason; readonly details?: string }
+  /** Le titulaire demande une modification d'un post déjà validé, tant qu'il n'est pas parti. */
+  | { readonly type: 'overrideRequestChanges'; readonly note: string }
   /** VAL-08 : retirer un post validé tant qu'il n'est pas parti. */
   | { readonly type: 'withdraw'; readonly reason?: string }
   /** File de publication : l'envoi à LinkedIn commence. */
@@ -171,6 +175,10 @@ export const TRANSITIONS: Readonly<Record<PostCommandType, TransitionRule>> = {
   autoValidate: { from: ['a_valider'], to: 'valide', by: ['system'] },
   requestChanges: { from: ['a_valider'], to: 'modif', by: ['decider'] },
   refuse: { from: ['a_valider'], to: 'refuse', by: ['decider'] },
+  // Le service vérifie en plus que rien n'est en cours d'envoi et qui reprend la décision
+  // (`mayOverrideValidation`) : ces états ne disent pas à eux seuls que le post n'est pas parti.
+  overrideRefuse: { from: ['valide', 'en_publication', 'erreur'], to: 'refuse', by: ['decider'] },
+  overrideRequestChanges: { from: ['valide', 'en_publication', 'erreur'], to: 'modif', by: ['decider'] },
   withdraw: { from: ['valide'], to: 'a_valider', by: ['decider', 'manager', 'system'] },
   startPublishing: { from: ['valide'], to: 'en_publication', by: ['system'] },
   markPublished: { from: ['en_publication'], to: 'publie', by: ['system'] },
@@ -244,7 +252,18 @@ const DECISION_COMMANDS: ReadonlySet<PostCommandType> = new Set<PostCommandType>
   'validate',
   'requestChanges',
   'refuse',
+  'overrideRequestChanges',
+  'overrideRefuse',
 ]);
+
+/**
+ * Qui peut revenir sur une validation avant le départ : le titulaire, dont la décision l'emporte
+ * sur celle d'un délégué, ou la personne qui a validé elle-même (second onglet).
+ */
+export function mayOverrideValidation(relation: 'holder' | 'delegate' | 'none', userId: string, decidedBy: string | null): boolean {
+  if (relation === 'holder') return true;
+  return relation === 'delegate' && decidedBy === userId;
+}
 
 function nonEmpty(value: string | undefined): value is string {
   return value !== undefined && value.trim().length > 0;
@@ -259,8 +278,10 @@ function guard(post: PostSnapshot, command: PostCommand): CommandError | null {
     case 'requeue':
       return post.hasBlockingMarkers ? 'blocking_markers' : null;
     case 'requestChanges':
+    case 'overrideRequestChanges':
       return nonEmpty(command.note) ? null : 'note_required';
     case 'refuse':
+    case 'overrideRefuse':
       return command.reason === 'autre' && !nonEmpty(command.details) ? 'details_required' : null;
     case 'markFailed':
       return nonEmpty(command.message) ? null : 'message_required';
@@ -281,8 +302,10 @@ function reasonOf(command: PostCommand): string | null {
     case 'confirmPublished':
       return 'Déclaré en ligne après vérification sur LinkedIn';
     case 'requestChanges':
+    case 'overrideRequestChanges':
       return command.note.trim();
     case 'refuse':
+    case 'overrideRefuse':
       return nonEmpty(command.details) ? `${command.reason} : ${command.details.trim()}` : command.reason;
     case 'abandon':
     case 'stopRetry':

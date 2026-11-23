@@ -218,6 +218,27 @@ describe('relance d’une publication', () => {
     await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'publication_plus_en_erreur' });
   });
 
+  it('ne devance pas un créneau à venir (W1-01)', async () => {
+    const slot = hours(30);
+    const { post } = await failedPost('not_created', { scheduled_at: slot });
+    expect(await retryPublicationAsSupport(db, admin, post, NOW)).toEqual({ postponedTo: slot });
+    const row = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'scheduled_at', 'next_publish_attempt_at']).where('id', '=', post).executeTakeFirstOrThrow());
+    expect(row).toEqual({ status: 'erreur', scheduled_at: slot, next_publish_attempt_at: slot });
+  });
+
+  it('refuse une validation antérieure à une déconnexion du compte (W1-02)', async () => {
+    const { post, account } = await failedPost('not_created');
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ disconnected_at: hours(-1) }).where('id', '=', account).execute());
+    expect((await listPublicationsInError(db, admin, NOW)).find((p) => p.postId === post)?.blockedBy).toContain('revalider');
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'validation_perimee' });
+    expect((await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', post).executeTakeFirstOrThrow())).status).toBe('erreur');
+  });
+
+  it('refuse un marqueur caché dans le premier commentaire (W1-03)', async () => {
+    const { post } = await failedPost('not_created', { first_comment: 'Lien [À​ COMPLÉTER]' });
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'marqueur_present' });
+  });
+
   it('ne relance jamais une issue incertaine (risque de doublon)', async () => {
     for (const outcome of ['unknown', null] as const) {
       const { post } = await failedPost(outcome);

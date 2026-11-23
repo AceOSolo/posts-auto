@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { FakeLinkedIn, type LinkedInOAuth, type LinkedInPublisher, type MemberProfile, type TokenSet, linkedInFailures } from '@posts-auto/linkedin';
-import { connectProfile, disconnectAccount, removeMember, setAccountPaused, setAutoValidate } from '@posts-auto/services';
+import { connectProfile, decidePost, disconnectAccount, removeMember, retryPublicationOutcome, setAccountPaused, setAutoValidate } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStore } from '../media/media-store.ts';
@@ -212,6 +212,164 @@ describe('une relance ne part jamais hors des plages autorisées (V1-02)', () =>
       const version = await trx.insertInto('post_versions').values({ workspace_id: s.workspaceId, post_id: postId, revision: 2, body: 'Le [À COMPLÉTER : date]', author_kind: 'user' }).returning('id').executeTakeFirstOrThrow();
       await trx.updateTable('posts').set({ current_version_id: version.id }).where('id', '=', postId).execute();
     });
+    await runPublicationTick(s.deps(minutes(2)));
+    expect(s.linkedin.published).toHaveLength(0);
+    expect((await postRow(postId)).status).toBe('a_valider');
+  });
+});
+
+describe('toutes les voies vers l’envoi suivent la même règle (W1-01, W1-02)', () => {
+  /** Un 401, puis un autre post prend le créneau du post en erreur. */
+  async function failedWithSlotTaken(s: Scene, mustPublishBy: Date) {
+    const postId = await validated(s, { must_publish_by: mustPublishBy });
+    s.linkedin.failNext(linkedInFailures.tokenRevoked());
+    await runPublicationTick(s.deps(minutes(0)));
+    expect((await postRow(postId)).status).toBe('erreur');
+    await createPost(db, s.workspaceId, s.accountId, { status: 'a_valider', scheduled_at: FRIDAY_NOON });
+    return postId;
+  }
+
+  it('reproduction W1-02 : déconnexion sans créneau libre : le post sort du circuit, alerte, 0 envoi', async () => {
+    const s = await scene();
+    const postId = await failedWithSlotTaken(s, minutes(60));
+    await disconnectAccount(db, s.holderId, s.accountId, minutes(5));
+    expect(await postRow(postId)).toMatchObject({ status: 'abandonne', next_publish_attempt_at: null, publish_resume_until: null });
+    expect((await alertsOf(postId, 'post_abandonne')).length).toBeGreaterThan(0);
+
+    await s.reconnect(minutes(6));
+    expect((await postRow(postId)).status).toBe('abandonne');
+    await runPublicationTick(s.deps(minutes(7)));
+    expect(s.linkedin.published).toHaveLength(0);
+  });
+
+  it('variante : avec un créneau libre, le post repasse à valider et ne repart pas à la reconnexion', async () => {
+    const s = await scene();
+    const postId = await failedWithSlotTaken(s, minutes(60 * 24 * 10));
+    await disconnectAccount(db, s.holderId, s.accountId, minutes(5));
+    const row = await postRow(postId);
+    expect(row.status).toBe('a_valider');
+    expect(row.scheduled_at.getTime()).toBeGreaterThan(minutes(5).getTime());
+    await s.reconnect(minutes(6));
+    expect((await postRow(postId)).status).toBe('a_valider');
+    await runPublicationTick(s.deps(row.scheduled_at));
+    expect(s.linkedin.published).toHaveLength(0);
+  });
+
+  it('un échec d’avant la déconnexion, déjà en base, ne repart pas à la reconnexion', async () => {
+    const s = await scene();
+    const postId = await validated(s);
+    s.linkedin.failNext(linkedInFailures.tokenRevoked());
+    await runPublicationTick(s.deps(minutes(0)));
+    // État laissé par une version précédente : déconnecté, le post est resté en erreur.
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'revoked', disconnected_at: minutes(5) }).where('id', '=', s.accountId).execute());
+    await s.reconnect(minutes(6));
+    expect((await postRow(postId)).status).toBe('a_valider');
+    await runPublicationTick(s.deps(minutes(7)));
+    expect(s.linkedin.published).toHaveLength(0);
+  });
+
+  it('une reprise automatique ne survit pas non plus à une validation périmée', async () => {
+    const s = await scene();
+    const postId = await resuming(s);
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ disconnected_at: minutes(30) }).where('id', '=', s.accountId).execute());
+    await runPublicationTick(s.deps(minutes(90)));
+    expect((await postRow(postId)).status).toBe('a_valider');
+    expect(s.linkedin.published).toHaveLength(0);
+  });
+
+  it('un post en file dont la validation est périmée n’est pas envoyé', async () => {
+    const s = await scene();
+    const postId = await retrying(s);
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ disconnected_at: minutes(0.5) }).where('id', '=', s.accountId).execute());
+    await runPublicationTick(s.deps(minutes(2)));
+    expect((await postRow(postId)).status).toBe('a_valider');
+    expect(s.linkedin.published).toHaveLength(0);
+  });
+
+  it('un post validé après la reconnexion part normalement', async () => {
+    const s = await scene();
+    await disconnectAccount(db, s.holderId, s.accountId, minutes(-60));
+    await s.reconnect(minutes(-50));
+    const postId = await createPost(db, s.workspaceId, s.accountId, { scheduled_at: FRIDAY_NOON });
+    await decidePost(db, s.holderId, postId, { type: 'validate' }, minutes(-10));
+    await runPublicationTick(s.deps(minutes(0)));
+    expect((await postRow(postId)).status).toBe('publie');
+  });
+
+  it('reproduction W1-01 : deux clics sur « Réessayer » le soir : rien ne part avant le créneau annoncé', async () => {
+    const s = await scene();
+    const monday2242 = new Date('2026-11-23T21:42:00Z');
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'erreur', scheduled_at: new Date('2026-11-23T16:00:00Z'), week_start: '2026-11-23' });
+    await asSystem(db, (trx) =>
+      trx.insertInto('publish_attempts').values({ workspace_id: s.workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: new Date('2026-11-23T16:00:00Z'), finished_at: new Date('2026-11-23T16:00:01Z'), outcome: 'not_created' }).execute(),
+    );
+
+    const first = await retryPublicationOutcome(db, s.holderId, postId, monday2242);
+    expect(first).toMatchObject({ status: 'erreur', cause: 'hors_plage' });
+    const announced = first.postponedTo as Date;
+    const second = await retryPublicationOutcome(db, s.holderId, postId, new Date(monday2242.getTime() + 2000));
+    expect(second).toEqual({ status: 'erreur', postponedTo: announced, cause: 'creneau_a_venir' });
+
+    await runPublicationTick(s.deps(new Date(monday2242.getTime() + 60_000)));
+    expect(s.linkedin.published).toHaveLength(0);
+
+    await runPublicationTick(s.deps(announced));
+    expect((await postRow(postId)).status).toBe('publie');
+    expect(s.linkedin.published).toHaveLength(1);
+  });
+
+  it('une relance programmée juste après le créneau ne part pas la nuit', async () => {
+    const s = await scene();
+    const eighteen = new Date('2026-11-20T17:00:00Z'); // vendredi 18 h à Paris
+    const postId = await validated(s, { scheduled_at: eighteen });
+    s.linkedin.failNext(linkedInFailures.serviceUnavailable());
+    await runPublicationTick(s.deps(eighteen));
+    expect((await postRow(postId)).status).toBe('en_publication');
+    await runPublicationTick(s.deps(new Date(eighteen.getTime() + 60_000)));
+    const row = await postRow(postId);
+    expect(row.status).toBe('valide');
+    expect(row.scheduled_at.getTime()).toBeGreaterThan(eighteen.getTime());
+    expect(s.linkedin.published).toHaveLength(0);
+  });
+
+  it('le premier départ garde sa tolérance d’horloge à la fin de la plage', async () => {
+    const s = await scene();
+    const eighteen = new Date('2026-11-20T17:00:00Z');
+    const postId = await validated(s, { scheduled_at: eighteen });
+    await runPublicationTick(s.deps(new Date(eighteen.getTime() + 30_000)));
+    expect((await postRow(postId)).status).toBe('publie');
+  });
+
+  it('un créneau choisi à la main hors des plages part à son heure', async () => {
+    const s = await scene();
+    const twenty = new Date('2026-11-20T19:00:00Z');
+    const postId = await validated(s, { scheduled_at: twenty });
+    await runPublicationTick(s.deps(new Date(twenty.getTime() + 20_000)));
+    expect((await postRow(postId)).status).toBe('publie');
+  });
+});
+
+describe('un marqueur ne part jamais sur LinkedIn (W1-03)', () => {
+  it('reproduction : marqueur avec un caractère invisible dans le texte d’un post validé', async () => {
+    const s = await scene();
+    const postId = await validated(s, { body: 'Webinaire le [À​ COMPLÉTER : date] pour vos équipes.' });
+    await runPublicationTick(s.deps(minutes(0)));
+    expect(s.linkedin.published).toHaveLength(0);
+    expect((await postRow(postId)).status).toBe('a_valider');
+  });
+
+  it('variante : marqueur dans le premier commentaire d’un post validé', async () => {
+    const s = await scene();
+    const postId = await validated(s, { first_comment: 'Inscription : [À­ COMPLÉTER : lien]' });
+    await runPublicationTick(s.deps(minutes(0)));
+    expect(s.linkedin.published).toHaveLength(0);
+    expect((await postRow(postId)).status).toBe('a_valider');
+  });
+
+  it('variante : commentaire devenu bloquant pendant une relance', async () => {
+    const s = await scene();
+    const postId = await retrying(s);
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ first_comment: '[À‍ VÉRIFIER] le lien' }).where('id', '=', postId).execute());
     await runPublicationTick(s.deps(minutes(2)));
     expect(s.linkedin.published).toHaveLength(0);
     expect((await postRow(postId)).status).toBe('a_valider');

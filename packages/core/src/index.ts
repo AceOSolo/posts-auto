@@ -1,6 +1,7 @@
 ﻿export * from './posts/status.ts';
 export * from './posts/markers.ts';
 export * from './posts/departure.ts';
+export * from './posts/send-rule.ts';
 export * from './calendar/holidays.ts';
 export * from './calendar/workspace-calendar.ts';
 export * from './scheduling/slots.ts';

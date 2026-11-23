@@ -21,9 +21,10 @@ import {
   type PostCommand,
   type PostStatus,
   SLOT_OCCUPYING_STATUSES,
+  type SendDecision,
   addMinutes,
   applyPostCommand,
-  departureForValidatedPost,
+  decideSend,
 } from '@posts-auto/core';
 import { type DB, type Database, type Tx, asSystem, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
 import { type Updateable, sql } from 'kysely';
@@ -41,7 +42,7 @@ import {
 } from '@posts-auto/linkedin';
 import { createHmac } from 'node:crypto';
 import { type MediaStore, MediaNotFoundError } from '../media/media-store.ts';
-import { enqueueTeamChat, sendBackToValidation, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
+import { enqueueTeamChat, sendBackToValidation, sendFailedPostBackToValidation, validationStaleSql, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
 import { alertRecipients, deciders, notify } from '../notifications/recipients.ts';
 import { describeSlot } from '../scheduling/reschedule-job.ts';
 import type { TokenCipher } from '../secrets/token-cipher.ts';
@@ -165,6 +166,64 @@ async function transition(
     .execute();
 }
 
+/** Ce que la règle unique de départ doit savoir d'un post lu par la file. */
+interface DepartureFacts {
+  readonly id: string;
+  readonly workspace_id: string;
+  readonly account_id: string;
+  readonly scheduled_at: Date;
+  readonly must_publish_by: Date | null;
+  readonly has_blocking_markers: boolean | null;
+  readonly first_comment_has_markers: boolean;
+  readonly validation_stale: boolean;
+  readonly timezone: string;
+  readonly allowed_hours: unknown;
+  readonly holidays_calendar: string;
+  readonly slot_step_minutes: number;
+  readonly max_posts_per_account_per_day: number;
+  readonly min_gap_minutes: number;
+  readonly max_posts_per_slot: number;
+}
+
+/**
+ * Applique `decideSend` à un post de la file. Les comptes, espaces et abonnements bloqués sont
+ * déjà écartés par les requêtes. `withSlots: false` : post à l'heure, l'occupation est inutile.
+ */
+async function departureOf(
+  trx: Tx,
+  post: DepartureFacts,
+  now: Date,
+  { holdsSlot, isRetry, withSlots = true }: { readonly holdsSlot: boolean; readonly isRetry: boolean; readonly withSlots?: boolean },
+): Promise<{ readonly decision: SendDecision; readonly calendar: ReturnType<typeof calendarOf> }> {
+  const calendar = calendarOf(post as Parameters<typeof calendarOf>[0]);
+  const occupied = withSlots
+    ? await trx
+        .selectFrom('posts')
+        .select(['id as postId', 'account_id as accountId', 'scheduled_at as at'])
+        .where('workspace_id', '=', post.workspace_id)
+        .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
+        .where('scheduled_at', '>=', addMinutes(now, -24 * 60))
+        .where('scheduled_at', '<=', addMinutes(now, 35 * 24 * 60))
+        .execute()
+    : [];
+  const decision = decideSend(
+    {
+      postId: post.id,
+      accountId: post.account_id,
+      scheduledAt: post.scheduled_at,
+      mustPublishBy: post.must_publish_by,
+      hasBlockingMarkers: post.has_blocking_markers !== false || post.first_comment_has_markers,
+      validationStale: post.validation_stale,
+      block: null,
+      holdsSlot,
+      isRetry,
+    },
+    now,
+    { calendar, rules: slotRulesOf(post as Parameters<typeof slotRulesOf>[0]), occupied },
+  );
+  return { decision, calendar };
+}
+
 async function audit(trx: Tx, workspaceId: string, action: string, postId: string, details: Record<string, unknown>, at: Date) {
   const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow();
   await trx
@@ -220,6 +279,7 @@ async function recoverInterruptedSends(deps: PublicationDeps, now: Date, report:
 // ---------------------------------------------------------------------------
 
 const BLOCKING_MARKER_REASON = 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] présent : nouvelle validation nécessaire';
+const VALIDATION_BEFORE_DISCONNECTION = 'Compte LinkedIn déconnecté depuis la validation : nouvelle validation nécessaire';
 
 /** Sortie du circuit décidée par la file : le titulaire et les administrateurs savent pourquoi. */
 async function abandonWithAlert(
@@ -276,6 +336,8 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
         'p.must_publish_by',
         'p.week_start',
         'p.first_comment',
+        'p.first_comment_has_markers',
+        validationStaleSql.as('validation_stale'),
         'v.has_blocking_markers',
         'a.publish_mode',
         'a.display_name',
@@ -307,74 +369,56 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
     for (const post of due) {
       // PUB-09 : publication manuelle : le post part par e-mail au titulaire.
       const manual = post.publish_mode === 'manual';
+      const late = now.getTime() - post.scheduled_at.getTime() > LATE_GRACE_MINUTES * 60_000;
+      const { decision, calendar } = await departureOf(trx, post, now, { holdsSlot: true, isRetry: false, withSlots: late });
 
-      // RÈG-11 : jamais après l'événement.
-      if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
-        await abandonWithAlert(trx, post, 'evenement_passe', now, report);
+      // RÈG-11 ou RÈG-06 : il ne peut plus partir.
+      if (decision.kind === 'stop') {
+        await abandonWithAlert(trx, post, decision.reason, now, report);
         continue;
       }
 
-      // RÈG-05 : un marqueur bloquant (réapparu après une correction) renvoie en validation.
-      if (post.has_blocking_markers !== false) {
-        await transition(trx, post, { type: 'withdraw', reason: BLOCKING_MARKER_REASON }, now);
-        await trx.updateTable('posts').set({ reminders_sent: [] }).where('id', '=', post.id).execute();
-        await notify(trx, await deciders(trx, post.account_id), post.workspace_id, 'post_a_revalider', { postId: post.id, accountName: post.display_name, cause: 'marqueur' }, ['email', 'in_app']);
+      if (decision.kind === 'revalidate') {
+        if (decision.cause === 'marqueur') {
+          // RÈG-05 : un marqueur bloquant (réapparu après une correction) renvoie en validation.
+          await transition(trx, post, { type: 'withdraw', reason: BLOCKING_MARKER_REASON }, now);
+          await trx.updateTable('posts').set({ reminders_sent: [] }).where('id', '=', post.id).execute();
+          await notify(trx, await deciders(trx, post.account_id), post.workspace_id, 'post_a_revalider', { postId: post.id, accountName: post.display_name, cause: 'marqueur' }, ['email', 'in_app']);
+        } else {
+          await sendBackToValidation(trx, post, VALIDATION_BEFORE_DISCONNECTION, 'deconnexion', now);
+        }
         report.withdrawn.push(post.id);
         continue;
       }
+      if (decision.kind === 'blocked') continue;
 
-      // RÈG-06 / RÈG-22 : très en retard (compte reconnecté, validation tardive, panne) ?
-      if (now.getTime() - post.scheduled_at.getTime() > LATE_GRACE_MINUTES * 60_000) {
-        const calendar = calendarOf(post);
-        const occupied = await trx
-          .selectFrom('posts')
-          .select(['id as postId', 'account_id as accountId', 'scheduled_at as at'])
-          .where('workspace_id', '=', post.workspace_id)
-          .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
-          .where('scheduled_at', '>=', addMinutes(now, -24 * 60))
-          .where('scheduled_at', '<=', addMinutes(now, 35 * 24 * 60))
+      // RÈG-06 / RÈG-22 : très en retard (compte reconnecté, validation tardive, panne).
+      if (decision.kind === 'wait') {
+        const weekStart = weekStartOf(decision.at, calendar);
+        await trx.updateTable('posts').set({ scheduled_at: decision.at, week_start: weekStart }).where('id', '=', post.id).execute();
+        // VAL-09, RÈG-22 : le déplacement est tracé et annoncé (statut inchangé).
+        await trx
+          .insertInto('post_status_history')
+          .values({
+            workspace_id: post.workspace_id,
+            post_id: post.id,
+            from_status: 'valide',
+            to_status: 'valide',
+            actor_kind: 'system',
+            reason: `Départ manqué : ${describeSlot(post.scheduled_at, post.timezone)} → ${describeSlot(decision.at, post.timezone)}`,
+            at: now,
+          })
           .execute();
-        const decision = departureForValidatedPost(
-          {
-            postId: post.id,
-            accountId: post.account_id,
-            scheduledAt: post.scheduled_at,
-            ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
-          },
-          now,
-          { calendar, rules: slotRulesOf(post), occupied },
+        await notify(
+          trx,
+          await deciders(trx, post.account_id),
+          post.workspace_id,
+          'post_replanifie',
+          { postId: post.id, accountName: post.display_name, from: post.scheduled_at.toISOString(), to: decision.at.toISOString(), movedToAnotherWeek: weekStart !== post.week_start, late: true },
+          ['email', 'in_app'],
         );
-        if (decision.kind === 'abandon') {
-          await abandonWithAlert(trx, post, decision.reason, now, report);
-          continue;
-        }
-        if (decision.kind === 'move') {
-          const weekStart = weekStartOf(decision.at, calendar);
-          await trx.updateTable('posts').set({ scheduled_at: decision.at, week_start: weekStart }).where('id', '=', post.id).execute();
-          // VAL-09, RÈG-22 : le déplacement est tracé et annoncé (statut inchangé).
-          await trx
-            .insertInto('post_status_history')
-            .values({
-              workspace_id: post.workspace_id,
-              post_id: post.id,
-              from_status: 'valide',
-              to_status: 'valide',
-              actor_kind: 'system',
-              reason: `Départ manqué : ${describeSlot(post.scheduled_at, post.timezone)} → ${describeSlot(decision.at, post.timezone)}`,
-              at: now,
-            })
-            .execute();
-          await notify(
-            trx,
-            await deciders(trx, post.account_id),
-            post.workspace_id,
-            'post_replanifie',
-            { postId: post.id, accountName: post.display_name, from: post.scheduled_at.toISOString(), to: decision.at.toISOString(), movedToAnotherWeek: weekStart !== post.week_start, late: true },
-            ['email', 'in_app'],
-          );
-          report.moved.push(post.id);
-          continue;
-        }
+        report.moved.push(post.id);
+        continue;
       }
 
       if (manual) {
@@ -525,6 +569,8 @@ async function resumeFailedPosts(deps: PublicationDeps, now: Date, report: Publi
         'p.scheduled_at',
         'p.must_publish_by',
         'p.publish_resume_until',
+        'p.first_comment_has_markers',
+        validationStaleSql.as('validation_stale'),
         'v.has_blocking_markers',
         'w.timezone',
         'w.allowed_hours',
@@ -549,7 +595,7 @@ async function resumeFailedPosts(deps: PublicationDeps, now: Date, report: Publi
 
     for (const post of due) {
       const deadline = post.publish_resume_until as Date;
-      if (post.has_blocking_markers !== false) {
+      if (post.has_blocking_markers !== false || post.first_comment_has_markers) {
         await stopRecovery(trx, post, 'Le texte contient un passage à compléter : complétez-le, puis réessayez la publication.', now, report);
         continue;
       }
@@ -557,30 +603,18 @@ async function resumeFailedPosts(deps: PublicationDeps, now: Date, report: Publi
         await stopRecovery(trx, post, 'LinkedIn est resté indisponible : le post n’est pas parti. Utilisez « Réessayer la publication ».', now, report);
         continue;
       }
-      const calendar = calendarOf(post);
-      const occupied = await trx
-        .selectFrom('posts')
-        .select(['id as postId', 'account_id as accountId', 'scheduled_at as at'])
-        .where('workspace_id', '=', post.workspace_id)
-        .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
-        .where('scheduled_at', '>=', addMinutes(now, -24 * 60))
-        .where('scheduled_at', '<=', addMinutes(now, 35 * 24 * 60))
-        .execute();
-      const decision = departureForValidatedPost(
-        {
-          postId: post.id,
-          accountId: post.account_id,
-          scheduledAt: post.scheduled_at,
-          ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
-        },
-        now,
-        { calendar, rules: slotRulesOf(post), occupied },
-      );
-      if (decision.kind === 'abandon') {
+      const { decision, calendar } = await departureOf(trx, post, now, { holdsSlot: false, isRetry: true });
+      if (decision.kind === 'blocked') continue;
+      if (decision.kind === 'revalidate') {
+        await sendFailedPostBackToValidation(trx, post, VALIDATION_BEFORE_DISCONNECTION, 'deconnexion', now, { stopReason: 'compte_deconnecte' });
+        report.withdrawn.push(post.id);
+        continue;
+      }
+      if (decision.kind === 'stop') {
         await stopRecovery(trx, post, decision.reason === 'evenement_passe' ? EVENT_PASSED_MESSAGE : 'Aucun créneau libre n’a été trouvé pour ce post : choisissez-en un, puis réessayez la publication.', now, report);
         continue;
       }
-      if (decision.kind === 'move') {
+      if (decision.kind === 'wait') {
         // Nuit ou week-end : le premier créneau permis garde son essai, sans rallonger la reprise au-delà.
         const until = new Date(Math.max(deadline.getTime(), decision.at.getTime()));
         await trx
@@ -620,56 +654,33 @@ const DISCONNECTED_DURING_SEND = 'Compte LinkedIn déconnecté pendant l’envoi
 const NO_SLOT_FOR_RETRY = 'Aucun créneau libre n’a été trouvé pour ce post : choisissez-en un, puis réessayez la publication.';
 
 /**
- * RÈG-05 et RÈG-06 pour une tentative qui a attendu (pause, reconnexion, suspension) : un
- * marqueur la renvoie en validation ; hors des plages permises, le post reste validé et prend
- * le prochain créneau libre. Renvoie true si la tentative ne doit pas partir maintenant.
+ * Dernier contrôle avant l'appel à LinkedIn, avec la règle unique de départ : la tentative a pu
+ * attendre (pause, reconnexion, suspension, délai entre deux essais). Un marqueur ou une validation
+ * périmée la renvoie en validation ; un créneau à venir ou hors des plages la remet dans la file.
+ * Renvoie true si la tentative ne doit pas partir maintenant.
  */
-async function holdLateAttempt(
+async function holdAttempt(
   trx: Tx,
-  post: PostRef & {
-    readonly account_id: string;
-    readonly scheduled_at: Date;
-    readonly must_publish_by: Date | null;
-    readonly week_start: string;
-    readonly has_blocking_markers: boolean | null;
-    readonly account_display_name: string | null;
-    readonly timezone: string;
-    readonly allowed_hours: unknown;
-    readonly holidays_calendar: string;
-    readonly slot_step_minutes: number;
-    readonly max_posts_per_account_per_day: number;
-    readonly min_gap_minutes: number;
-    readonly max_posts_per_slot: number;
-  },
+  post: PostRef &
+    DepartureFacts & {
+      readonly week_start: string;
+      readonly account_display_name: string | null;
+    },
   now: Date,
   report: PublicationReport,
 ): Promise<boolean> {
-  if (post.has_blocking_markers !== false) {
-    await sendBackToValidation(trx, post, BLOCKING_MARKER_REASON, 'marqueur', now);
+  // Déjà tentée sur ce créneau : c'est une relance, tenue aux plages autorisées.
+  const tried = await trx.selectFrom('publish_attempts').select('id').where('post_id', '=', post.id).where('started_at', '>=', post.scheduled_at).limit(1).executeTakeFirst();
+  const { decision, calendar } = await departureOf(trx, post, now, { holdsSlot: true, isRetry: tried !== undefined });
+  if (decision.kind === 'send') return false;
+  if (decision.kind === 'blocked') return true;
+  if (decision.kind === 'revalidate') {
+    if (decision.cause === 'marqueur') await sendBackToValidation(trx, post, BLOCKING_MARKER_REASON, 'marqueur', now);
+    else await sendBackToValidation(trx, post, VALIDATION_BEFORE_DISCONNECTION, 'deconnexion', now);
     report.withdrawn.push(post.id);
     return true;
   }
-  if (now.getTime() - post.scheduled_at.getTime() <= LATE_GRACE_MINUTES * 60_000) return false;
-  const calendar = calendarOf(post as Parameters<typeof calendarOf>[0]);
-  const occupied = await trx
-    .selectFrom('posts')
-    .select(['id as postId', 'account_id as accountId', 'scheduled_at as at'])
-    .where('workspace_id', '=', post.workspace_id)
-    .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
-    .where('scheduled_at', '>=', addMinutes(now, -24 * 60))
-    .where('scheduled_at', '<=', addMinutes(now, 35 * 24 * 60))
-    .execute();
-  const decision = departureForValidatedPost(
-    {
-      postId: post.id,
-      accountId: post.account_id,
-      scheduledAt: post.scheduled_at,
-      ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
-    },
-    now,
-    { calendar, rules: slotRulesOf(post as Parameters<typeof slotRulesOf>[0]), occupied },
-  );
-  if (decision.kind === 'abandon') {
+  if (decision.kind === 'stop') {
     const message = decision.reason === 'evenement_passe' ? EVENT_PASSED_MESSAGE : NO_SLOT_FOR_RETRY;
     await transition(trx, post, { type: 'markFailed', message }, now, { publish_lease_until: null, next_publish_attempt_at: null, publish_resume_until: null, last_error: message });
     const recipients = await alertRecipients(trx, post.workspace_id, post.account_id);
@@ -678,15 +689,16 @@ async function holdLateAttempt(
     report.failed.push(post.id);
     return true;
   }
-  if (decision.kind === 'move') {
-    const weekStart = weekStartOf(decision.at, calendar);
-    await transition(
-      trx,
-      post,
-      { type: 'requeue', reason: `Départ manqué : ${describeSlot(post.scheduled_at, post.timezone)} → ${describeSlot(decision.at, post.timezone)}` },
-      now,
-      { scheduled_at: decision.at, week_start: weekStart, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null },
-    );
+  const weekStart = weekStartOf(decision.at, calendar);
+  const sameSlot = decision.at.getTime() === post.scheduled_at.getTime();
+  await transition(
+    trx,
+    post,
+    { type: 'requeue', reason: sameSlot ? 'Retour dans la file : il partira à son créneau' : `Départ manqué : ${describeSlot(post.scheduled_at, post.timezone)} → ${describeSlot(decision.at, post.timezone)}` },
+    now,
+    { scheduled_at: decision.at, week_start: weekStart, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null },
+  );
+  if (!sameSlot) {
     await notify(
       trx,
       await deciders(trx, post.account_id),
@@ -695,10 +707,9 @@ async function holdLateAttempt(
       { postId: post.id, accountName: post.account_display_name, from: post.scheduled_at.toISOString(), to: decision.at.toISOString(), movedToAnotherWeek: weekStart !== post.week_start, late: true },
       ['email', 'in_app'],
     );
-    report.moved.push(post.id);
-    return true;
   }
-  return false;
+  report.moved.push(post.id);
+  return true;
 }
 
 interface ClaimedAttempt {
@@ -733,6 +744,8 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
         'p.must_publish_by',
         'p.week_start',
         'p.first_comment',
+        'p.first_comment_has_markers',
+        validationStaleSql.as('validation_stale'),
         'a.publish_mode as account_mode',
         'a.display_name as account_display_name',
         'a.holder_user_id',
@@ -764,7 +777,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
       .executeTakeFirst();
     if (post === undefined) return null;
 
-    if (await holdLateAttempt(trx, post, now, report)) return { heldPostId: post.id };
+    if (await holdAttempt(trx, post, now, report)) return { heldPostId: post.id };
 
     // PUB-09 : relance d'un compte passé en manuel : un nouvel e-mail, jamais l'API.
     if (post.account_mode === 'manual') {

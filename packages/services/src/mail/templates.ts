@@ -233,6 +233,16 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       );
     }
     case 'post_a_revalider':
+      // Le titulaire a repris un post que cette personne avait validé.
+      if (payload['cause'] === 'titulaire') {
+        return compose(
+          ctx,
+          `Le titulaire a repris un post de ${account} que vous aviez validé`,
+          [payload['decision'] === 'refuse' ? 'Il a refusé ce post : il ne partira pas, un autre sujet va être proposé.' : 'Il a demandé une modification : ce post ne partira pas dans cette version.'],
+          postAction,
+          footer,
+        );
+      }
       return compose(
         ctx,
         `Un post de ${account} attend de nouveau votre validation`,

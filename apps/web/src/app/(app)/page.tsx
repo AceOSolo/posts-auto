@@ -1,5 +1,5 @@
 import type { PostStatus } from '@posts-auto/core';
-import { type PostCard, hasConnectedProfile, listMyPosts, listMyWorkspaces, pendingOnboardings } from '@posts-auto/services';
+import { type PostCard, type PublishedPost, hasConnectedProfile, listMyPosts, listMyPublishedPosts, listMyWorkspaces, pendingOnboardings } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Flash } from '../../components/flash.tsx';
@@ -69,12 +69,43 @@ function Row({ post }: { post: PostCard }) {
   );
 }
 
+/** Un post parti : où il est, et le lien pour le retrouver sur LinkedIn. */
+function PublishedRow({ post }: { post: PublishedPost }) {
+  return (
+    <li className="card">
+      <div className={page.row}>
+        <div className={page.rowText}>
+          <p>
+            <strong>{post.accountName}</strong> <StatusBadge status={post.status} />
+          </p>
+          <p>{post.departure}</p>
+          <p className={page.excerpt}>{post.body}</p>
+        </div>
+        {post.url !== null ? (
+          <a href={post.url} target="_blank" rel="noopener noreferrer" className="button">
+            Voir sur LinkedIn
+          </a>
+        ) : (
+          <Link href={`/posts/${post.id}`} className="button">
+            Voir le détail
+          </Link>
+        )}
+      </div>
+    </li>
+  );
+}
+
 /** VAL-01 : l'espace du titulaire, pensé pour le téléphone, trié par heure de départ. */
 export default async function MyPostsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const userId = await requireUserId();
   const { message } = await searchParams;
   const posts = await listMyPosts(database(), userId, new Date());
-  const [workspaces, connected, onboardings] = await Promise.all([listMyWorkspaces(database(), userId), hasConnectedProfile(database(), userId), pendingOnboardings(database(), userId)]);
+  const [workspaces, connected, onboardings, published] = await Promise.all([
+    listMyWorkspaces(database(), userId),
+    hasConnectedProfile(database(), userId),
+    pendingOnboardings(database(), userId),
+    listMyPublishedPosts(database(), userId, new Date()),
+  ]);
   // Matrice 3.3 : un lecteur ne connecte pas de compte, on ne le lui propose pas.
   const firstWorkspace = workspaces.find((workspace) => workspace.role !== 'viewer');
 
@@ -134,6 +165,18 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
           </section>
         );
       })}
+      {published.length > 0 && (
+        <details>
+          <summary>
+            Publiés <span className="count">{published.length}</span>
+          </summary>
+          <ul className="cards">
+            {published.map((post) => (
+              <PublishedRow key={post.id} post={post} />
+            ))}
+          </ul>
+        </details>
+      )}
     </>
   );
 }

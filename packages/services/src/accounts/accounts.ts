@@ -6,7 +6,7 @@
  * Les jetons sont des données réservées au système : l'autorisation est vérifiée sous
  * l'identité de la personne (RLS), puis l'écriture des jetons se fait en contexte système.
  */
-import { AUTO_VALIDATION_REASON, type Actor, PUBLISH_RECOVERY_WINDOW_HOURS, type PostStatus, applyPostCommand } from '@posts-auto/core';
+import { AUTO_VALIDATION_REASON, type Actor, PUBLISH_RECOVERY_WINDOW_HOURS, type PostStatus, applyPostCommand, accountBlock } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth } from '@posts-auto/linkedin';
 import { sql } from 'kysely';
@@ -14,8 +14,8 @@ import { canConnectOwnProfile, loadAccess, workspaceRole } from '../access.ts';
 import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
-import { sendBackToValidation } from '../posts/revalidation.ts';
-import { recoverSlot } from '../posts/slot-recovery.ts';
+import { sendBackToValidation, sendFailedPostBackToValidation } from '../posts/revalidation.ts';
+import { decideRetry, validationStaleSql } from '../posts/slot-recovery.ts';
 
 /** Version du texte de consentement affiché (conservée avec chaque consentement). */
 export const CONSENT_TEXT_VERSION = 'consentement-v1-2026-11';
@@ -195,7 +195,6 @@ export async function connectProfile(
 }
 
 const DISCONNECTED_REASON = 'Compte LinkedIn déconnecté : nouvelle validation nécessaire après reconnexion';
-const DISCONNECTED_NO_SLOT = 'Le compte a été déconnecté et aucun créneau n’est libre pour ce post : reconnectez le compte, puis utilisez « Réessayer la publication ».';
 const RECONNECTED_REASON = 'Compte LinkedIn reconnecté : le post reprend sa place dans la file';
 const RECONNECTED_RETRY = 'La connexion LinkedIn est rétablie : utilisez « Réessayer la publication » pour relancer ce post.';
 const PENDING_STATUSES = ['brouillon', 'a_valider', 'modif', 'refuse', 'valide'] as const;
@@ -237,37 +236,44 @@ async function unsentRetries(trx: Tx, accountId: string, now: Date): Promise<Ret
 
 /**
  * LNK-04 : le compte est reconnecté. Un post en échec à cause de la connexion, encore dans sa
- * fenêtre de reprise, redevient validé et suit les règles de départ habituelles. Jamais un post
- * à l'issue incertaine ; au-delà de la fenêtre, le message dit quoi faire.
+ * fenêtre de reprise, redevient validé et suit la règle unique de départ. Jamais un post à
+ * l'issue incertaine ; jamais un post validé avant une déconnexion volontaire (LNK-05) : celui-là
+ * repasse à valider. Au-delà de la fenêtre, le message dit quoi faire.
  */
 export async function relaunchAfterReconnect(trx: Tx, accountId: string, now: Date): Promise<void> {
   const failed = await trx
     .selectFrom('posts as p')
+    .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
     .leftJoin('post_versions as v', 'v.id', 'p.current_version_id')
-    .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.must_publish_by', 'v.has_blocking_markers'])
+    .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.must_publish_by', 'p.first_comment_has_markers', 'v.has_blocking_markers', 'a.status as account_status', 'a.publish_mode', validationStaleSql.as('validation_stale')])
     .where('p.account_id', '=', accountId)
     .where('p.status', '=', 'erreur')
     .forUpdate('p')
     .execute();
   for (const post of failed) {
     const last = await trx.selectFrom('publish_attempts').select(['outcome', 'http_status', 'error_code', 'finished_at']).where('post_id', '=', post.id).orderBy('attempt', 'desc').limit(1).executeTakeFirst();
+    // Une issue incertaine attend qu'une personne vérifie LinkedIn, même après une déconnexion.
+    if (last?.outcome === 'unknown') continue;
+    if (post.validation_stale) {
+      await sendFailedPostBackToValidation(trx, post, DISCONNECTED_REASON, 'deconnexion', now, { stopReason: 'compte_deconnecte' });
+      continue;
+    }
     if (last === undefined || last.outcome !== 'not_created' || !(last.http_status === 401 || last.error_code === 'auth')) continue;
     const inWindow = last.finished_at !== null && now.getTime() - last.finished_at.getTime() <= PUBLISH_RECOVERY_WINDOW_HOURS * 3_600_000;
     const eventOver = post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime();
-    if (!inWindow || eventOver || post.has_blocking_markers !== false) {
+    if (!inWindow || eventOver || post.has_blocking_markers !== false || post.first_comment_has_markers) {
       await trx.updateTable('posts').set({ last_error: RECONNECTED_RETRY }).where('id', '=', post.id).execute();
       continue;
     }
-    let slot: Awaited<ReturnType<typeof recoverSlot>>;
-    try {
-      slot = await recoverSlot(trx, post, now, { mayLeaveNow: true });
-    } catch (error) {
-      if (!(error instanceof RefusedError)) throw error;
+    const { decision, weekOf } = await decideRetry(trx, { ...post, block: accountBlock(post.account_status, post.publish_mode) }, now);
+    // Compte encore en pause : le post reprendra sa place à la reprise (RÈG-22).
+    if (decision.kind !== 'send' && decision.kind !== 'wait' && decision.kind !== 'blocked') {
       await trx.updateTable('posts').set({ last_error: RECONNECTED_RETRY }).where('id', '=', post.id).execute();
       continue;
     }
     const result = applyPostCommand({ status: 'erreur', hasBlockingMarkers: false }, { type: 'requeue', reason: RECONNECTED_REASON }, { kind: 'system' }, now);
     if (!result.ok) continue;
+    const at = decision.kind === 'blocked' ? post.scheduled_at : decision.at;
     await trx
       .updateTable('posts')
       .set({
@@ -276,7 +282,7 @@ export async function relaunchAfterReconnect(trx: Tx, accountId: string, now: Da
         next_publish_attempt_at: null,
         publish_lease_until: null,
         publish_resume_until: null,
-        ...(slot.kind !== 'free' && { scheduled_at: slot.at, week_start: slot.weekStart }),
+        ...(at.getTime() !== post.scheduled_at.getTime() && { scheduled_at: at, week_start: weekOf(at) }),
       })
       .where('id', '=', post.id)
       .execute();
@@ -343,19 +349,10 @@ export async function disconnectAccount(db: Database, userId: string, accountId:
     for (const post of validated) await sendBackToValidation(trx, post, DISCONNECTED_REASON, 'deconnexion', now, { exceptUserId: userId });
 
     for (const post of await unsentRetries(trx, accountId, now)) {
-      // En erreur, le post n'occupait plus son créneau : un autre a pu le prendre entre-temps.
-      if (post.status === 'erreur') {
-        let slot: Awaited<ReturnType<typeof recoverSlot>>;
-        try {
-          slot = await recoverSlot(trx, post, now, { mayLeaveNow: false });
-        } catch (error) {
-          if (!(error instanceof RefusedError)) throw error;
-          await trx.updateTable('posts').set({ next_publish_attempt_at: null, publish_resume_until: null, publish_lease_until: null, last_error: DISCONNECTED_NO_SLOT }).where('id', '=', post.id).execute();
-          continue;
-        }
-        if (slot.kind !== 'free') await trx.updateTable('posts').set({ scheduled_at: slot.at, week_start: slot.weekStart }).where('id', '=', post.id).execute();
-      }
-      await sendBackToValidation(trx, post, DISCONNECTED_REASON, 'deconnexion', now, { exceptUserId: userId });
+      // En erreur, le post n'occupait plus son créneau. Sans créneau possible, il sort du
+      // circuit avec une alerte : il ne reste jamais en erreur, prêt à repartir à la reconnexion.
+      if (post.status === 'erreur') await sendFailedPostBackToValidation(trx, post, DISCONNECTED_REASON, 'deconnexion', now, { exceptUserId: userId, stopReason: 'compte_deconnecte' });
+      else await sendBackToValidation(trx, post, DISCONNECTED_REASON, 'deconnexion', now, { exceptUserId: userId });
     }
 
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow();

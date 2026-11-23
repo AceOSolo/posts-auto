@@ -18,6 +18,8 @@ const CASES: readonly [string, Record<string, unknown>, RegExp, RegExp | null][]
   ['post_abandonne', { ...base, reason: 'evenement_passe', validated: true }, /sorti du circuit/, /validé.*ne partira pas/],
   ['post_a_revalider', { ...base, cause: 'marqueur' }, /de nouveau/, /passage à compléter/],
   ['post_a_revalider', base, /de nouveau/, /modifié par une autre personne/],
+  ['post_a_revalider', { ...base, cause: 'titulaire', decision: 'refuse' }, /titulaire a refusé/, /ne partira pas/],
+  ['post_a_revalider', { ...base, cause: 'titulaire', decision: 'modif' }, /demandé une modification/, /ne partira pas/],
   ['commentaire_echec', { ...base, comment: 'Le lien du guide' }, /à ajouter à la main/, /Le lien du guide/],
   ['publication_erreur', { ...base, uncertain: true, message: 'Délai dépassé' }, /incertaine/, /vérification/],
   ['publication_erreur', { ...base, message: 'Refusé' }, /pas pu être publié/, /Refusé/],

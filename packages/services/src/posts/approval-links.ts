@@ -77,6 +77,7 @@ async function loadLink(db: Database, token: string, now: Date, { includeUsed = 
         'p.reschedule_count',
         'p.current_version_id',
         'p.first_comment',
+        'p.first_comment_has_markers',
         'p.decided_by',
         'p.decided_at',
         'a.display_name',
@@ -128,7 +129,7 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
     firstComment: link.first_comment,
     contentStamp: contentStamp({ versionId: link.current_version_id, firstComment: link.first_comment, media }),
     departure: departureSentence(departure, now, link.timezone),
-    hasBlockingMarkers: link.has_blocking_markers ?? true,
+    hasBlockingMarkers: (link.has_blocking_markers ?? true) || link.first_comment_has_markers,
     pending: link.status === 'a_valider',
   };
 }
@@ -177,7 +178,7 @@ export async function confirmApprovalLink(db: Database, token: string, now: Date
     return { ok: false, reason: 'deja_traite' };
   }
   // Passage à compléter : le lien reste valable pour valider une fois le texte terminé.
-  if (link.has_blocking_markers !== false) return { ok: false, reason: 'a_completer' };
+  if (link.has_blocking_markers !== false || link.first_comment_has_markers) return { ok: false, reason: 'a_completer' };
 
   try {
     const outcome = await decidePost(db, link.user_id, link.post_id, { type: 'validate', ...(shownStamp === undefined ? {} : { contentStamp: shownStamp }) }, now);

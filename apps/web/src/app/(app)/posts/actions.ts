@@ -64,6 +64,9 @@ async function run(postId: string, formData: FormData, action: (userId: string, 
   redirect(destination(postId, formData, message));
 }
 
+/** Refus d'une décision sur un post qui a changé d'état entre l'affichage et le clic. */
+const DECISION_TOO_LATE: ReadonlySet<string> = new Set(['deja_valide', 'envoi_en_cours', 'publication_a_verifier', 'transition_not_allowed']);
+
 /**
  * Comme `run`, pour un formulaire où la personne a saisi quelque chose : un refus ne la fait pas
  * changer de page, le motif s'affiche et sa saisie reste en place.
@@ -83,6 +86,12 @@ async function runKeepingInput(
     if (error instanceof NotFoundError) notFound();
     if (error instanceof ForbiddenError) return { ...EMPTY_FORM_STATE, message: messageFor('interdit')?.text ?? error.message };
     if (!(error instanceof RefusedError)) throw error;
+    // Le post a changé d'état : ce formulaire ne sera plus affiché. Le message passe par la page,
+    // pour que la personne voie toujours ce qui s'est passé.
+    if (DECISION_TOO_LATE.has(error.code)) {
+      revalidatePath('/');
+      redirect(destination(postId, formData, error.code));
+    }
     // La page se remet à jour derrière le message : la personne voit la version actuelle.
     revalidatePath(`/posts/${postId}`);
     if (error.code === 'contenu_change' && onChanged !== undefined) return onChanged(userId);
@@ -121,8 +130,8 @@ export async function validateAction(postId: string, formData: FormData): Promis
 export async function requestChangesAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
   const note = String(formData.get('note') ?? '');
   return runKeepingInput(postId, formData, async (userId, now) => {
-    await decidePost(database(), userId, postId, { type: 'requestChanges', note, contentStamp: shownStamp(formData) }, now);
-    return 'modif';
+    const outcome = await decidePost(database(), userId, postId, { type: 'requestChanges', note, contentStamp: shownStamp(formData) }, now);
+    return outcome.overrodeValidation ? 'modif-apres-validation' : 'modif';
   });
 }
 
@@ -137,8 +146,8 @@ export async function refuseAction(postId: string, _state: PostFormState, formDa
       contentStamp: shownStamp(formData),
       ...(details === '' ? {} : { details }),
     };
-    await decidePost(database(), userId, postId, decision, now);
-    return 'refuse';
+    const outcome = await decidePost(database(), userId, postId, decision, now);
+    return outcome.overrodeValidation ? 'refuse-apres-validation' : 'refuse';
   });
 }
 
@@ -238,9 +247,11 @@ export async function withdrawAction(postId: string, formData: FormData): Promis
 export async function retryAction(postId: string, formData: FormData): Promise<void> {
   const confirmedAbsent = formData.get('absent') === 'oui';
   await run(postId, formData, async (userId, now) => {
-    const { postponedTo, outsideHours } = await retryPublicationOutcome(database(), userId, postId, now, { confirmedAbsent, contentStamp: shownStamp(formData) });
+    const { status, postponedTo, cause } = await retryPublicationOutcome(database(), userId, postId, now, { confirmedAbsent, contentStamp: shownStamp(formData) });
+    if (status === 'a_valider') return 'reessai-a-revalider';
+    if (status === 'abandonne') return 'reessai-sans-creneau';
     if (postponedTo === null) return 'reessai';
-    return outsideHours ? 'reessai-hors-plage' : 'reessai-reporte';
+    return cause === 'hors_plage' ? 'reessai-hors-plage' : cause === 'creneau_a_venir' ? 'reessai-a-son-creneau' : 'reessai-reporte';
   });
 }
 

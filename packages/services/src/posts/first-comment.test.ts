@@ -49,4 +49,10 @@ describe('premier commentaire (PUB-07, RÈG-07, VAL-03)', () => {
     await expect(setFirstComment(db, holder, postId, 'Voir [À COMPLÉTER : lien]', NOW)).rejects.toMatchObject({ code: 'blocking_markers' });
     expect((await read(postId)).first_comment).toBeNull();
   });
+
+  it.each(['[À​ COMPLÉTER : lien]', '[À COM­PLÉTER]', '［À VÉRIFIER］', '[⁠À VÉRIFIER]'])('refuse aussi un marqueur écrit avec un caractère invisible : %j', async (comment) => {
+    const postId = await newPost('a_valider');
+    await expect(setFirstComment(db, holder, postId, `Voir ${comment}`, NOW)).rejects.toMatchObject({ code: 'blocking_markers' });
+    expect((await read(postId)).first_comment).toBeNull();
+  });
 });

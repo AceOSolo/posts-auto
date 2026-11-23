@@ -79,7 +79,10 @@ export interface PostCard {
   readonly scheduledAt: Date;
   readonly timeZone: string;
   readonly body: string;
+  /** Un marqueur reste dans le texte ou dans le premier commentaire : le post ne peut pas partir. */
   readonly hasBlockingMarkers: boolean;
+  /** Le marqueur est dans le premier commentaire : c'est là qu'il faut le compléter. */
+  readonly firstCommentHasMarkers: boolean;
   /** VAL-04 : « Part demain à 12h ». */
   readonly departure: string;
   readonly media: readonly PostMedia[];
@@ -156,6 +159,7 @@ function baseQuery(trx: Tx) {
       'p.next_publish_attempt_at',
       'p.current_version_id',
       'p.first_comment',
+      'p.first_comment_has_markers',
       'p.last_error',
       'p.rework_attempts',
       'p.rework_retry_at',
@@ -231,7 +235,8 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date, bl
     scheduledAt: row.scheduled_at,
     timeZone: row.timezone,
     body: row.body ?? '',
-    hasBlockingMarkers: row.has_blocking_markers ?? false,
+    hasBlockingMarkers: (row.has_blocking_markers ?? false) || row.first_comment_has_markers,
+    firstCommentHasMarkers: row.first_comment_has_markers,
     departure: departureSentence(
       {
         status: row.status,
@@ -282,6 +287,36 @@ export async function listMyPosts(db: Database, userId: string, now: Date): Prom
     const media = await mediaOf(trx, rows.map((row) => row.id));
     const blocks = await workspaceBlocks(trx, rows.map((row) => row.workspace_id), now);
     return rows.map((row) => toCard(row, media.get(row.id) ?? [], true, now, blocks));
+  });
+}
+
+export interface PublishedPost extends PostCard {
+  readonly publishedAt: Date | null;
+  /** Lien du post sur LinkedIn, quand il est connu. */
+  readonly url: string | null;
+}
+
+/** Combien de posts publiés « Mes posts » garde sous la main. */
+export const RECENT_PUBLISHED_POSTS = 10;
+
+/** Les derniers posts publiés sur les comptes de la personne, du plus récent au plus ancien. */
+export async function listMyPublishedPosts(db: Database, userId: string, now: Date): Promise<PublishedPost[]> {
+  return asUser(db, userId, async (trx) => {
+    const rows = await baseQuery(trx)
+      .select('p.external_post_url')
+      .where('p.status', '=', 'publie')
+      .where((eb) =>
+        eb.or([
+          eb('a.holder_user_id', '=', userId),
+          eb.exists(eb.selectFrom('account_delegates as d').select('d.user_id').whereRef('d.account_id', '=', 'p.account_id').where('d.user_id', '=', userId)),
+        ]),
+      )
+      .orderBy('p.published_at', (ob) => ob.desc().nullsLast())
+      .limit(RECENT_PUBLISHED_POSTS)
+      .execute();
+    const media = await mediaOf(trx, rows.map((row) => row.id));
+    const blocks = await workspaceBlocks(trx, rows.map((row) => row.workspace_id), now);
+    return rows.map((row) => ({ ...toCard(row, media.get(row.id) ?? [], true, now, blocks), publishedAt: row.published_at, url: row.external_post_url }));
   });
 }
 
@@ -345,6 +380,10 @@ export interface PostDetail extends PostCard {
   readonly canSetManualUrl: boolean;
   /** PUB-03 : LinkedIn n'a pas confirmé l'envoi : le post est peut-être déjà en ligne. */
   readonly uncertain: boolean;
+  /** Qui a validé ce post, tant qu'il est validé ou en cours d'envoi. */
+  readonly validatedBy: string | null;
+  /** La personne peut rétablir elle-même la connexion de ce compte (son profil). */
+  readonly canReconnectProfile: boolean;
   /** PUB-07 : ce qu'est devenu le premier commentaire à la publication. */
   readonly firstCommentStatus: 'posted' | 'failed' | 'skipped' | null;
   readonly firstCommentError: string | null;
@@ -354,7 +393,11 @@ export interface PostDetail extends PostCard {
 
 export async function getPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<PostDetail> {
   return asUser(db, userId, async (trx) => {
-    const row = await baseQuery(trx).select(['p.external_post_url', 'p.published_declared', 'p.first_comment_status', 'p.first_comment_error']).where('p.id', '=', postId).executeTakeFirst();
+    const row = await baseQuery(trx)
+      .leftJoin('users as decider', 'decider.id', 'p.decided_by')
+      .select(['p.external_post_url', 'p.published_declared', 'p.first_comment_status', 'p.first_comment_error', 'decider.full_name as decided_by_name'])
+      .where('p.id', '=', postId)
+      .executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Post');
     const access = await loadAccess(trx, userId, row.workspace_id, row.account_id);
     const media = await mediaOf(trx, [row.id]);
@@ -405,6 +448,8 @@ export async function getPostDetail(db: Database, userId: string, postId: string
       publishedManually: row.published_manually,
       publishedDeclared: row.published_declared,
       uncertain: row.status === 'erreur' && lastAttempt?.outcome === 'unknown',
+      validatedBy: row.status === 'valide' || row.status === 'en_publication' ? row.decided_by_name : null,
+      canReconnectProfile: access.relation === 'holder' && row.account_kind === 'profile',
       firstCommentStatus: row.first_comment_status as 'posted' | 'failed' | 'skipped' | null,
       firstCommentError: row.first_comment_error,
       canSetManualUrl: row.published_manually && (access.relation === 'holder' || access.actor.kind === 'user' && access.actor.isWorkspaceManager),

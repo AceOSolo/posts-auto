@@ -20,9 +20,11 @@ import {
   checkManualSlot,
   departureForValidatedPost,
   hasBlockingMarkers,
+  mayOverrideValidation,
   onTextEdited,
+  type SendWaitCause,
 } from '@posts-auto/core';
-import { type DB, type Database, type Tx, asUser, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
+import { type DB, type Database, type Tx, asSystem, asUser, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
 import { type Updateable, sql } from 'kysely';
 import { type Access, canEditPost, canReschedulePost, loadAccess } from '../access.ts';
 import { isOrgSuspended } from '../admin/suspension.ts';
@@ -31,7 +33,8 @@ import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { assertContentUnchanged, currentContentStamp } from './content-stamp.ts';
 import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
 import { lastAttemptOutcome, refuseReviewWhileUncertain } from './post-media.ts';
-import { postponedRetry, recoverSlot, refusingSlotRace } from './slot-recovery.ts';
+import { sendFailedPostBackToValidation } from './revalidation.ts';
+import { decideRetry, isValidationStale, postponedRetry, recoverSlot, refusingSlotRace } from './slot-recovery.ts';
 
 const MAX_BODY_LENGTH = 3000;
 /** Un second clic sur « Valider » dans ce délai est le même geste : il réussit sans rien refaire. */
@@ -45,11 +48,14 @@ interface LoadedPost {
   readonly status: PostStatus;
   readonly scheduled_at: Date;
   readonly must_publish_by: Date | null;
+  /** Marqueur dans le texte ou dans le premier commentaire : l'un comme l'autre part sur LinkedIn. */
   readonly has_blocking_markers: boolean;
   readonly current_version_id: string | null;
   readonly first_comment: string | null;
   readonly decided_by: string | null;
   readonly decided_at: Date | null;
+  readonly published_manually: boolean;
+  readonly next_publish_attempt_at: Date | null;
 }
 
 async function loadPost(trx: Tx, postId: string): Promise<LoadedPost> {
@@ -67,13 +73,16 @@ async function loadPost(trx: Tx, postId: string): Promise<LoadedPost> {
       'p.first_comment',
       'p.decided_by',
       'p.decided_at',
+      'p.published_manually',
+      'p.next_publish_attempt_at',
+      'p.first_comment_has_markers',
       'v.has_blocking_markers',
     ])
     .where('p.id', '=', postId)
     .forUpdate('p')
     .executeTakeFirst();
   if (post === undefined) throw new NotFoundError('Post');
-  return { ...post, has_blocking_markers: post.has_blocking_markers ?? true };
+  return { ...post, has_blocking_markers: (post.has_blocking_markers ?? true) || post.first_comment_has_markers };
 }
 
 async function slotContext(trx: Tx, workspaceId: string, now: Date): Promise<SlotContext> {
@@ -188,6 +197,49 @@ export interface DecisionOutcome {
   readonly scheduledAt: Date;
   /** Départ immédiat (validation après le créneau, RÈG-06). */
   readonly departsNow: boolean;
+  /** Cette décision a remplacé une validation : le post ne partira pas. */
+  readonly overrodeValidation?: true;
+}
+
+const OVERRIDABLE: ReadonlySet<PostStatus> = new Set<PostStatus>(['valide', 'en_publication', 'erreur']);
+
+/** Un envoi a-t-il commencé (tentative ouverte, ou e-mail de publication manuelle déjà parti) ? */
+async function isBeingSent(trx: Tx, post: LoadedPost): Promise<boolean> {
+  if (post.status !== 'en_publication') return false;
+  if (post.published_manually && post.next_publish_attempt_at === null) return true;
+  const running = await trx.selectFrom('publish_attempts').select('id').where('post_id', '=', post.id).where('finished_at', 'is', null).executeTakeFirst();
+  return running !== undefined;
+}
+
+/**
+ * Tant que le post n'est pas parti, le refus ou la demande de modification du titulaire l'emporte
+ * sur une validation. Quand ce n'est plus possible, la personne reçoit la raison exacte.
+ */
+async function overrideValidation(trx: Tx, post: LoadedPost, access: Access, decision: Exclude<Decision, { type: 'validate' }>, now: Date): Promise<DecisionOutcome> {
+  if (!mayOverrideValidation(access.relation, access.userId, post.decided_by)) {
+    throw new RefusedError('deja_valide', 'Ce post vient d’être validé : il partira à son créneau, sauf si la validation est retirée.');
+  }
+  if (await isBeingSent(trx, post)) {
+    throw new RefusedError('envoi_en_cours', 'L’envoi à LinkedIn a déjà commencé : ce post ne peut plus être arrêté.');
+  }
+  // Seul un échec en cours peut être incertain : un post remis en file a déjà été vérifié.
+  if (post.status === 'erreur') await refuseReviewWhileUncertain(trx, post.id);
+  const command: PostCommand =
+    decision.type === 'refuse'
+      ? { type: 'overrideRefuse', reason: decision.reason, ...(decision.details === undefined ? {} : { details: decision.details }) }
+      : { type: 'overrideRequestChanges', note: decision.note };
+  const status = await applyAndRecord(trx, post, access, command, now, {
+    next_publish_attempt_at: null,
+    publish_lease_until: null,
+    publish_resume_until: null,
+    last_error: null,
+    reminders_sent: [],
+    published_manually: false,
+    ...(decision.type === 'requestChanges' && { rework_attempts: 0, rework_retry_at: null }),
+  });
+  await audit(trx, access, post.workspace_id, `post.${decision.type}`, post.id, { asDelegate: access.relation === 'delegate', afterValidation: true, from: post.status }, now);
+  await sql`select app.notify_validation_overridden(${post.id}::uuid, ${status})`.execute(trx);
+  return { status, scheduledAt: post.scheduled_at, departsNow: false, overrodeValidation: true };
 }
 
 /** VAL-02 : valider, demander une modification ou refuser. */
@@ -211,6 +263,7 @@ export async function decidePost(db: Database, userId: string, postId: string, d
       if (post.status === 'a_valider' && !unchanged) {
         throw new RefusedError('contenu_change', 'Ce post a changé depuis son affichage : relisez-le avant de décider.');
       }
+      if (decision.type !== 'validate' && OVERRIDABLE.has(post.status)) return overrideValidation(trx, post, access, decision, now);
     }
 
     // Une nouvelle demande de modification repart avec tous ses essais de reprise.
@@ -290,7 +343,7 @@ export async function editPostText(db: Database, userId: string, postId: string,
       status = edit.statusChange.to;
       // En erreur ou en reprise, le post n'occupait plus son créneau : il a pu être repris.
       if (post.status === 'erreur' || post.status === 'modif') {
-        const slot = await recoverSlot(trx, post, now, { mayLeaveNow: false });
+        const slot = await recoverSlot(trx, post, now);
         if (slot.kind !== 'free') await trx.updateTable('posts').set({ scheduled_at: slot.at, week_start: slot.weekStart }).where('id', '=', post.id).execute();
       }
       // Une reprise en attente n'a plus d'objet : la personne a corrigé le texte elle-même.
@@ -387,10 +440,10 @@ export async function withdrawPost(db: Database, userId: string, postId: string,
 
 export interface RetryOutcome {
   readonly status: PostStatus;
-  /** Créneau repris ou heure non permise : nouvel essai programmé à cette date. */
+  /** Créneau à venir, repris, ou heure non permise : nouvel essai programmé à cette date. */
   readonly postponedTo: Date | null;
-  /** Le report vient de l'heure (hors des plages autorisées), pas d'un autre post. */
-  readonly outsideHours?: true;
+  /** Pourquoi le post attend. */
+  readonly cause?: SendWaitCause;
 }
 
 export interface RetryOptions {
@@ -407,66 +460,110 @@ export async function retryPublication(db: Database, userId: string, postId: str
 /**
  * PUB-04 : bouton « réessayer » après une erreur de publication. Après une issue incertaine, le
  * post est peut-être déjà en ligne : republier exige que la personne confirme son absence (PUB-03).
- * Si un autre post du compte a repris son créneau, il part tout de suite quand c'est permis,
- * sinon au prochain créneau libre.
+ * Le départ suit la règle unique (`decideSend`) : une relance ne devance jamais le créneau annoncé
+ * et ne part pas hors des plages. Si le compte a été déconnecté depuis la validation, le post
+ * repasse à valider.
  */
 export async function retryPublicationOutcome(db: Database, userId: string, postId: string, now: Date, options: RetryOptions = {}): Promise<RetryOutcome> {
-  return refusingSlotRace(() => asUser(db, userId, async (trx) => {
+  const outcome = await tryRetry(db, userId, postId, now, options);
+  if (outcome !== 'revalider') return outcome;
+  // Écrit après la transaction de la personne, qui tient le verrou du post : seul le système
+  // change ce statut et écrit ces notifications. Le statut est relu sous verrou.
+  const status = await asSystem(db, async (trx) => {
+    const post = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'scheduled_at', 'must_publish_by']).where('id', '=', postId).forUpdate().executeTakeFirstOrThrow();
+    if (post.status !== 'erreur') return post.status;
+    return sendFailedPostBackToValidation(trx, post, DISCONNECTED_SINCE_VALIDATION, 'deconnexion', now, { exceptUserId: userId, stopReason: 'compte_deconnecte' });
+  });
+  return { status, postponedTo: null };
+}
+
+async function tryRetry(db: Database, userId: string, postId: string, now: Date, options: RetryOptions): Promise<RetryOutcome | 'revalider'> {
+  return refusingSlotRace(() => asUser(db, userId, async (trx): Promise<RetryOutcome | 'revalider'> => {
     const post = await loadPost(trx, postId);
     const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
     const workspace = await trx.selectFrom('workspaces').select(['org_id', 'status']).where('id', '=', post.workspace_id).executeTakeFirstOrThrow();
     if ((await isOrgSuspended(trx, workspace.org_id)) || (await isPublicationBlockedByPayment(trx, workspace.org_id, now))) {
       throw new RefusedError('organisation_suspendue', 'Le service est suspendu : la publication est arrêtée.');
     }
-    if (post.status === 'erreur') {
-      if (workspace.status !== 'active') throw new RefusedError('espace_en_pause', 'Cet espace est en pause.');
-      const account = await trx.selectFrom('social_accounts').select(['status', 'publish_mode']).where('id', '=', post.account_id).executeTakeFirstOrThrow();
-      const block = accountBlock(account.status, account.publish_mode);
-      if (block === 'compte_en_pause') throw new RefusedError('compte_en_pause', 'Ce compte est en pause : reprenez-le pour publier.');
-      if (block !== null) throw new RefusedError('compte_a_reconnecter', 'Reconnectez ce compte LinkedIn pour publier.');
-      // RÈG-11 : jamais après l'événement.
-      if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
-        throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
-      }
-      if (options.confirmedAbsent !== true && (await lastAttemptOutcome(trx, post.id)) === 'unknown') {
-        throw new RefusedError('confirmation_republication', 'Vérifiez sur LinkedIn que le post n’y est pas, puis confirmez.');
-      }
-      await assertContentUnchanged(trx, post, options.contentStamp);
+    // Sans le droit de relancer, ou hors erreur, le moteur refuse : aucun créneau n'est cherché.
+    if (post.status !== 'erreur' || !canRetry(post, access)) {
+      const refused = await applyAndRecord(trx, post, access, { type: 'retry' }, now);
+      return { status: refused, postponedTo: null };
     }
-    // Sans le droit de relancer, le moteur refuse juste après : aucun créneau n'est cherché.
-    const slot = post.status === 'erreur' && canRetry(post, access) ? await recoverSlot(trx, post, now, { mayLeaveNow: true }) : ({ kind: 'free' } as const);
-    if (slot.kind === 'later') {
-      // Rien ne part avant ce créneau : le post reste en erreur, la reprise automatique le prendra.
-      await trx.updateTable('posts').set(postponedRetry(slot)).where('id', '=', post.id).execute();
-      await trx
-        .insertInto('post_status_history')
-        .values({
-          workspace_id: post.workspace_id,
-          post_id: post.id,
-          from_status: 'erreur',
-          to_status: 'erreur',
-          actor_kind: 'user',
-          actor_user_id: userId,
-          reason: slot.outsideHours ? 'Relance demandée hors des plages de publication : nouvel essai au prochain créneau libre' : `Créneau repris par un autre post : nouvel essai le ${slot.at.toISOString()}`,
-          at: now,
-        })
-        .execute();
-      await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true, postponedTo: slot.at }, now);
-      return { status: 'erreur' as const, postponedTo: slot.at, ...(slot.outsideHours && { outsideHours: true as const }) };
+    if (workspace.status !== 'active') throw new RefusedError('espace_en_pause', 'Cet espace est en pause.');
+    const account = await trx.selectFrom('social_accounts').select(['status', 'publish_mode']).where('id', '=', post.account_id).executeTakeFirstOrThrow();
+    const block = accountBlock(account.status, account.publish_mode);
+    if (block === 'compte_en_pause') throw new RefusedError('compte_en_pause', 'Ce compte est en pause : reprenez-le pour publier.');
+    if (block !== null) throw new RefusedError('compte_a_reconnecter', 'Reconnectez ce compte LinkedIn pour publier.');
+    // RÈG-11 : dit avant la vérification sur LinkedIn, qui n'aurait plus d'objet.
+    if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
+      throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
     }
-    const status = await applyAndRecord(trx, post, access, { type: 'retry' }, now, {
-      publish_retries_left: 3,
-      next_publish_attempt_at: now,
-      publish_lease_until: null,
-      publish_resume_until: null,
-      // L'ancien message (« reconnectez le compte »…) ne doit pas rester à côté du nouvel essai.
-      last_error: null,
-      ...(slot.kind === 'now' && { scheduled_at: slot.at, week_start: slot.weekStart }),
-    });
-    await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true }, now);
-    return { status, postponedTo: null };
+    if (options.confirmedAbsent !== true && (await lastAttemptOutcome(trx, post.id)) === 'unknown') {
+      throw new RefusedError('confirmation_republication', 'Vérifiez sur LinkedIn que le post n’y est pas, puis confirmez.');
+    }
+    await assertContentUnchanged(trx, post, options.contentStamp);
+
+    const { decision, weekOf } = await decideRetry(
+      trx,
+      { ...post, first_comment_has_markers: false, validation_stale: await isValidationStale(trx, post.id), block },
+      now,
+    );
+    switch (decision.kind) {
+      case 'blocked':
+        throw new RefusedError('compte_a_reconnecter', 'Reconnectez ce compte LinkedIn pour publier.');
+      case 'stop':
+        if (decision.reason === 'evenement_passe') throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
+        throw new RefusedError('creneau_pris', 'Le créneau de ce post a été repris et aucun autre n’est libre sur quatre semaines : retirez ou déplacez un post de ce compte, puis réessayez.');
+      case 'revalidate': {
+        if (decision.cause === 'marqueur') throw new RefusedError('blocking_markers', refusalMessage('blocking_markers'));
+        await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { revalidation: true }, now);
+        return 'revalider';
+      }
+      case 'wait': {
+        // Rien ne part avant ce créneau : le post reste en erreur, la reprise automatique le prendra.
+        await trx.updateTable('posts').set(postponedRetry({ at: decision.at, weekStart: weekOf(decision.at), cause: decision.cause })).where('id', '=', post.id).execute();
+        await trx
+          .insertInto('post_status_history')
+          .values({
+            workspace_id: post.workspace_id,
+            post_id: post.id,
+            from_status: 'erreur',
+            to_status: 'erreur',
+            actor_kind: 'user',
+            actor_user_id: userId,
+            reason: RETRY_WAIT_REASONS[decision.cause],
+            at: now,
+          })
+          .execute();
+        await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true, postponedTo: decision.at }, now);
+        return { status: 'erreur' as const, postponedTo: decision.at, cause: decision.cause };
+      }
+      case 'send': {
+        const moved = decision.at.getTime() !== post.scheduled_at.getTime();
+        const status = await applyAndRecord(trx, post, access, { type: 'retry' }, now, {
+          publish_retries_left: 3,
+          next_publish_attempt_at: now,
+          publish_lease_until: null,
+          publish_resume_until: null,
+          // L'ancien message (« reconnectez le compte »…) ne doit pas rester à côté du nouvel essai.
+          last_error: null,
+          ...(moved && { scheduled_at: decision.at, week_start: weekOf(decision.at) }),
+        });
+        await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true }, now);
+        return { status, postponedTo: null };
+      }
+    }
   }));
 }
+
+const RETRY_WAIT_REASONS: Record<SendWaitCause, string> = {
+  creneau_a_venir: 'Relance demandée avant le créneau : le post partira à son créneau',
+  hors_plage: 'Relance demandée hors des plages de publication : nouvel essai au prochain créneau libre',
+  creneau_repris: 'Créneau repris par un autre post : nouvel essai au prochain créneau libre',
+};
+
+const DISCONNECTED_SINCE_VALIDATION = 'Compte LinkedIn déconnecté depuis la validation : nouvelle validation nécessaire';
 
 /** Même droit que la commande « retry » du moteur, sans changer le statut. */
 function canRetry(post: LoadedPost, access: Access): boolean {

@@ -1,10 +1,22 @@
 /**
  * Un post en erreur ou en reprise n'occupe plus son créneau (RÈG-03) : un autre post du même
- * compte a pu le prendre. Avant de le remettre dans le circuit, on vérifie ce créneau et, s'il
- * est pris, on en trouve un autre selon les règles habituelles (RÈG-06, RÈG-11).
+ * compte a pu le prendre. Ce module lit ce qu'il faut pour appliquer la règle unique de départ
+ * (`decideSend`) et, pour un post qui repasse « à valider », lui retrouve un créneau.
  */
-import { LATE_GRACE_MINUTES, OVERDUE_SEARCH_DAYS, REWORK_KEEP_SLOT_MIN_HOURS, SLOT_OCCUPYING_STATUSES, addMinutes, departureForValidatedPost, firstFreeSlot, type SlotContext } from '@posts-auto/core';
+import {
+  type PublicationBlock,
+  REWORK_KEEP_SLOT_MIN_HOURS,
+  OVERDUE_SEARCH_DAYS,
+  SLOT_OCCUPYING_STATUSES,
+  type SendDecision,
+  type SendWaitCause,
+  type SlotContext,
+  addMinutes,
+  decideSend,
+  firstFreeSlot,
+} from '@posts-auto/core';
 import { type Tx, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { RefusedError } from '../errors.ts';
 
 export interface SlotHolder {
@@ -18,10 +30,8 @@ export interface SlotHolder {
 export type SlotRecovery =
   /** Le créneau est toujours libre : rien à changer. */
   | { readonly kind: 'free' }
-  /** Créneau repris : le post peut partir tout de suite. */
-  | { readonly kind: 'now'; readonly at: Date; readonly weekStart: string }
-  /** Le post prend le prochain créneau libre : le sien est repris, ou l'heure n'est plus permise. */
-  | { readonly kind: 'later'; readonly at: Date; readonly weekStart: string; readonly outsideHours?: true };
+  /** Le post prend le prochain créneau libre. */
+  | { readonly kind: 'later'; readonly at: Date; readonly weekStart: string };
 
 const NO_SLOT = 'Le créneau de ce post a été repris et aucun autre n’est libre sur quatre semaines : retirez ou déplacez un post de ce compte, puis réessayez.';
 
@@ -43,23 +53,27 @@ export async function refusingSlotRace<T>(work: () => Promise<T>): Promise<T> {
 /** Délai laissé à la reprise automatique après le créneau retenu (comme la file de publication). */
 const POSTPONED_RETRY_WINDOW_MINUTES = 26 * 60;
 
+const POSTPONED_MESSAGES: Record<SendWaitCause, string> = {
+  creneau_a_venir: 'Ce post partira à son créneau.',
+  hors_plage: 'Ce n’est plus un moment permis pour publier : il partira au prochain créneau libre.',
+  creneau_repris: 'Le créneau de ce post a été repris par un autre post : il partira au prochain créneau libre.',
+};
+
 /**
- * Relance reportée au prochain créneau libre : le post reste en erreur, sans occuper de
- * créneau, et la reprise automatique le fait partir à cette date.
+ * Relance reportée à un créneau : le post reste en erreur, sans occuper de créneau, et la
+ * reprise automatique le fait partir à cette date.
  */
-export const postponedRetry = (slot: { readonly at: Date; readonly weekStart: string; readonly outsideHours?: true }) => ({
+export const postponedRetry = (slot: { readonly at: Date; readonly weekStart: string; readonly cause: SendWaitCause }) => ({
   scheduled_at: slot.at,
   week_start: slot.weekStart,
   publish_retries_left: 3,
   next_publish_attempt_at: slot.at,
   publish_lease_until: null,
   publish_resume_until: addMinutes(slot.at, POSTPONED_RETRY_WINDOW_MINUTES),
-  last_error: slot.outsideHours
-    ? 'Ce n’est plus un moment permis pour publier : il partira au prochain créneau libre.'
-    : 'Le créneau de ce post a été repris par un autre post : il partira au prochain créneau libre.',
+  last_error: POSTPONED_MESSAGES[slot.cause],
 });
 
-async function contextFor(trx: Tx, workspaceId: string, now: Date): Promise<SlotContext> {
+export async function slotContextFor(trx: Tx, workspaceId: string, now: Date): Promise<SlotContext> {
   const ws = await trx
     .selectFrom('workspaces')
     .select(['timezone', 'allowed_hours', 'holidays_calendar', 'slot_step_minutes', 'max_posts_per_account_per_day', 'min_gap_minutes', 'max_posts_per_slot'])
@@ -77,10 +91,62 @@ async function contextFor(trx: Tx, workspaceId: string, now: Date): Promise<Slot
 }
 
 /**
- * `mayLeaveNow` : une relance de publication peut partir tout de suite ; un post qui repasse
- * « à valider » attend au contraire le prochain créneau, le temps d'être relu.
+ * LNK-05 : la dernière validation date d'avant la dernière déconnexion du compte. S'écrit sur une
+ * requête où `p` est le post et `a` son compte.
  */
-export async function recoverSlot(trx: Tx, post: SlotHolder, now: Date, options: { readonly mayLeaveNow: boolean }): Promise<SlotRecovery> {
+export const validationStaleSql = sql<boolean>`(
+  a.disconnected_at is not null
+  and a.disconnected_at > coalesce(
+    (select max(h.at) from post_status_history h where h.post_id = p.id and h.from_status = 'a_valider' and h.to_status = 'valide'),
+    p.decided_at,
+    '-infinity'::timestamptz
+  )
+)`;
+
+/** Même contrôle pour un seul post. */
+export async function isValidationStale(trx: Tx, postId: string): Promise<boolean> {
+  const row = await trx
+    .selectFrom('posts as p')
+    .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
+    .select(validationStaleSql.as('stale'))
+    .where('p.id', '=', postId)
+    .executeTakeFirstOrThrow();
+  return row.stale;
+}
+
+export interface RetryFacts extends SlotHolder {
+  readonly has_blocking_markers: boolean | null;
+  readonly first_comment_has_markers: boolean;
+  readonly validation_stale: boolean;
+  readonly block: PublicationBlock | null;
+}
+
+/** La règle unique de départ, pour une relance d'un post en erreur (il n'occupe plus son créneau). */
+export async function decideRetry(trx: Tx, post: RetryFacts, now: Date): Promise<{ readonly decision: SendDecision; readonly weekOf: (at: Date) => string }> {
+  const context = await slotContextFor(trx, post.workspace_id, now);
+  const decision = decideSend(
+    {
+      postId: post.id,
+      accountId: post.account_id,
+      scheduledAt: post.scheduled_at,
+      mustPublishBy: post.must_publish_by,
+      hasBlockingMarkers: post.has_blocking_markers !== false || post.first_comment_has_markers,
+      validationStale: post.validation_stale,
+      block: post.block,
+      holdsSlot: false,
+      isRetry: true,
+    },
+    now,
+    context,
+  );
+  return { decision, weekOf: (at) => weekStartOf(at, context.calendar) };
+}
+
+/**
+ * Créneau d'un post qui repasse « à valider » : le sien s'il est encore libre, sinon le prochain
+ * créneau libre, en laissant au titulaire le temps de relire (RÈG-14).
+ */
+export async function recoverSlot(trx: Tx, post: SlotHolder, now: Date): Promise<SlotRecovery> {
   const taken = await trx
     .selectFrom('posts')
     .select('id')
@@ -89,49 +155,13 @@ export async function recoverSlot(trx: Tx, post: SlotHolder, now: Date, options:
     .where('id', '<>', post.id)
     .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
     .executeTakeFirst();
-  const late = now.getTime() - post.scheduled_at.getTime() > LATE_GRACE_MINUTES * 60_000;
-  if (taken === undefined && !(options.mayLeaveNow && late)) return { kind: 'free' };
+  if (taken === undefined) return { kind: 'free' };
 
-  const context = await contextFor(trx, post.workspace_id, now);
-  const weekOf = (at: Date) => weekStartOf(at, context.calendar);
-  if (taken === undefined) {
-    // RÈG-06 : créneau libre mais dépassé, une relance ne part pas hors des plages autorisées.
-    const departure = departureForValidatedPost(
-      { postId: post.id, accountId: post.account_id, scheduledAt: post.scheduled_at, ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }) },
-      now,
-      context,
-    );
-    if (departure.kind === 'move') return { kind: 'later', at: departure.at, weekStart: weekOf(departure.at), outsideHours: true };
-    if (departure.kind === 'abandon') {
-      if (departure.reason === 'evenement_passe') throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
-      throw new RefusedError('plus_de_creneau', 'Aucun créneau libre n’a été trouvé pour ce post.');
-    }
-    return { kind: 'free' };
-  }
   if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
     throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
   }
-  if (options.mayLeaveNow) {
-    // Le créneau d'origine ne compte plus : seul l'instant présent et la suite sont possibles.
-    const departure = departureForValidatedPost(
-      {
-        postId: post.id,
-        accountId: post.account_id,
-        scheduledAt: new Date(Math.min(post.scheduled_at.getTime(), now.getTime())),
-        ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
-      },
-      now,
-      context,
-    );
-    if (departure.kind === 'depart_now') return { kind: 'now', at: departure.at, weekStart: weekOf(departure.at) };
-    if (departure.kind === 'move') return { kind: 'later', at: departure.at, weekStart: weekOf(departure.at) };
-    if (departure.kind === 'abandon' && departure.reason === 'evenement_passe') {
-      throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
-    }
-    throw new RefusedError('creneau_pris', NO_SLOT);
-  }
-  // Comme une reprise (RÈG-14) : le titulaire a le temps de relire avant le départ.
+  const context = await slotContextFor(trx, post.workspace_id, now);
   const next = firstFreeSlot(post.account_id, addMinutes(now, REWORK_KEEP_SLOT_MIN_HOURS * 60), addMinutes(now, OVERDUE_SEARCH_DAYS * 24 * 60), context, post.id);
   if (next === null || (post.must_publish_by !== null && next.getTime() > post.must_publish_by.getTime())) throw new RefusedError('creneau_pris', NO_SLOT);
-  return { kind: 'later', at: next, weekStart: weekOf(next) };
+  return { kind: 'later', at: next, weekStart: weekStartOf(next, context.calendar) };
 }
