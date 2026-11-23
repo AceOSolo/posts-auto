@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { PostPreview } from '../../../components/post-preview.tsx';
+import { SubmitOnce } from '../../../components/submit-once.tsx';
 import { database } from '../../../server/context.ts';
 
 export const metadata: Metadata = { title: 'Valider un post' };
@@ -18,12 +19,15 @@ const RESULTS: Record<string, string> = {
   a_completer: 'Ce post contient un passage à compléter : ouvrez-le pour le terminer avant de valider.',
   plus_autorise: 'Vous ne pouvez plus valider ce post (droits modifiés entre-temps).',
   refuse: 'La validation n’a pas pu être enregistrée. Ouvrez le post pour en savoir plus.',
+  contenu_change: 'Ce post a changé depuis votre lecture : voici la nouvelle version. Relisez-la, puis confirmez.',
 };
 
-async function confirm(token: string): Promise<void> {
+async function confirm(token: string, shownStamp: string): Promise<void> {
   'use server';
   if (!TOKEN.test(token)) redirect('/valider/resultat?r=lien_invalide');
-  const outcome = await confirmApprovalLink(database(), token, new Date());
+  const outcome = await confirmApprovalLink(database(), token, new Date(), shownStamp);
+  // Contenu modifié : rien n'est validé, la page remontre la version à jour.
+  if (!outcome.ok && outcome.reason === 'contenu_change') redirect(`/valider/${token}?r=contenu_change`);
   redirect(`/valider/resultat?r=${outcome.ok ? (outcome.departsNow ? 'valide-maintenant' : 'valide') : outcome.reason}`);
 }
 
@@ -71,18 +75,29 @@ export default async function ApprovalPage({
   return (
     <main>
       <h1>Valider ce post ?</h1>
+      {r === 'contenu_change' && (
+        <p className="flash error" role="alert">
+          {RESULTS['contenu_change']}
+        </p>
+      )}
       <p className="departure">{preview.departure}</p>
-      <PostPreview accountName={preview.accountName} accountKind={preview.accountKind} body={preview.body} media={preview.media} mediaBase={`/valider/${token}/media`} expanded />
+      <PostPreview
+        accountName={preview.accountName}
+        accountKind={preview.accountKind}
+        body={preview.body}
+        media={preview.media}
+        firstComment={preview.firstComment}
+        mediaBase={`/valider/${token}/media`}
+        expanded
+      />
       <p className="ai-note">Texte préparé avec l’aide de l’IA : vérifiez les faits, chiffres et noms avant de valider.</p>
       {!preview.pending ? (
         <p className="flash error">{RESULTS['deja_traite']}</p>
       ) : preview.hasBlockingMarkers ? (
         <p className="flash error">{RESULTS['a_completer']}</p>
       ) : (
-        <form action={confirm.bind(null, token)}>
-          <button type="submit" className="primary">
-            Confirmer la validation
-          </button>
+        <form action={confirm.bind(null, token, preview.contentStamp)}>
+          <SubmitOnce className="primary">Confirmer la validation</SubmitOnce>
         </form>
       )}
       <p>

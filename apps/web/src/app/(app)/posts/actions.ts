@@ -8,6 +8,7 @@ import {
   assistPost,
   decidePost,
   type Decision,
+  declarePublished,
   editPostText,
   escapeHtml,
   ForbiddenError,
@@ -62,8 +63,11 @@ async function run(postId: string, formData: FormData, action: (userId: string, 
 }
 
 export async function validateAction(postId: string, formData: FormData): Promise<void> {
+  const shown = formData.get('contenu');
   await run(postId, formData, async (userId, now) => {
-    const outcome = await decidePost(database(), userId, postId, { type: 'validate' }, now);
+    // On ne valide que la version affichée : un formulaire sans empreinte est refusé.
+    if (typeof shown !== 'string' || shown === '') throw new RefusedError('contenu_change', 'Rechargez le post avant de le valider.');
+    const outcome = await decidePost(database(), userId, postId, { type: 'validate', contentStamp: shown }, now);
     return outcome.departsNow ? 'valide-maintenant' : 'valide';
   });
 }
@@ -96,7 +100,8 @@ export async function editTextAction(postId: string, formData: FormData): Promis
   const body = String(formData.get('texte') ?? '').replace(/\r\n/g, '\n');
   await run(postId, formData, async (userId, now) => {
     const outcome = await editPostText(database(), userId, postId, body, now);
-    return outcome.status === 'a_valider' && formData.get('statut') === 'valide' ? 'corrige-a-valider' : 'corrige';
+    if (outcome.status === 'a_valider' && formData.get('statut') === 'valide') return outcome.hasBlockingMarkers ? 'corrige-marqueur' : 'corrige-a-valider';
+    return 'corrige';
   });
 }
 
@@ -177,9 +182,18 @@ export async function withdrawAction(postId: string, formData: FormData): Promis
 }
 
 export async function retryAction(postId: string, formData: FormData): Promise<void> {
+  const confirmedAbsent = formData.get('absent') === 'oui';
   await run(postId, formData, async (userId, now) => {
-    await retryPublication(database(), userId, postId, now);
+    await retryPublication(database(), userId, postId, now, { confirmedAbsent });
     return 'reessai';
+  });
+}
+
+/** PUB-03 : issue incertaine, la personne a vu le post sur LinkedIn : rien n'est renvoyé. */
+export async function declarePublishedAction(postId: string, formData: FormData): Promise<void> {
+  await run(postId, formData, async (userId, now) => {
+    await declarePublished(database(), userId, postId, String(formData.get('lien') ?? ''), now);
+    return 'declare-en-ligne';
   });
 }
 

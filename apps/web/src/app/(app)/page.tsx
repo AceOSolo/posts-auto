@@ -6,6 +6,7 @@ import { Flash } from '../../components/flash.tsx';
 import decision from '../../components/post-decision.module.css';
 import { PostPreview } from '../../components/post-preview.tsx';
 import { StatusBadge } from '../../components/status-badge.tsx';
+import { SubmitOnce } from '../../components/submit-once.tsx';
 import { database } from '../../server/context.ts';
 import { requireUserId } from '../../server/session.ts';
 import { validateAction } from './posts/actions.ts';
@@ -26,13 +27,14 @@ function Card({ post }: { post: PostCard }) {
   return (
     <li className={`card ${page.listCard}`}>
       <p className="departure">{post.departure}</p>
-      <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} />
+      <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} firstComment={post.firstComment} />
       <div className={decision.bar}>
         <form action={validateAction.bind(null, post.id)}>
           <input type="hidden" name="retour" value="liste" />
-          <button type="submit" className={`primary ${decision.action} ${decision.validate}`} disabled={post.hasBlockingMarkers}>
+          <input type="hidden" name="contenu" value={post.contentStamp} />
+          <SubmitOnce className={`primary ${decision.action} ${decision.validate}`} disabled={post.hasBlockingMarkers}>
             Valider
-          </button>
+          </SubmitOnce>
         </form>
         <Link href={`/posts/${post.id}?action=modifier#decision`} className={`button ${decision.action} ${decision.modify}`}>
           Modifier

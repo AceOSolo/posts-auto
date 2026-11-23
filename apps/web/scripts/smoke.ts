@@ -582,7 +582,9 @@ try {
     const confirmed = await fetch(`${BASE}/valider/${token}`, { method: 'POST', body: confirmFields, redirect: 'manual', headers: { origin: BASE } });
     check('VAL-06 : « Confirmer » valide sans connexion', (confirmed.headers.get('location') ?? '').includes('r=valide') && (await statusOf()) === 'valide', `HTTP ${confirmed.status}`);
     const again = await fetch(`${BASE}/valider/${token}`, { method: 'POST', body: confirmFields, redirect: 'manual', headers: { origin: BASE } });
-    check('VAL-06 : le lien ne sert qu’une fois', (again.headers.get('location') ?? '').includes('r=lien_invalide'));
+    // Double clic (A2-20) : le second envoi confirme la validation déjà faite, sans rien refaire.
+    const validations = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select('id').where('post_id', '=', replanned.id).where('to_status', '=', 'valide').execute());
+    check('VAL-06 : un second clic ne valide pas deux fois', (again.headers.get('location') ?? '').includes('r=valide') && validations.length === 1);
   }
 
   // REC-12 : export des données personnelles.
