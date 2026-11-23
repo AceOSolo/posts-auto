@@ -54,7 +54,8 @@ export default async function PlanningPage({
   const from = grid.weeks[0]?.weekStart ?? grid.currentWeek;
   const query = (start: string) => `?depuis=${start}${accountId ? `&compte=${accountId}` : ''}`;
   const summary = generationSummary(generation);
-  const draftingOff = !generation.running && generation.requestedAt === null && !generation.autoGeneration;
+  // Seule l'administration programme la rédaction : le lien n'est proposé qu'à elle.
+  const draftingOff = generation.canConfigure && !generation.running && generation.requestedAt === null && !generation.autoGeneration;
 
   // Sans compte LinkedIn, la grille n'a aucune ligne : on dit seulement quoi faire.
   if (grid.rows.length === 0) {

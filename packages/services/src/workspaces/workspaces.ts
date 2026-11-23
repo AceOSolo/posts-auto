@@ -14,6 +14,7 @@ import { workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { workspaceDefaults } from '../admin/platform.ts';
+import { onboardingStepsDone } from '../onboarding/onboarding.ts';
 
 export const WORKSPACE_NAME_MAX = 80;
 
@@ -62,7 +63,7 @@ export async function workspaceLimit(trx: Tx, orgId: string): Promise<number | n
 }
 
 /** Page « Clients » d'une agence (ou « Espaces ») : les espaces de l'organisation, pour son propriétaire. */
-export async function listOrgWorkspaces(db: Database, userId: string, workspaceId: string): Promise<OrgWorkspaces> {
+export async function listOrgWorkspaces(db: Database, userId: string, workspaceId: string, now: Date = new Date()): Promise<OrgWorkspaces> {
   const { orgId, owner } = await ownerOrgOf(db, userId, workspaceId);
   if (!owner) throw new ForbiddenError('manageOrganization');
   return asSystem(db, async (trx) => {
@@ -82,13 +83,19 @@ export async function listOrgWorkspaces(db: Database, userId: string, workspaceI
       .orderBy('w.name')
       .execute();
     const max = await workspaceLimit(trx, orgId);
+    // Démarrage terminé : l'assistant a été fermé, ou ses cinq étapes sont faites.
+    const workspaces: OrgWorkspace[] = [];
+    for (const r of rows) {
+      const onboarded = r.onboarding_done_at !== null || (await onboardingStepsDone(trx, r.id, now));
+      workspaces.push({ id: r.id, name: r.name, accounts: r.accounts, members: r.members, pendingValidation: r.pending, onboarded, deletionDueAt: r.deletion_due_at });
+    }
     return {
       orgId,
       orgName: org.name,
       orgKind: org.kind as 'entreprise' | 'agence',
       maxWorkspaces: max,
       canCreate: max === null || rows.length < max,
-      workspaces: rows.map((r) => ({ id: r.id, name: r.name, accounts: r.accounts, members: r.members, pendingValidation: r.pending, onboarded: r.onboarding_done_at !== null, deletionDueAt: r.deletion_due_at })),
+      workspaces,
     };
   });
 }

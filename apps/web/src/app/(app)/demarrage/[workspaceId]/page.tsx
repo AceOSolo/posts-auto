@@ -1,3 +1,4 @@
+import { timeLabel } from '@posts-auto/core';
 import { type AiPause, COMPANY_SIZES, type GenerationPhase, type GenerationProgress, NotFoundError, type Onboarding, type OnboardingStepKey, aiPauseFor, getOnboarding, listMyPosts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -237,7 +238,7 @@ function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
         <ul className={styles.summary}>
           {withoutSlots.map((account) => (
             <li key={account.id}>
-              <strong>{account.name}</strong> : {account.suggestedSlots.map((slot) => `${DAYS[slot.weekday]} à ${Number(slot.time.slice(0, 2))} h`).join(', ')}
+              <strong>{account.name}</strong> : {account.suggestedSlots.map((slot) => `${DAYS[slot.weekday]} à ${timeLabel(slot.time)}`).join(', ')}
             </li>
           ))}
         </ul>

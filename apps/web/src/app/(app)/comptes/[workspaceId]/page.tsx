@@ -1,4 +1,4 @@
-import { type AccountSummary, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
+import { type AccountSummary, getOnboarding, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -43,6 +43,7 @@ function accountState(account: AccountSummary): { text: string; tone: 'stateOk' 
   if (account.autoValidate) {
     return { text: 'Pilote automatique : les posts partent sans validation. Seuls ceux qui méritent une relecture restent à valider.', tone: 'stateOk' };
   }
+  if (!account.hasUsualSlots) return { text: 'Compte connecté. Il reste à choisir ses créneaux de publication.', tone: 'stateInfo' };
   return { text: 'Tout est en place : vos posts validés partent automatiquement au bon créneau.', tone: 'stateOk' };
 }
 
@@ -66,6 +67,8 @@ export default async function AccountsPage({
   const myRole = members.find((member) => member.userId === userId)?.role;
   const canConnectProfile = canManage || (myRole !== undefined && myRole !== 'viewer');
   const showPages = canManage && linkedinCommunityApi();
+  const onboarding = canManage && accounts.some((account) => !account.hasUsualSlots) ? await getOnboarding(database(), userId, workspaceId) : null;
+  const onboardingOpen = onboarding !== null && !onboarding.closed && onboarding.current !== null;
 
   return (
     <>
@@ -125,7 +128,13 @@ export default async function AccountsPage({
                 {account.publishMode === 'auto' && <p className="hint">Au créneau, le post validé vous est envoyé par e-mail. Le compte reste facturé.</p>}
               </form>
             );
-            const ficheLink = <Link href={`/comptes/${workspaceId}/fiche/${account.id}`} {...(mainAction === 'fiche' ? { className: 'button' } : {})}>Personnaliser la voix et le rythme</Link>;
+            // Sans créneau, l'action utile est de les choisir : dans le démarrage s'il est en cours, sinon sur la fiche.
+            const slotsMissing = mainAction === 'fiche' && !account.hasUsualSlots && (canManage || account.isMine);
+            const ficheLink = (
+              <Link href={`/comptes/${workspaceId}/fiche/${account.id}`} {...(mainAction === 'fiche' ? { className: slotsMissing ? 'button primary' : 'button' } : {})}>
+                {slotsMissing ? 'Choisir les créneaux' : 'Personnaliser la voix et le rythme'}
+              </Link>
+            );
             return (
               <li key={account.id} className={`card ${styles.account}`}>
                 <div className={styles.identity}>
@@ -167,14 +176,20 @@ export default async function AccountsPage({
                 )}
                 {mainAction === 'reprendre-compte' && pauseForm}
                 {mainAction === 'reprendre-auto' && publishModeForm}
-                {mainAction === 'fiche' && ficheLink}
+                {slotsMissing && onboardingOpen ? (
+                  <Link href={`/demarrage/${workspaceId}`} className="button primary">
+                    Continuer le démarrage
+                  </Link>
+                ) : (
+                  mainAction === 'fiche' && ficheLink
+                )}
                 <details className={styles.options}>
                   <summary>Options</summary>
                   <div className={styles.optionsBody}>
                     <p className="muted">
                       {account.connectionExpiresAt ? `Connexion valable jusqu’au ${dateFormat.format(account.connectionExpiresAt)}.` : 'Aucune connexion active.'}
                     </p>
-                    {mainAction !== 'fiche' && ficheLink}
+                    {(mainAction !== 'fiche' || (slotsMissing && onboardingOpen)) && <Link href={`/comptes/${workspaceId}/fiche/${account.id}`}>Personnaliser la voix et le rythme</Link>}
                     {canReconnect && !needsReconnect && <Link href={`/comptes/${workspaceId}/connecter`}>Reconnecter mon profil</Link>}
                     {/* VAL-11 : le titulaire seul peut publier sans validation, sur son propre compte. */}
                     {account.isMine &&

@@ -1,3 +1,4 @@
+import { frenchDateTime } from '@posts-auto/core';
 import { NotFoundError, getOnboarding, monthlyOverview, workspaceDashboard } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -40,7 +41,7 @@ export default async function DashboardPage({
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const when = new Intl.DateTimeFormat('fr-FR', { timeZone: dashboard.timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const when = frenchDateTime({ timeZone: dashboard.timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const statuses = Object.entries(dashboard.byStatus) as [keyof typeof STATUS_LABELS, number][];
   const hasIssues = dashboard.errors.length > 0 || dashboard.accountsToReconnect.length > 0;
 

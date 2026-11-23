@@ -11,6 +11,7 @@
  *
  * Seules les premières rédactions comptent (RÈG-19) ; chaque image générée compte.
  */
+import { DEFAULT_WORKSPACE_CALENDAR, startOfLocalMonth } from '@posts-auto/core';
 import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { isOrgSuspended } from '../admin/suspension.ts';
@@ -49,7 +50,6 @@ export interface Allowance {
 }
 
 const quota = (used: number, limit: number | null): Quota => ({ used, limit, remaining: limit === null ? null : Math.max(0, limit - used) });
-const UNLIMITED: Quota = { used: 0, limit: null, remaining: null };
 const EDITOR_SUSPENDED = 'Service suspendu par l’éditeur : la rédaction et la publication sont arrêtées, vos données sont conservées. Contactez le support.';
 const SUSPENDED = 'Abonnement impayé : la rédaction et la publication sont suspendues jusqu’au règlement. Les données sont conservées 90 jours après la suspension.';
 const CANCELED_UNPAID = 'Abonnement résilié pour impayé : la rédaction et la publication sont suspendues. Les données sont conservées 90 jours après la suspension.';
@@ -179,6 +179,19 @@ async function usage(trx: Tx, workspaceId: string, since: Date, kind: 'text' | '
     .where('kind', '=', kind)
     .where('counted_in_quota', '=', true)
     .where('at', '>=', since)
+    .executeTakeFirstOrThrow();
+  return row.n;
+}
+
+/** Images générées ce mois-ci (mois civil, fuseau de l'espace) : le budget d'images (VIS-05), partout le même chiffre. */
+export async function imagesUsedThisMonth(trx: Tx, workspaceId: string, now: Date): Promise<number> {
+  const workspace = await trx.selectFrom('workspaces').select('timezone').where('id', '=', workspaceId).executeTakeFirstOrThrow();
+  const row = await trx
+    .selectFrom('ai_usage')
+    .select(sql<number>`coalesce(sum(units), 0)::int`.as('n'))
+    .where('workspace_id', '=', workspaceId)
+    .where('kind', '=', 'image')
+    .where('at', '>=', startOfLocalMonth(now, { ...DEFAULT_WORKSPACE_CALENDAR, timeZone: workspace.timezone }))
     .executeTakeFirstOrThrow();
   return row.n;
 }
@@ -316,7 +329,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
       periodStart: null,
       periodEnd: null,
       posts: quota(await usage(trx, workspaceId, monthStart, 'text'), null),
-      images: quota(await usage(trx, workspaceId, monthStart, 'image'), null),
+      images: quota(await imagesUsedThisMonth(trx, workspaceId, now), null),
       imagePacks: 0,
       canPublish: true,
       reason: null,
@@ -332,7 +345,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
       periodStart: null,
       periodEnd: trial.endsAt,
       posts: quota(trial.posts, 0),
-      images: UNLIMITED,
+      images: quota(await imagesUsedThisMonth(trx, workspaceId, now), null),
       imagePacks: 0,
       canPublish: true,
       reason,
@@ -346,7 +359,7 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
     periodStart: null,
     periodEnd: trial.endsAt,
     posts,
-    images: UNLIMITED,
+    images: quota(await imagesUsedThisMonth(trx, workspaceId, now), null),
     imagePacks: 0,
     canPublish: true,
     reason: posts.remaining === 0 ? TRIAL_LIMIT : null,

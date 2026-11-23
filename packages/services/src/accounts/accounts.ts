@@ -9,6 +9,7 @@
 import { AUTO_VALIDATION_REASON, type Actor, applyPostCommand } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth } from '@posts-auto/linkedin';
+import { sql } from 'kysely';
 import { canConnectOwnProfile, loadAccess, workspaceRole } from '../access.ts';
 import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
@@ -361,6 +362,8 @@ export interface AccountSummary {
   readonly webhookHost: string | null;
   /** VAL-11 : le titulaire a activé « publier sans me demander ». */
   readonly autoValidate: boolean;
+  /** Au moins un créneau habituel : sans lui, aucun post n'a encore d'heure de départ. */
+  readonly hasUsualSlots: boolean;
 }
 
 /** LNK-03 : comptes d'un espace avec l'état de leur connexion. */
@@ -369,7 +372,8 @@ export async function listWorkspaceAccounts(db: Database, userId: string, worksp
     const rows = await trx
       .selectFrom('social_accounts as a')
       .leftJoin('users as u', 'u.id', 'a.holder_user_id')
-      .select(['a.id', 'a.kind', 'a.display_name', 'a.avatar_url', 'a.status', 'a.holder_user_id', 'a.publish_mode', 'u.full_name'])
+      .leftJoin('account_profiles as p', 'p.account_id', 'a.id')
+      .select(['a.id', 'a.kind', 'a.display_name', 'a.avatar_url', 'a.status', 'a.holder_user_id', 'a.publish_mode', 'u.full_name', sql<number>`coalesce(jsonb_array_length(p.usual_slots), 0)`.as('usual_slots')])
       .where('a.workspace_id', '=', workspaceId)
       .where('a.status', '<>', 'revoked')
       .orderBy('a.kind', 'desc')
@@ -437,6 +441,7 @@ export async function listWorkspaceAccounts(db: Database, userId: string, worksp
         return hook === undefined ? null : new URL(hook.url).host;
       })(),
       autoValidate: autoValidated.some((consent) => consent.account_id === row.id && consent.user_id === row.holder_user_id),
+      hasUsualSlots: row.usual_slots > 0,
     };
   });
 }
