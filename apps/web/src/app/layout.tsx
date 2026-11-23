@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from 'next';
+import { connection } from 'next/server';
 import type { ReactNode } from 'react';
 import { preload } from 'react-dom';
 import './globals.css';
@@ -20,7 +21,9 @@ export const viewport: Viewport = {
   ],
 };
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  // La CSP repose sur un nonce par requête : aucune page ne peut être figée à la compilation.
+  await connection();
   // Polices de la charte, hébergées sur le site : chargées en priorité pour limiter le décalage d'affichage.
   preload('/fonts/bagel-fat-one-latin.woff2', { as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' });
   preload('/fonts/schibsted-grotesk-latin.woff2', { as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' });
