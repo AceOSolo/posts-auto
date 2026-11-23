@@ -320,6 +320,22 @@ describe('correction du texte (révisions, RÈG-07)', () => {
     expect((await editPostText(db, people.editor, postId, 'Retouche.', NOW)).status).toBe('a_valider');
   });
 
+  it('la limite de 3 000 caractères se compte comme à l’écran, émojis compris', async () => {
+    const postId = await newPost();
+    await expect(editPostText(db, people.editor, postId, '🔥'.repeat(1600), NOW)).resolves.toMatchObject({ status: 'a_valider' });
+    await expect(editPostText(db, people.editor, postId, '🔥'.repeat(3001), NOW)).rejects.toMatchObject({ code: 'body_too_long' });
+  });
+
+  it('un post « à modifier » corrigé à la main repasse à valider, et une demande suivante repart avec tous ses essais', async () => {
+    const postId = await newPost();
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'modif', decision_note: 'Plus court', rework_attempts: 5, rework_retry_at: NOW }).where('id', '=', postId).execute());
+    expect((await editPostText(db, people.holder, postId, 'Texte corrigé à la main.', NOW)).status).toBe('a_valider');
+    expect(await row(postId)).toMatchObject({ status: 'a_valider', rework_attempts: 0, rework_retry_at: null });
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ rework_attempts: 2 }).where('id', '=', postId).execute());
+    await decidePost(db, people.holder, postId, { type: 'requestChanges', note: 'Encore plus court' }, NOW);
+    expect(await row(postId)).toMatchObject({ status: 'modif', rework_attempts: 0 });
+  });
+
   it('signale un marqueur bloquant ajouté par la correction', async () => {
     const postId = await newPost();
     expect((await editPostText(db, people.editor, postId, 'Le [À VÉRIFIER] chiffre.', NOW)).hasBlockingMarkers).toBe(true);

@@ -255,6 +255,12 @@ describe('correction du texte (RÈG-07, VAL-08)', () => {
     expect(onTextEdited(post('a_valider'), editor, at)).toEqual({ allowed: true, statusChange: null });
   });
 
+  it('un post « à modifier » corrigé à la main redevient à valider, quelle que soit la personne', () => {
+    for (const actor of [holder, delegate, editor, admin]) {
+      expect(onTextEdited(post('modif'), actor, at)).toMatchObject({ allowed: true, statusChange: { from: 'modif', to: 'a_valider', actor } });
+    }
+  });
+
   it('interdit toute correction une fois l’envoi commencé ou le post sorti du circuit', () => {
     for (const status of ['en_publication', 'publie', 'remplace', 'abandonne', 'refuse'] as const) {
       expect(onTextEdited(post(status), holder, at), status).toEqual({ allowed: false });

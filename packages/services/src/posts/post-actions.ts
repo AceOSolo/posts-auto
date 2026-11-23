@@ -16,6 +16,7 @@ import {
   accountBlock,
   addMinutes,
   applyPostCommand,
+  characterCount,
   checkManualSlot,
   departureForValidatedPost,
   hasBlockingMarkers,
@@ -210,7 +211,8 @@ export async function decidePost(db: Database, userId: string, postId: string, d
       }
     }
 
-    const status = await applyAndRecord(trx, post, access, decision, now);
+    // Une nouvelle demande de modification repart avec tous ses essais de reprise.
+    const status = await applyAndRecord(trx, post, access, decision, now, decision.type === 'requestChanges' ? { rework_attempts: 0, rework_retry_at: null } : {});
     await audit(trx, access, post.workspace_id, `post.${decision.type}`, post.id, { asDelegate: access.relation === 'delegate' }, now);
 
     if (decision.type !== 'validate' || post.scheduled_at.getTime() > now.getTime()) {
@@ -256,7 +258,7 @@ export interface TextEditOutcome {
 /** Correction du texte (révision) ; RÈG-07 pour un post déjà validé. */
 export async function editPostText(db: Database, userId: string, postId: string, body: string, now: Date): Promise<TextEditOutcome> {
   if (body.trim().length === 0) throw new RefusedError('empty_body', 'Le texte ne peut pas être vide.');
-  if (body.length > MAX_BODY_LENGTH) throw new RefusedError('body_too_long', `Le texte dépasse ${MAX_BODY_LENGTH} caractères (limite LinkedIn).`);
+  if (characterCount(body) > MAX_BODY_LENGTH) throw new RefusedError('body_too_long', `Le texte dépasse ${MAX_BODY_LENGTH} caractères (limite LinkedIn).`);
 
   return asUser(db, userId, async (trx) => {
     const post = await loadPost(trx, postId);
@@ -280,7 +282,12 @@ export async function editPostText(db: Database, userId: string, postId: string,
     await trx.updateTable('posts').set({ current_version_id: version.id }).where('id', '=', post.id).execute();
     if (edit.statusChange !== null) {
       status = edit.statusChange.to;
-      await trx.updateTable('posts').set({ status }).where('id', '=', post.id).execute();
+      // Une reprise en attente n'a plus d'objet : la personne a corrigé le texte elle-même.
+      await trx
+        .updateTable('posts')
+        .set({ status, ...(edit.statusChange.from === 'modif' && { rework_attempts: 0, rework_retry_at: null, rework_lease_until: null }) })
+        .where('id', '=', post.id)
+        .execute();
       await trx
         .insertInto('post_status_history')
         .values({

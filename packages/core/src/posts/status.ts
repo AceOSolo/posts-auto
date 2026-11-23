@@ -342,6 +342,9 @@ export type TextEditOutcome =
  * erreur : sa relance publierait un texte que le titulaire n'a pas vu.
  * RÈG-05 : un post validé dont le nouveau texte porte un marqueur ne peut pas partir : il
  * repasse « à valider » dès l'enregistrement, quel que soit l'auteur de la correction.
+ *
+ * Un post « à modifier » corrigé à la main repasse « à valider » : la personne a fait la
+ * modification elle-même, y compris quand la reprise par l'IA a échoué.
  * Le droit de corriger (rôle éditeur, admin, titulaire) est vérifié en amont.
  */
 export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newTextHasMarkers = false): TextEditOutcome {
@@ -358,6 +361,9 @@ export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newText
         reason: 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] ajouté : nouvelle validation nécessaire (RÈG-05)',
       },
     };
+  }
+  if (post.status === 'modif') {
+    return { allowed: true, statusChange: { from: 'modif', to: 'a_valider', actor, at, reason: 'Texte corrigé à la main : à valider' } };
   }
 
   const editedByOutsider = actor.kind === 'user' && actor.accountRelation === 'none';

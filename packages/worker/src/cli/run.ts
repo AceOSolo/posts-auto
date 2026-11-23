@@ -7,9 +7,11 @@
  * - Connexions LinkedIn : chaque jour (LNK-04 : renouvellement, vérification, alertes).
  * - Rappels de validation et récapitulatif du lundi : toutes les 15 minutes (VAL-05).
  * - Envoi des e-mails : toutes les minutes (Brevo si BREVO_API_KEY et MAIL_FROM, sinon console).
- * - Rédaction : toutes les 5 minutes, les espaces dont la rédaction est due (GEN-01, décision 0005).
- * - Demandes de post : toutes les 5 minutes, traitées dans l'heure (IDE-06).
- * - Reprises : toutes les 5 minutes, posts « à modifier » ou « refusés » (GEN-07).
+ * - Rédaction : toutes les 10 secondes, les espaces dont la rédaction est due démarrent sans
+ *   attendre la fin des autres (GEN-01, décision 0005). Nombre d'espaces de front :
+ *   AI_WORKSPACE_CONCURRENCY ; appels à l'IA : AI_MAX_CONCURRENT et AI_MAX_PER_MINUTE.
+ * - Demandes de post : toutes les 10 secondes (IDE-06).
+ * - Reprises : toutes les minutes, posts « à modifier » ou « refusés » (GEN-07).
  * - Veille : toutes les heures, nouveaux articles des flux RSS des espaces (GEN-09).
  * - Apprentissage : chaque jour, préférences des titulaires tirées de leurs corrections (EDI-06).
  * - Rendez-vous récurrents : chaque jour, occurrences des 60 prochains jours (EDI-08).
@@ -34,7 +36,7 @@
  */
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isModelConfigured, modelFromEnv } from '@posts-auto/ai';
+import { DEFAULT_MAX_CONCURRENT, DEFAULT_MAX_PER_MINUTE, ThrottledModel, isModelConfigured, modelFromEnv } from '@posts-auto/ai';
 import { DEFAULT_DATABASE_URL, createDatabase } from '@posts-auto/db';
 import {
   FakeLinkedIn,
@@ -51,14 +53,15 @@ import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleErr
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi, imageGeneratorFromEnv } from '@posts-auto/visuals';
 import { runTokenCheck } from '../accounts/token-check.ts';
 import { runBillingTick } from '../billing/billing-job.ts';
-import { runRequestTick } from '../generation/requests.ts';
+import { GuardedModel } from '../generation/ai-guard.ts';
+import { requestDispatcher } from '../generation/requests.ts';
 import { runLearningTick } from '../generation/learning.ts';
 import { materializeRecurringEvents } from '../generation/recurring-events.ts';
 import { runReworkTick } from '../generation/reworks.ts';
 import { runSourcesTick } from '../sources/sources-job.ts';
 import { runMonthlyTick } from '../stats/monthly-job.ts';
 import { runStatsTick } from '../stats/stats-job.ts';
-import { runGenerationTick } from '../generation/weekly.ts';
+import { DEFAULT_WORKSPACE_CONCURRENCY, generationDispatcher } from '../generation/weekly.ts';
 import { runChatDispatch } from '../notifications/chat-dispatch.ts';
 import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { runValidationReminders } from '../notifications/reminders.ts';
@@ -76,7 +79,13 @@ assertProductionConfig(env);
 const log =(level: 'info' | 'error', event: string, details: Record<string, unknown> = {}) =>
   console[level === 'error' ? 'error' : 'log'](JSON.stringify({ at: new Date().toISOString(), level, event, ...details }));
 
-const db = createDatabase(env['DATABASE_URL'] ?? DEFAULT_DATABASE_URL, { maxConnections: 4 });
+const positive = (name: string, fallback: number) => {
+  const value = Number.parseInt(env[name] ?? '', 10);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+};
+const workspaceConcurrency = positive('AI_WORKSPACE_CONCURRENCY', DEFAULT_WORKSPACE_CONCURRENCY);
+// Les rédactions menées de front tiennent chacune une connexion par intermittence.
+const db = createDatabase(env['DATABASE_URL'] ?? DEFAULT_DATABASE_URL, { maxConnections: 4 + workspaceConcurrency });
 try {
   await assertLeastPrivilegeDatabase(db, env);
 } catch (error) {
@@ -95,8 +104,12 @@ const linkedinStats: LinkedInStats = fake
 const appUrl = (env['APP_URL'] ?? 'http://localhost:3000').replace(/\/$/, '');
 const redirectUri = `${appUrl}/comptes/connecter/retour`;
 const mailer = mailerFromEnv(env);
-const model = modelFromEnv(env);
-const aiReady = isModelConfigured(model);
+const baseModel = modelFromEnv(env);
+const aiReady = isModelConfigured(baseModel);
+// Débit commun à toutes les tâches ; plafond de dépenses ou clé refusée : tout attend, l'éditeur est alerté.
+const model = new GuardedModel(new ThrottledModel(baseModel, { maxConcurrent: positive('AI_MAX_CONCURRENT', DEFAULT_MAX_CONCURRENT), maxPerMinute: positive('AI_MAX_PER_MINUTE', DEFAULT_MAX_PER_MINUTE) }), db, {
+  onHold: (hold) => log('error', 'ia_suspendue', { raison: hold.reason, jusqua: hold.until.toISOString(), detail: hold.detail, effet: 'rédaction, demandes, reprises et visuels en attente' }),
+});
 const usdToEur = Number.parseFloat(env['AI_USD_TO_EUR'] ?? '0.86');
 const images = imageGeneratorFromEnv(env);
 const billing: BillingProvider | null =
@@ -109,7 +122,11 @@ const canvaApi: CanvaApi | null =
       ? new CanvaConnectClient({ clientId: env['CANVA_CLIENT_ID'], clientSecret: env['CANVA_CLIENT_SECRET'] })
       : null;
 // Rédaction avec visuels (1c) : les posts sont déposés avec leur visuel.
-const writing = { db, model, usdToEur, media, images, canva: canvaApi === null ? null : canvaRenderer(db, canvaApi, cipher) };
+const writing = { db, model, usdToEur, media, images, canva: canvaApi === null ? null : canvaRenderer(db, canvaApi, cipher), workspaceConcurrency };
+const dispatchError = (tache: string) => (key: string, error: unknown) => log('error', 'tache.erreur', { tache, cle: key, erreur: error instanceof Error ? error.message : String(error) });
+// Ces deux passes rendent la main aussitôt : une rédaction longue ne retarde pas un autre client.
+const generations = generationDispatcher(writing, dispatchError('redaction'));
+const requests = requestDispatcher(writing, dispatchError('demandes'));
 const oauth: LinkedInOAuth | null = fake
   ? new FakeLinkedInOAuth(redirectUri)
   : env['LINKEDIN_CLIENT_ID'] && env['LINKEDIN_CLIENT_SECRET']
@@ -147,9 +164,9 @@ const scheduler = startScheduler(
     // Sans IA, ces tâches attendent : les lancer marquerait demandes et reprises en échec définitif.
     ...(aiReady
       ? [
-          { name: 'redaction', intervalMs: 5 * 60_000, run: () => runGenerationTick(writing) },
-          { name: 'demandes', intervalMs: 5 * 60_000, run: () => runRequestTick(writing) },
-          { name: 'reprises', intervalMs: 5 * 60_000, run: () => runReworkTick(writing) },
+          { name: 'redaction', intervalMs: 10_000, run: () => generations.tick() },
+          { name: 'demandes', intervalMs: 10_000, run: () => requests.tick() },
+          { name: 'reprises', intervalMs: 60_000, run: () => runReworkTick(writing) },
           { name: 'visuels', intervalMs: 60_000, run: () => runVisualTick(writing) },
           { name: 'apprentissage', intervalMs: 24 * 3_600_000, run: () => runLearningTick({ db, model, usdToEur }) },
         ]
@@ -169,6 +186,7 @@ async function shutdown(signal: string) {
   stopping = true;
   log('info', 'arret', { signal });
   await scheduler.stop();
+  await Promise.all([generations.drain(), requests.drain()]);
   await db.destroy();
   log('info', 'arrete');
 }

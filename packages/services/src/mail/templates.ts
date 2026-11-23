@@ -273,8 +273,49 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
         postAction,
         footer,
       );
+    case 'ia_suspendue':
+      return compose(
+        ctx,
+        payload['reason'] === 'auth' ? 'Rostra : clé du fournisseur d’IA refusée' : 'Rostra : plafond de dépenses de l’IA atteint',
+        [
+          payload['reason'] === 'auth'
+            ? 'Le fournisseur d’IA refuse la clé configurée. Corrigez-la dans la configuration du serveur.'
+            : 'Le plafond de dépenses du compte du fournisseur d’IA est atteint. Relevez-le dans sa console.',
+          'Les rédactions, demandes, reprises et visuels de tous les clients sont en attente. Rien n’est perdu : tout repartira seul une fois le problème réglé.',
+        ],
+        { label: 'Ouvrir la supervision', url: `${ctx.appUrl}/admin/supervision` },
+        null,
+      );
     case 'generation_terminee': {
       const created = Number(payload['created']);
+      const runsUrl = `${ctx.appUrl}/planning/${encodeURIComponent(workspaceId)}/redactions`;
+      if (payload['failed'] === true) {
+        return compose(
+          ctx,
+          'Votre rédaction n’a pas abouti',
+          [
+            created > 0
+              ? `${plural(created, 'post')} rédigé${created > 1 ? 's' : ''}, mais l’IA n’a pas pu terminer malgré plusieurs essais.`
+              : 'L’IA n’a pas pu rédiger vos posts malgré plusieurs essais.',
+            'Vos sujets sont conservés. Relancez la rédaction en un clic.',
+          ],
+          { label: 'Réessayer', url: runsUrl },
+          footer,
+        );
+      }
+      if (payload['first'] === true && created > 0) {
+        const firstPostId = str(payload['firstPostId']);
+        return compose(
+          ctx,
+          'Votre premier post est prêt',
+          [`${plural(created, 'post')} rédigé${created > 1 ? 's' : ''} pour vous. Relisez, corrigez si besoin, puis validez : rien ne part sans votre accord.`],
+          { label: 'Valider mon premier post', url: firstPostId ? `${ctx.appUrl}/posts/${encodeURIComponent(firstPostId)}` : `${ctx.appUrl}/` },
+          footer,
+        );
+      }
+      if (created === 0) {
+        return compose(ctx, 'Rédaction terminée sans nouveau post', [str(payload['reason'], 'Tous les créneaux à venir ont déjà leur post.')], { label: 'Voir la rédaction', url: runsUrl }, footer);
+      }
       const lines = [`${plural(created, 'post')} rédigé${created > 1 ? 's' : ''} et proposé${created > 1 ? 's' : ''} à la validation des titulaires.`];
       if (Number(payload['withMarkers']) > 0) lines.push(`${plural(Number(payload['withMarkers']), 'post')} porte${Number(payload['withMarkers']) > 1 ? 'nt' : ''} un marqueur à traiter avant publication.`);
       if (Number(payload['unplaced']) > 0) lines.push(`${plural(Number(payload['unplaced']), 'sujet daté')} n’a pas trouvé de créneau.`);
@@ -287,7 +328,11 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       return compose(
         ctx,
         `Un post de ${account} est à reprendre à la main`,
-        ['Ce post a déjà été repris 3 fois sans être validé : il sort du circuit automatique et attend une reprise par l’équipe.'],
+        [
+          payload['panne'] === true
+            ? 'L’IA n’a pas pu appliquer la modification demandée malgré plusieurs essais. Corrigez le texte vous-même : le post repassera à valider.'
+            : 'Ce post a déjà été repris 3 fois sans être validé : il sort du circuit automatique et attend une reprise par l’équipe.',
+        ],
         postAction,
         footer,
       );

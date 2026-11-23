@@ -3,6 +3,8 @@
  *
  * 1. Une seule rédaction en cours par espace (bail en base) ; une rédaction interrompue
  *    est déclarée en échec quand son bail expire, et la suivante repart de l'état de la base.
+ *    Après un échec, un nouvel essai est programmé à intervalles croissants ; les créneaux
+ *    déjà rédigés restent acquis.
  * 2. Le code affecte les sujets aux créneaux (allocateSubjects) ; l'IA rédige chaque post,
  *    un second passage le vérifie (writePost).
  * 3. Chaque post est déposé « à valider » avec son origine ; un post remplacé (GEN-03)
@@ -10,15 +12,17 @@
  * 4. Le rapport (sujets non placés, corrections, consignes cachées, coût) est enregistré,
  *    et l'équipe est prévenue.
  */
-import { ModelError, PROMPT_VERSION, type PostBrief, type TextModel, renderBrief, writePost } from '@posts-auto/ai';
+import { ModelError, PROMPT_VERSION, type PostBrief, type TextModel, extractLinks, renderBrief, writePost } from '@posts-auto/ai';
 import { type Assignment, type Subject, allocateSubjects, isoWeekNumber, lastCronOccurrence, parseCron } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, weekStartOf } from '@posts-auto/db';
-import { allowanceForWorkspace, workspaceNotSuspended } from '@posts-auto/services';
+import { AI_HOLD_MINUTES, allowanceForWorkspace, workspaceNotSuspended } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 import { type CanvaRenderer, storeVisual } from '../visuals/prepare.ts';
 import { type VisualSummary, openVisualSession, photoPlan, tryPrepareVisual } from '../visuals/session.ts';
+import { activeAiHold } from './ai-guard.ts';
+import { BoundedDispatcher } from './dispatcher.ts';
 import { type AccountData, type GenerationData, loadGenerationData, subjectKey } from './load.ts';
 import { materializeRecurringEvents } from './recurring-events.ts';
 import { accountContext, dayLabel, insertGeneratedPost, recordUsage, slotLabel } from './store.ts';
@@ -37,12 +41,19 @@ export interface GenerationDeps {
   readonly images?: ImageGenerator | null;
   /** VIS-07 : rendu des modèles de marque Canva. */
   readonly canva?: CanvaRenderer | null;
+  /** Espaces rédigés de front (les appels à l'IA restent bornés par le modèle). */
+  readonly workspaceConcurrency?: number;
 }
 
-/** Durée du bail d'une rédaction, prolongé à chaque post. */
-export const GENERATION_LEASE_MINUTES = 30;
-/** Après 3 échecs de suite du fournisseur, la rédaction s'arrête : elle reprendra au passage suivant. */
+/** Durée du bail d'une rédaction, prolongé tant que le processus travaille. */
+export const GENERATION_LEASE_MINUTES = 10;
+const LEASE_RENEWAL_MS = 2 * 60_000;
+/** Après 3 échecs de suite du fournisseur, la rédaction s'arrête : un nouvel essai est programmé. */
 const MAX_CONSECUTIVE_PROVIDER_ERRORS = 3;
+/** Délais des nouveaux essais automatiques après un échec ; ensuite, il reste « Réessayer ». */
+export const GENERATION_RETRY_MINUTES = [2, 10, 30, 120, 360] as const;
+/** Espaces rédigés de front par défaut. */
+export const DEFAULT_WORKSPACE_CONCURRENCY = 4;
 
 export interface PostReport {
   readonly postId: string;
@@ -189,11 +200,32 @@ async function replacePost(trx: Tx, postId: string, accountId: string, now: Date
 }
 
 async function heartbeat(db: Database, runId: string, now: Date): Promise<void> {
-  await asSystem(db, (trx) => trx.updateTable('generation_runs').set({ lease_until: new Date(now.getTime() + GENERATION_LEASE_MINUTES * 60_000) }).where('id', '=', runId).execute());
+  await asSystem(db, (trx) =>
+    trx.updateTable('generation_runs').set({ lease_until: new Date(now.getTime() + GENERATION_LEASE_MINUTES * 60_000) }).where('id', '=', runId).where('status', '=', 'running').execute(),
+  );
+}
+
+/** Message d'un post non rédigé, tel que le client le lit dans son rapport. */
+function clientErrorMessage(error: unknown): string {
+  if (isUniqueViolation(error, 'posts_one_per_slot_idx')) return 'Créneau pris entre-temps : sujet repris à la prochaine rédaction.';
+  if (error instanceof ModelError && error.code === 'refused') return 'L’IA n’a pas pu traiter ce sujet : reformulez-le ou choisissez-en un autre.';
+  return 'L’IA n’a pas pu rédiger ce post : il sera repris automatiquement.';
+}
+
+/** Le premier post à partir, celui à valider en premier. */
+function firstPostOf(report: RunReport): string | null {
+  return [...report.posts].sort((a, b) => a.at.localeCompare(b.at))[0]?.postId ?? null;
 }
 
 /** Destinataires : titulaires et délégués des comptes servis ; équipe de rédaction (admins, éditeurs, propriétaires). */
-async function notifyTeam(trx: Tx, workspaceId: string, report: RunReport, runId: string, accountIds: readonly string[]): Promise<void> {
+async function notifyTeam(
+  trx: Tx,
+  workspaceId: string,
+  report: RunReport,
+  runId: string,
+  accountIds: readonly string[],
+  outcome: { readonly failed: boolean; readonly first: boolean; readonly reason: string | null },
+): Promise<void> {
   if (accountIds.length > 0) {
     const holders = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', 'in', [...accountIds]).execute();
     const delegates = await trx.selectFrom('account_delegates').select('user_id').where('account_id', 'in', [...accountIds]).execute();
@@ -228,6 +260,9 @@ async function notifyTeam(trx: Tx, workspaceId: string, report: RunReport, runId
       unplaced: report.unplaced.length,
       suspicious: report.posts.reduce((n, p) => n + p.suspiciousInstructions.length, 0),
       errors: report.errors.length,
+      ...(outcome.failed && { failed: true }),
+      ...(outcome.first && report.posts.length > 0 && { first: true, firstPostId: firstPostOf(report) }),
+      ...(report.posts.length === 0 && outcome.reason !== null && { reason: outcome.reason }),
     },
     ['email', 'in_app'],
   );
@@ -253,9 +288,40 @@ export async function runWeeklyGeneration(deps: GenerationDeps, workspaceId: str
   // EDI-08 : occurrences à venir des rendez-vous récurrents, relayées comme des événements.
   await materializeRecurringEvents(db, now, workspaceId);
   const data: GenerationData = await asSystem(db, (trx) => loadGenerationData(trx, workspaceId, now));
+  // Première rédaction annoncée à l'espace : aucun message de fin de rédaction n'est encore parti.
+  const first = (await asSystem(db, (trx) => trx.selectFrom('notifications').select('id').where('workspace_id', '=', workspaceId).where('kind', '=', 'generation_terminee').limit(1).executeTakeFirst())) === undefined;
   const runId = await openRun(db, workspaceId, data.weeks, options.triggeredBy ?? null, model, PROMPT_VERSION, now);
   if (runId === null) return { workspaceId, runId: null, skipped: 'deja_en_cours', created: 0, replaced: 0, unplaced: 0, errors: 0 };
+  // Le bail court tant que le processus vit : s'il disparaît, l'espace est libéré en quelques minutes.
+  const renewal = setInterval(() => void heartbeat(db, runId, clock()).catch(() => {}), LEASE_RENEWAL_MS);
+  renewal.unref();
+  try {
+    return await writeRun(deps, workspaceId, data, runId, first, now, clock);
+  } catch (error) {
+    // Une panne imprévue (base, stockage) ne laisse jamais la rédaction « en cours » ni sans relance.
+    await closeCrashedRun(db, workspaceId, runId, error, clock());
+    throw error;
+  } finally {
+    clearInterval(renewal);
+  }
+}
 
+async function closeCrashedRun(db: Database, workspaceId: string, runId: string, error: unknown, now: Date): Promise<void> {
+  await asSystem(db, async (trx) => {
+    await trx
+      .updateTable('generation_runs')
+      .set({ status: 'failed', finished_at: now, lease_until: null, error: error instanceof Error ? error.message : String(error) })
+      .where('id', '=', runId)
+      .where('status', '=', 'running')
+      .execute();
+    const workspace = await trx.selectFrom('workspaces').select('generation_failures').where('id', '=', workspaceId).forUpdate().executeTakeFirstOrThrow();
+    const retry = nextRetry(workspace.generation_failures, { held: false, retryable: true }, now);
+    await trx.updateTable('workspaces').set({ generation_retry_at: retry.at, generation_failures: retry.failures }).where('id', '=', workspaceId).execute();
+  });
+}
+
+async function writeRun(deps: GenerationDeps, workspaceId: string, data: GenerationData, runId: string, first: boolean, now: Date, clock: () => Date): Promise<WeeklyOutcome> {
+  const { db, model } = deps;
   const { settings, editorial } = data;
   const rules = editorial.rules;
   const accounts = new Map<string, AccountData>(data.accounts.map((a) => [a.profile.accountId, a]));
@@ -284,6 +350,10 @@ export async function runWeeklyGeneration(deps: GenerationDeps, workspaceId: str
   let costUsd = 0;
   let consecutiveProviderErrors = 0;
   let aborted: string | null = null;
+  /** Plafond de dépenses ou clé refusée : cet échec ne consomme aucun essai, tout repartira. */
+  let held = false;
+  /** Erreurs qu'un nouvel essai peut corriger. */
+  let retryableErrors = 0;
   // 1c : visuels préparés avec chaque post ; alternance photo / texte décidée d'avance, compte par compte.
   const visuals = await openVisualSession(deps, workspaceId, [...new Set(assignments.map((a) => a.accountId))], now);
   const withPhoto = visuals === null ? new Map<Assignment, boolean>() : photoPlan(visuals, assignments);
@@ -319,6 +389,8 @@ export async function runWeeklyGeneration(deps: GenerationDeps, workspaceId: str
       deadlineLabel: deadlineLabel(assignment.subject),
       otherAccountsOnSubject: sameSubject,
     };
+    // GEN-13 : liens citables. Le texte d'un article externe n'en apporte aucun, seule son adresse compte.
+    const allowedLinks = [...brief.links, ...brief.documents.flatMap((d) => [...(d.link ? [d.link] : []), ...(d.type === 'article' ? [] : extractLinks(d.content))])];
     let context = contexts.get(assignment.accountId);
     if (context === undefined) {
       context = accountContext(settings.name, editorial, rules, data.offer, account);
@@ -334,6 +406,7 @@ export async function runWeeklyGeneration(deps: GenerationDeps, workspaceId: str
         bannedPhrases: editorial.bannedPhrases,
         externalContents: brief.documents.map((d) => d.content),
         otherPosts: [...data.otherPosts, ...written],
+        allowedLinks,
       });
       consecutiveProviderErrors = 0;
       const usedArticle = article !== null && outcome.report.sourcesUsed.includes(articleDocId as string) ? article : null;
@@ -360,6 +433,8 @@ export async function runWeeklyGeneration(deps: GenerationDeps, workspaceId: str
             body: outcome.body,
             summary,
             reason: `Rédigé par l’IA (${usedArticle === null ? originLabel(assignment) : `article de veille « ${usedArticle.title} »`})`,
+            // L'origine dépend de ce que le modèle déclare ; ce drapeau, non.
+            needsHumanReview: article !== null || outcome.report.suspiciousInstructions.length > 0,
           },
           now,
         );
@@ -399,12 +474,18 @@ export async function runWeeklyGeneration(deps: GenerationDeps, workspaceId: str
       });
       await heartbeat(db, runId, clock());
     } catch (error) {
-      if (error instanceof ModelError && error.retryable) {
-        consecutiveProviderErrors += 1;
-        if (consecutiveProviderErrors >= MAX_CONSECUTIVE_PROVIDER_ERRORS) aborted = error.message;
+      if (error instanceof ModelError && error.suspendsTasks) {
+        held = true;
+        aborted = error.message;
+      } else {
+        // Seule une vraie indisponibilité arrête la passe : une réponse coupée ne concerne qu'un post.
+        if (error instanceof ModelError && error.code === 'unavailable') {
+          consecutiveProviderErrors += 1;
+          if (consecutiveProviderErrors >= MAX_CONSECUTIVE_PROVIDER_ERRORS) aborted = error.message;
+        }
+        if (!(error instanceof ModelError) || error.retryable) retryableErrors += 1;
       }
-      const message = isUniqueViolation(error, 'posts_one_per_slot_idx') ? 'Créneau pris entre-temps : sujet repris à la prochaine rédaction.' : error instanceof Error ? error.message : String(error);
-      errors.push({ accountName: nameOf(assignment.accountId) ?? 'Compte', subject: subjectLabel, message });
+      errors.push({ accountName: nameOf(assignment.accountId) ?? 'Compte', subject: subjectLabel, message: clientErrorMessage(error) });
     }
   });
 
@@ -431,20 +512,71 @@ export async function runWeeklyGeneration(deps: GenerationDeps, workspaceId: str
     costUsd: Math.round(costUsd * 1e6) / 1e6,
     model: model.model,
   };
+  // Aucun post alors qu'il y a eu des erreurs : c'est un échec, jamais une rédaction « terminée ».
+  const failed = aborted !== null || (posts.length === 0 && errors.length > 0);
+  const finishedAt = clock();
   await asSystem(db, async (trx) => {
     await trx
       .updateTable('generation_runs')
-      .set({ status: aborted === null ? 'done' : 'failed', finished_at: clock(), lease_until: null, report: JSON.stringify(report), error: aborted })
+      .set({ status: failed ? 'failed' : 'done', finished_at: finishedAt, lease_until: null, report: JSON.stringify(report), error: aborted ?? (failed ? (errors[0]?.message ?? 'Aucun post rédigé.') : null) })
       .where('id', '=', runId)
       .execute();
-    await notifyTeam(trx, workspaceId, report, runId, [...new Set(posts.map((p) => p.accountId))]);
+    const workspace = await trx.selectFrom('workspaces').select('generation_failures').where('id', '=', workspaceId).forUpdate().executeTakeFirstOrThrow();
+    const retry = nextRetry(workspace.generation_failures, { held, retryable: retryableErrors > 0 }, finishedAt);
+    await trx.updateTable('workspaces').set({ generation_retry_at: retry.at, generation_failures: retry.failures }).where('id', '=', workspaceId).execute();
+    // Sans post et avec un essai programmé, l'écran suffit ; dès qu'un post est prêt, on prévient.
+    if (retry.at !== null && posts.length === 0) return;
+    if (posts.length === 0 && errors.length === 0 && report.unplaced.length === 0) return;
+    const reason = report.unplaced.find((u) => u.reason)?.reason ?? null;
+    await notifyTeam(trx, workspaceId, report, runId, [...new Set(posts.map((p) => p.accountId))], {
+      failed: retry.at === null && (failed || retry.exhausted),
+      first,
+      reason: reason === null ? null : (UNPLACED_LABELS[reason] ?? reason),
+    });
   });
   return { workspaceId, runId, created: posts.length, replaced: posts.filter((p) => p.replaced !== null).length, unplaced: report.unplaced.length, errors: errors.length };
 }
 
+const UNPLACED_LABELS: Readonly<Record<string, string>> = { no_slot: 'Aucun créneau libre sur la période.', account_inactive: 'Le compte est déconnecté ou en pause.' };
+
+/** Prochain essai : une suspension de l'IA ne consomme aucun essai ; après le dernier, il reste « Réessayer ». */
+function nextRetry(failures: number, outcome: { readonly held: boolean; readonly retryable: boolean }, at: Date): { at: Date | null; failures: number; exhausted: boolean } {
+  if (outcome.held) return { at: new Date(at.getTime() + AI_HOLD_MINUTES * 60_000), failures, exhausted: false };
+  if (!outcome.retryable) return { at: null, failures: 0, exhausted: false };
+  const delay = GENERATION_RETRY_MINUTES[failures];
+  if (delay === undefined) return { at: null, failures: 0, exhausted: true };
+  return { at: new Date(at.getTime() + delay * 60_000), failures: failures + 1, exhausted: false };
+}
+
 /**
- * Espaces dont la rédaction est due : demandée depuis l'application, ou échéance de
- * `generation_cron` passée sans rédaction depuis (si la rédaction automatique est activée).
+ * Une rédaction dont le processus a disparu (bail expiré) est déclarée en échec et reprise
+ * au prochain passage, sans attendre l'échéance de la semaine suivante.
+ */
+export async function recoverInterruptedRuns(db: Database, now: Date): Promise<string[]> {
+  return asSystem(db, async (trx) => {
+    const stale = await trx
+      .updateTable('generation_runs')
+      .set({ status: 'failed', finished_at: now, error: 'Interrompue : reprise automatique.' })
+      .where('kind', '=', 'weekly')
+      .where('status', '=', 'running')
+      .where('lease_until', '<', now)
+      .returning('workspace_id')
+      .execute();
+    const ids = [...new Set(stale.map((r) => r.workspace_id))];
+    for (const id of ids) {
+      const workspace = await trx.selectFrom('workspaces').select('generation_failures').where('id', '=', id).forUpdate().executeTakeFirstOrThrow();
+      const retry = nextRetry(workspace.generation_failures, { held: false, retryable: true }, now);
+      await trx.updateTable('workspaces').set({ generation_retry_at: retry.at, generation_failures: retry.failures }).where('id', '=', id).execute();
+    }
+    return ids;
+  });
+}
+
+/**
+ * Espaces dont la rédaction est due, les plus urgents d'abord : une première rédaction, une
+ * demande de l'application, un nouvel essai programmé, puis l'échéance de `generation_cron`
+ * passée sans rédaction depuis (si la rédaction automatique est activée). Un espace dont la
+ * rédaction est en cours n'est pas dû.
  */
 export async function dueWorkspaces(db: Database, now: Date): Promise<string[]> {
   const rows = await asSystem(db, (trx) =>
@@ -456,36 +588,71 @@ export async function dueWorkspaces(db: Database, now: Date): Promise<string[]> 
         'w.generation_cron',
         'w.auto_generation',
         'w.generation_requested_at',
+        'w.generation_retry_at',
         eb
           .selectFrom('generation_runs as r')
           .select((sub) => sub.fn.max('r.started_at').as('last'))
           .whereRef('r.workspace_id', '=', 'w.id')
           .where('r.kind', '=', 'weekly')
           .as('last_run'),
+        eb.exists(eb.selectFrom('generation_runs as d').select('d.id').whereRef('d.workspace_id', '=', 'w.id').where('d.kind', '=', 'weekly').where('d.status', '=', 'done')).as('has_done'),
+        eb
+          .exists(eb.selectFrom('generation_runs as c').select('c.id').whereRef('c.workspace_id', '=', 'w.id').where('c.kind', '=', 'weekly').where('c.status', '=', 'running').where('c.lease_until', '>=', now))
+          .as('is_running'),
       ])
       .where('w.status', '=', 'active')
       .where(workspaceNotSuspended('w.id'))
       .execute(),
   );
-  const due: string[] = [];
+  const due: { id: string; rank: number; since: number }[] = [];
   for (const row of rows) {
+    if (row.is_running) continue;
     const last = row.last_run === null ? 0 : new Date(row.last_run as unknown as string | Date).getTime();
     if (row.generation_requested_at !== null && row.generation_requested_at.getTime() > last) {
-      due.push(row.id);
+      due.push({ id: row.id, rank: row.has_done ? 1 : 0, since: row.generation_requested_at.getTime() });
+      continue;
+    }
+    if (row.generation_retry_at !== null) {
+      if (row.generation_retry_at.getTime() <= now.getTime()) due.push({ id: row.id, rank: 2, since: row.generation_retry_at.getTime() });
       continue;
     }
     if (!row.auto_generation) continue;
     const schedule = parseCron(row.generation_cron);
     const occurrence = schedule === null ? null : lastCronOccurrence(schedule, now, row.timezone);
-    if (occurrence !== null && occurrence.getTime() > last) due.push(row.id);
+    if (occurrence !== null && occurrence.getTime() > last) due.push({ id: row.id, rank: 3, since: occurrence.getTime() });
   }
-  return due;
+  return due.sort((a, b) => a.rank - b.rank || a.since - b.since).map((d) => d.id);
 }
 
-/** Passe de la tâche « rédaction » : chaque espace dû, l'un après l'autre. */
+/** Travail dû : rien pendant une suspension de l'IA ; les rédactions interrompues sont reprises. */
+async function nextDue(deps: GenerationDeps, now: Date): Promise<string[]> {
+  if ((await activeAiHold(deps.db, now)) !== null) return [];
+  await recoverInterruptedRuns(deps.db, now);
+  return dueWorkspaces(deps.db, now);
+}
+
+/** Lanceur de la tâche « rédaction » : une passe courte, qui n'attend pas la fin des rédactions. */
+export function generationDispatcher(deps: GenerationDeps, onError?: (workspaceId: string, error: unknown) => void): BoundedDispatcher<WeeklyOutcome> {
+  return new BoundedDispatcher<WeeklyOutcome>({
+    limit: deps.workspaceConcurrency ?? DEFAULT_WORKSPACE_CONCURRENCY,
+    claim: async (free, running) => {
+      const due = await nextDue(deps, (deps.clock ?? (() => new Date()))());
+      return due
+        .filter((id) => !running.has(id))
+        .slice(0, free)
+        .map((id) => ({ key: id, run: () => runWeeklyGeneration(deps, id) }));
+    },
+    ...(onError !== undefined && { onError }),
+  });
+}
+
+/** Une passe complète : chaque espace dû, plusieurs à la fois, jusqu'à la fin. */
 export async function runGenerationTick(deps: GenerationDeps): Promise<{ runs: WeeklyOutcome[] }> {
   const now = (deps.clock ?? (() => new Date()))();
+  const due = await nextDue(deps, now);
   const runs: WeeklyOutcome[] = [];
-  for (const workspaceId of await dueWorkspaces(deps.db, now)) runs.push(await runWeeklyGeneration(deps, workspaceId));
+  await pool(due, deps.workspaceConcurrency ?? DEFAULT_WORKSPACE_CONCURRENCY, async (workspaceId) => {
+    runs.push(await runWeeklyGeneration(deps, workspaceId));
+  });
   return { runs };
 }

@@ -33,6 +33,8 @@ export interface NewPost {
   readonly versionNo?: number;
   /** Ligne de l'historique des statuts. */
   readonly reason: string;
+  /** GEN-13 : contenu externe ou consigne cachée en jeu ; jamais de validation automatique. */
+  readonly needsHumanReview?: boolean;
 }
 
 /** Crée le post « à valider », sa première révision (auteur : l'IA) et la ligne d'historique. */
@@ -57,6 +59,7 @@ export async function insertGeneratedPost(trx: Tx, post: NewPost, now: Date): Pr
       source_note: post.summary.slice(0, 300),
       replaces_post_id: post.replacesPostId ?? null,
       version_no: post.versionNo ?? 1,
+      needs_human_review: post.needsHumanReview ?? false,
       created_at: now,
     })
     .returning('id')

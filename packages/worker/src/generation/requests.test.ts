@@ -1,8 +1,10 @@
 import { FakeModel, ModelError } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
+import { retryPostRequest } from '@posts-auto/services';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { REQUEST_MAX_ATTEMPTS, runRequestTick } from './requests.ts';
+import { GuardedModel } from './ai-guard.ts';
+import { REQUEST_MAX_ATTEMPTS, REQUEST_RETRY_MINUTES, runRequestTick } from './requests.ts';
 
 let db: Database;
 let workspaceId: string;
@@ -87,17 +89,52 @@ describe('demandes de post traitées dans l’heure (IDE-06)', () => {
     expect((await runRequestTick({ db, model: new FakeModel(), clock: () => NOW })).done).not.toContain(id);
   });
 
-  it('fournisseur indisponible : nouvel essai, puis « impossible » au 3e échec, avec suivi', async () => {
+  it('fournisseur indisponible : essais espacés, puis un message clair et « Réessayer » sans re-saisie', async () => {
     const id = await newRequest({ accountIds: [jp], rawText: 'Demande qui échouera' });
     const down = new FakeModel(() => {
       throw new ModelError('unavailable', 'Fournisseur injoignable');
     });
+    let at = NOW;
     for (let attempt = 1; attempt < REQUEST_MAX_ATTEMPTS; attempt += 1) {
-      expect((await runRequestTick({ db, model: down, clock: () => NOW })).retrying).toEqual([id]);
-      expect(await requestRow(id)).toMatchObject({ status: 'new', attempts: attempt, last_error: 'Fournisseur injoignable' });
+      const clock = at;
+      expect((await runRequestTick({ db, model: down, clock: () => clock })).retrying).toEqual([id]);
+      const row = await requestRow(id);
+      expect(row).toMatchObject({ status: 'new', attempts: attempt, last_error: 'Fournisseur injoignable' });
+      // Pas de nouvel essai avant l'heure prévue.
+      expect((await runRequestTick({ db, model: down, clock: () => clock })).retrying).toEqual([]);
+      expect(row.retry_at?.getTime()).toBe(clock.getTime() + (REQUEST_RETRY_MINUTES[attempt - 1] as number) * 60_000);
+      at = row.retry_at as Date;
     }
-    expect((await runRequestTick({ db, model: down, clock: () => NOW })).impossible).toEqual([id]);
-    expect((await requestRow(id)).followup).toContain('L’équipe de rédaction peut reprendre la demande');
+    const last = at;
+    expect((await runRequestTick({ db, model: down, clock: () => last })).impossible).toEqual([id]);
+    const failed = await requestRow(id);
+    expect(failed.followup).toContain('Réessayer');
+    expect(failed.followup).not.toContain('injoignable');
+    expect(failed.last_error).toBe('Fournisseur injoignable');
+
+    await retryPostRequest(db, requester, workspaceId, id, last);
+    expect(await requestRow(id)).toMatchObject({ status: 'new', attempts: 0, retry_at: null, last_error: null });
+    expect((await runRequestTick({ db, model: new FakeModel(), clock: () => last })).done).toEqual([id]);
+    expect(await postsOf(id)).toHaveLength(1);
+  });
+
+  it('plafond de dépenses : la demande attend sans consommer d’essai, puis repart seule', async () => {
+    const id = await newRequest({ accountIds: [jp], rawText: 'Demande pendant le plafond' });
+    const capped = new GuardedModel(
+      new FakeModel(() => {
+        throw new ModelError('quota', 'Plafond de dépenses atteint');
+      }),
+      db,
+      { clock: () => NOW },
+    );
+    expect((await runRequestTick({ db, model: capped, clock: () => NOW })).retrying).toEqual([id]);
+    expect(await requestRow(id)).toMatchObject({ status: 'new', attempts: 0, retry_at: null });
+    // Pendant la suspension, aucune demande n'est prise.
+    const healthy = new FakeModel();
+    expect(await runRequestTick({ db, model: healthy, clock: () => new Date(NOW.getTime() + 60_000) })).toEqual({ done: [], impossible: [], retrying: [] });
+    expect(healthy.calls).toHaveLength(0);
+    await asSystem(db, (trx) => trx.deleteFrom('ai_service_hold').execute());
+    expect((await runRequestTick({ db, model: healthy, clock: () => new Date(NOW.getTime() + 120_000) })).done).toEqual([id]);
   });
 
   it('une demande en cours n’est pas reprise par une autre passe tant que son bail court', async () => {

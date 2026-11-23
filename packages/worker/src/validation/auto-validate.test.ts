@@ -64,6 +64,13 @@ describe('publier sans me demander (VAL-11)', () => {
     for (const postId of [marker, article, request, idea, rework, past]) expect(await statusOf(postId)).toBe('a_valider');
   });
 
+  it('un post marqué pour relecture humaine n’est jamais validé seul, même d’origine « idée de l’IA »', async () => {
+    const postId = await post(await account(), { origin: 'ai_idea', scheduled_at: new Date('2026-11-24T17:00:00Z') });
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ needs_human_review: true }).where('id', '=', postId).execute());
+    expect((await tick()).validated).not.toContain(postId);
+    expect(await statusOf(postId)).toBe('a_valider');
+  });
+
   it('respecte un retrait de validation : une personne a repris la main', async () => {
     const postId = await post(await account());
     await asSystem(db, (trx) =>

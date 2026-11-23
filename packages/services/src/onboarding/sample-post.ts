@@ -7,6 +7,7 @@ import { type TextModel, costUsd, writeSamplePost } from '@posts-auto/ai';
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
+import { assertAiAllowed } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { withActionLock } from '../guards.ts';
 import { SafeFetchError } from '../net/safe-fetch.ts';
@@ -55,6 +56,7 @@ export async function writeSamplePostFor(
     };
   });
   if (workspace.website === null) throw new RefusedError('site_requis', 'Indiquez d’abord le site de l’entreprise.');
+  await assertAiAllowed(db, workspaceId, now);
   // Limite par espace, tous rôles confondus : lue sous l'identité système (journal d'audit).
   const recent = await asSystem(db, (trx) =>
     trx

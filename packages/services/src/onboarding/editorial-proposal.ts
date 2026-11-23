@@ -10,6 +10,7 @@ import { type EditorialDraft, type TextModel, costUsd, proposeEditorialLine } fr
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
+import { assertAiAllowed } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { withActionLock } from '../guards.ts';
 import { SafeFetchError, plainText, safeFetchText } from '../net/safe-fetch.ts';
@@ -106,6 +107,7 @@ export async function proposeEditorialLineFor(
     if (Number(recent.n) >= EDITORIAL_PROPOSALS_PER_HOUR) throw new RefusedError('trop_de_propositions', 'Trop de propositions demandées : réessayez dans une heure.');
     return trx.selectFrom('workspaces').select(['name', 'sector', 'website']).where('id', '=', workspaceId).executeTakeFirstOrThrow();
   });
+  await assertAiAllowed(db, workspaceId, now);
 
   const posts = (request.posts ?? [])
     .map((p) => ({ text: p.text.trim().slice(0, MAX_POST_CHARS), url: linkedinPostLink(p.url) }))

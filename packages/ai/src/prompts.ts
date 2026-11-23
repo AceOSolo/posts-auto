@@ -5,9 +5,9 @@
  * génération : on sait toujours avec quelles consignes un post a été écrit.
  */
 import type { EditorialRules } from '@posts-auto/core';
-import { asDocument } from './injection.ts';
+import { asDocument, neutralizeTags } from './injection.ts';
 
-export const PROMPT_VERSION = '2026-11-20.3';
+export const PROMPT_VERSION = '2026-11-23.1';
 
 export const WRITER_SYSTEM = `Tu rédiges des posts LinkedIn en français pour le compte d'une personne ou d'une entreprise, en son nom. Chaque post est relu par la personne concernée, qui le valide, le corrige ou le refuse avant toute publication.
 
@@ -228,6 +228,11 @@ export interface PostBrief {
   readonly otherAccountsOnSubject?: readonly string[];
 }
 
+/** Un libellé issu des données, sur une seule ligne et sans balise : il ne peut pas sortir de sa place. */
+export function inlineLabel(text: string): string {
+  return neutralizeTags(text).replace(/\s+/g, ' ').trim();
+}
+
 /** Tâche de rédaction d'un post (non mise en cache). */
 export function renderBrief(brief: PostBrief): string {
   const parts = [
@@ -236,7 +241,7 @@ export function renderBrief(brief: PostBrief): string {
     `Origine : ${brief.originLabel}.`,
     brief.subject === null
       ? 'Sujet : à toi de le choisir, utile pour ce compte cette semaine, en t’appuyant seulement sur le contexte et les documents fournis, sans reprendre un sujet des posts récents.'
-      : `Sujet : ${brief.subject}`,
+      : `Sujet : ${inlineLabel(brief.subject)}`,
   ];
   if (brief.deadlineLabel) parts.push(`Le post annonce un événement : il sera publié ${brief.deadlineLabel}. Écris-le pour cette date.`);
   if (brief.otherAccountsOnSubject && brief.otherAccountsOnSubject.length > 0) {

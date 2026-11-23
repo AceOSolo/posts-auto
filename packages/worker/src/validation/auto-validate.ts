@@ -6,6 +6,8 @@
  * - un texte avec [À COMPLÉTER] ou [À VÉRIFIER] (VAL-03) ;
  * - un post nourri par un contenu extérieur ou une idée déposée (article, demande, e-mail) :
  *   la validation humaine reste le dernier rempart contre l'injection de consignes (M6) ;
+ * - un post à qui un article a été proposé, ou dont une consigne cachée a été repérée, quelle
+ *   que soit son origine déclarée : le modèle peut avoir suivi la consigne sans le dire ;
  * - une reprise, car le titulaire a demandé à revoir ce post ;
  * - un post déjà touché par une personne (correction, retrait de la validation…) ;
  * - un visuel en préparation, en échec ou illisible ;
@@ -38,6 +40,7 @@ export async function runAutoValidationTick(deps: AutoValidationDeps): Promise<{
       .where('p.scheduled_at', '>', now)
       .where('p.version_no', '=', 1)
       .where('p.origin', 'in', [...AUTO_VALIDATED_ORIGINS])
+      .where('p.needs_human_review', '=', false)
       .where('a.status', 'in', ['connected', 'expiring'])
       .where('a.publish_mode', '=', 'auto')
       .where('v.has_blocking_markers', '=', false)

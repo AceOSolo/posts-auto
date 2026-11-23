@@ -18,6 +18,13 @@ async function newWorkspace(email: string): Promise<{ userId: string; workspaceI
   if (!outcome.ok) throw new Error('inscription');
   return { userId: outcome.session.userId, workspaceId: outcome.workspaceId };
 }
+/** Espace prêt à rédiger : un compte connecté et une ligne éditoriale. */
+async function readyWorkspace(email: string): Promise<{ userId: string; workspaceId: string; accountId: string }> {
+  const created = await newWorkspace(email);
+  const accountId = await createAccount(db, created.workspaceId, { holder_user_id: created.userId });
+  await asSystem(db, (trx) => trx.insertInto('editorial_lines').values({ workspace_id: created.workspaceId, version: 1, rules: '{}' }).execute());
+  return { ...created, accountId };
+}
 
 beforeAll(async () => {
   db = await openTestDatabase();
@@ -66,8 +73,12 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
     // Une rédaction échouée ne termine pas l'étape.
     await asSystem(db, (trx) => trx.insertInto('generation_runs').values({ workspace_id: workspaceId, kind: 'weekly', status: 'failed', started_at: NOW, finished_at: NOW }).execute());
     expect(await getOnboarding(db, owner, workspaceId)).toMatchObject({ generation: 'echec', doneCount: 4, current: 'redaction' });
-    await asSystem(db, (trx) => trx.insertInto('generation_runs').values({ workspace_id: workspaceId, kind: 'weekly', status: 'done', finished_at: NOW }).execute());
-    expect(await getOnboarding(db, owner, workspaceId)).toMatchObject({ generation: 'faite', doneCount: 5, current: null });
+    // Terminée sans aucun post : l'étape n'est pas faite, jamais « Tout est prêt » à vide.
+    const later = new Date(NOW.getTime() + 60_000);
+    await asSystem(db, (trx) => trx.insertInto('generation_runs').values({ workspace_id: workspaceId, kind: 'weekly', status: 'done', started_at: later, finished_at: later }).execute());
+    expect(await getOnboarding(db, owner, workspaceId, later)).toMatchObject({ generation: 'sans_post', doneCount: 4, current: 'redaction' });
+    await createPost(db, workspaceId, account);
+    expect(await getOnboarding(db, owner, workspaceId, later)).toMatchObject({ generation: 'faite', generationPosts: 1, doneCount: 5, current: null });
     // Tout est fait : plus d'indicateur.
     expect(await pendingOnboardings(db, owner)).toEqual([]);
   });
@@ -95,21 +106,43 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
   });
 
   it('première rédaction : demandée, et celle de chaque semaine activée pour un nouvel espace', async () => {
-    const other = await newWorkspace('premiere@exemple.fr');
+    const other = await readyWorkspace('premiere@exemple.fr');
     expect(await launchFirstGeneration(db, other.userId, other.workspaceId, NOW)).toEqual({ weekly: true });
-    expect(await getOnboarding(db, other.userId, other.workspaceId)).toMatchObject({ generation: 'demandee', autoGeneration: true });
+    expect(await getOnboarding(db, other.userId, other.workspaceId, NOW)).toMatchObject({ generation: 'demandee', autoGeneration: true });
+  });
+
+  it('première rédaction : après une panne, l’écran annonce le prochain essai, puis l’échec, jamais « Tout est prêt »', async () => {
+    const other = await readyWorkspace('panne@exemple.fr');
+    await launchFirstGeneration(db, other.userId, other.workspaceId, NOW);
+    const later = new Date(NOW.getTime() + 60_000);
+    const retryAt = new Date(later.getTime() + 120_000);
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('workspaces').set({ generation_requested_at: null, generation_retry_at: retryAt, generation_failures: 1 }).where('id', '=', other.workspaceId).execute();
+      await trx.insertInto('generation_runs').values({ workspace_id: other.workspaceId, kind: 'weekly', status: 'failed', started_at: later, finished_at: later, error: 'Fournisseur injoignable' }).execute();
+    });
+    const during = await getOnboarding(db, other.userId, other.workspaceId, later);
+    expect(during).toMatchObject({ generation: 'relance', generationRetryAt: retryAt });
+    expect(during.steps.find((s) => s.key === 'redaction')?.done).toBe(false);
+    await asSystem(db, (trx) => trx.updateTable('workspaces').set({ generation_retry_at: null, generation_failures: 0 }).where('id', '=', other.workspaceId).execute());
+    const after = await getOnboarding(db, other.userId, other.workspaceId, later);
+    expect(after.generation).toBe('echec');
+    expect(after.steps.find((s) => s.key === 'redaction')?.done).toBe(false);
+  });
+
+  it('première rédaction : refusée tant qu’il manque un compte, avec la raison', async () => {
+    const other = await newWorkspace('sans-compte@exemple.fr');
+    await expect(launchFirstGeneration(db, other.userId, other.workspaceId, NOW)).rejects.toMatchObject({ code: 'redaction_sans_compte' });
   });
 
   it('première rédaction : la rédaction hebdomadaire reste coupée si l’espace a déjà des posts (bascule)', async () => {
-    const other = await newWorkspace('bascule@exemple.fr');
-    const account = await createAccount(db, other.workspaceId, { holder_user_id: other.userId });
-    await createPost(db, other.workspaceId, account);
+    const other = await readyWorkspace('bascule@exemple.fr');
+    await createPost(db, other.workspaceId, other.accountId);
     expect(await launchFirstGeneration(db, other.userId, other.workspaceId, NOW)).toEqual({ weekly: false });
-    expect(await getOnboarding(db, other.userId, other.workspaceId)).toMatchObject({ generation: 'demandee', autoGeneration: false });
+    expect(await getOnboarding(db, other.userId, other.workspaceId, NOW)).toMatchObject({ generation: 'demandee', autoGeneration: false });
   });
 
   it('première rédaction : un éditeur la lance sans activer la rédaction hebdomadaire', async () => {
-    const other = await newWorkspace('proprietaire@exemple.fr');
+    const other = await readyWorkspace('proprietaire@exemple.fr');
     const editor = await createUser(db, 'editeur-demarrage');
     await addMember(db, other.workspaceId, editor, 'editor');
     expect(await launchFirstGeneration(db, editor, other.workspaceId, NOW)).toEqual({ weekly: false });

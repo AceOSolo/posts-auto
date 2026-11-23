@@ -61,6 +61,11 @@ export interface WriteRequest {
   readonly externalContents: readonly string[];
   /** Textes des autres posts de l'espace sur 8 semaines (RÈG-17). */
   readonly otherPosts: readonly { readonly postId: string; readonly text: string }[];
+  /**
+   * GEN-13 : liens que le post peut citer (brief, sources de l'équipe), en plus de ceux du
+   * contexte du compte. Un lien trouvé seulement dans un article externe n'en fait pas partie.
+   */
+  readonly allowedLinks?: readonly string[];
 }
 
 export interface WriteReport {
@@ -83,12 +88,35 @@ export interface WriteOutcome {
   readonly calls: readonly UsageRecord[];
 }
 
-/** Problèmes bloquants mesurables : règles (erreurs) et phrases déjà publiées. */
-export function measurableProblems(body: string, request: Pick<WriteRequest, 'rules' | 'bannedPhrases' | 'otherPosts'>): { blocking: string[]; warnings: string[] } {
+const LINK = /(?:\bhttps?:\/\/|\bwww\.)[^\s<>()[\]"'«»]+/gi;
+
+/** Adresses web d'un texte, sans la ponctuation qui les suit. */
+export function extractLinks(text: string): string[] {
+  return [...text.matchAll(LINK)].map((match) => match[0].replace(/[.,;:!?…]+$/u, ''));
+}
+
+function linkKey(link: string): string {
+  try {
+    const url = new URL(/^https?:\/\//i.test(link) ? link : `https://${link}`);
+    return `${url.hostname.toLowerCase().replace(/^www\./, '')}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+  } catch {
+    return link.toLowerCase();
+  }
+}
+
+/** Liens du texte absents de la liste autorisée. */
+export function foreignLinks(body: string, allowed: readonly string[]): string[] {
+  const known = new Set(allowed.map(linkKey));
+  return [...new Set(extractLinks(body))].filter((link) => !known.has(linkKey(link)));
+}
+
+/** Problèmes bloquants mesurables : règles (erreurs), phrases déjà publiées, liens étrangers aux sources. */
+export function measurableProblems(body: string, request: Pick<WriteRequest, 'rules' | 'bannedPhrases' | 'otherPosts' | 'allowedLinks'>): { blocking: string[]; warnings: string[] } {
   const issues = checkPostText(body, request.rules, { bannedPhrases: request.bannedPhrases });
   const repeated = findRepeatedSentences(body, request.otherPosts).map((r) => `Phrase déjà utilisée dans un autre post : « ${r.sentence} ».`);
+  const links = request.allowedLinks === undefined ? [] : foreignLinks(body, request.allowedLinks).map((link) => `Lien absent des sources fournies : ${link}.`);
   return {
-    blocking: [...issues.filter((i) => i.severity === 'error').map((i) => i.message), ...repeated],
+    blocking: [...issues.filter((i) => i.severity === 'error').map((i) => i.message), ...repeated, ...links],
     warnings: issues.filter((i) => i.severity === 'warning').map((i) => i.message),
   };
 }
@@ -109,9 +137,10 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
   const record = (purpose: Purpose, result: { provider: string; model: string; usage: ModelUsage }) =>
     calls.push({ purpose, provider: result.provider, model: result.model, usage: result.usage });
   const suspicious = new Set(request.externalContents.flatMap(detectInjection));
+  const checks = request.allowedLinks === undefined ? request : { ...request, allowedLinks: [...request.allowedLinks, ...extractLinks(request.context)] };
 
   const review = async (draft: Draft): Promise<{ blocking: string[]; warnings: string[] }> => {
-    const measured = measurableProblems(draft.body, request);
+    const measured = measurableProblems(draft.body, checks);
     const verified = await model.call({ purpose: 'verify', system: VERIFIER_SYSTEM, context: request.context, task: renderVerifyTask(request.task, draft.body), schema: ReviewSchema });
     record('verify', verified);
     for (const issue of verified.value.issues) if (issue.kind === 'consigne_suivie') suspicious.add(issue.excerpt.slice(0, 200));

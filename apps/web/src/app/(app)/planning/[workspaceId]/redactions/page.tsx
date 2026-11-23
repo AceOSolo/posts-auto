@@ -7,6 +7,7 @@ import { PageHeader } from '../../../../../components/page-header.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
 import { configureGenerationAction, requestGenerationAction } from '../../actions.ts';
+import { GenerationNotice } from '../../generation-notice.tsx';
 import { WEEKDAYS, generationSchedule } from '../../planning-ui.tsx';
 
 export const metadata: Metadata = { title: 'Rédaction' };
@@ -14,10 +15,9 @@ export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const dateTime = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Paris' });
-const euros = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 });
-const STATUS: Record<string, string> = { running: 'En cours', done: 'Terminée', failed: 'Interrompue' };
+const STATUS: Record<string, string> = { running: 'En cours', done: 'Terminée', failed: 'Non aboutie' };
 
-/** GEN-01 : lancer et programmer la rédaction ; GEN-05 : rapports ; GEN-11 : coût de l'IA. */
+/** GEN-01 : lancer et programmer la rédaction, avec son état réel ; GEN-05 : rapports. */
 export default async function GenerationPage({
   params,
   searchParams,
@@ -37,7 +37,8 @@ export default async function GenerationPage({
     throw error;
   }
   const { parsed, day, time } = generationSchedule(status.cron);
-  const pending = status.requestedAt !== null && !status.running;
+  const canStart = status.canLaunch && ['idle', 'failed', 'retrying'].includes(status.phase);
+  const retry = status.phase === 'failed' || status.phase === 'retrying';
 
   return (
     <>
@@ -49,16 +50,24 @@ export default async function GenerationPage({
           </>
         }
       />
-      <Flash code={message} />
+      {/* L'état réel s'affiche plus bas : « demandée » ne doit pas rester après la fin. */}
+      <Flash code={message === 'redaction-demandee' ? undefined : message} />
 
       <section aria-labelledby="lancer">
         <h2 id="lancer">Lancer</h2>
-        {status.running && <p className="flash success">Une rédaction est en cours : les posts arrivent au fil de l’eau.</p>}
-        {pending && <p className="flash success">Rédaction demandée : elle démarre dans les 5 minutes.</p>}
-        {status.canLaunch && !status.running && !pending && (
+        <GenerationNotice phase={status.phase} retryAt={status.retryAt} postsInRun={status.postsInRun} />
+        {canStart && status.blocker !== null && (
+          <>
+            <p>{status.blocker.message}</p>
+            <Link href={status.blocker.href} className="button primary">
+              {status.blocker.action}
+            </Link>
+          </>
+        )}
+        {canStart && status.blocker === null && (
           <form action={requestGenerationAction.bind(null, workspaceId)}>
             <button type="submit" className="primary">
-              Lancer la rédaction maintenant
+              {retry ? 'Réessayer' : 'Lancer la rédaction maintenant'}
             </button>
           </form>
         )}
@@ -97,11 +106,11 @@ export default async function GenerationPage({
         </details>
       )}
 
-      <section aria-labelledby="cout">
-        <h2 id="cout">Coût de l’IA ce mois-ci</h2>
+      <section aria-labelledby="mois">
+        <h2 id="mois">Ce mois-ci</h2>
         <p>
-          {euros.format(status.month.costEur)} · {status.month.countedPosts} post{status.month.countedPosts > 1 ? 's' : ''} rédigé
-          {status.month.countedPosts > 1 ? 's' : ''} (les reprises ne comptent pas)
+          {status.month.countedPosts} post{status.month.countedPosts > 1 ? 's' : ''} rédigé{status.month.countedPosts > 1 ? 's' : ''}
+          {status.quota.limit !== null && ` · il en reste ${status.quota.remaining} sur ${status.quota.limit}`}
         </p>
       </section>
 
@@ -119,9 +128,9 @@ export default async function GenerationPage({
                 {run.created} post{run.created > 1 ? 's' : ''}
                 {run.withMarkers > 0 && ` · ${run.withMarkers} avec un marqueur à traiter`}
                 {run.unplaced > 0 && ` · ${run.unplaced} sujet${run.unplaced > 1 ? 's' : ''} sans créneau`}
-                {run.errors > 0 && ` · ${run.errors} erreur${run.errors > 1 ? 's' : ''}`}
+                {run.errors > 0 && ` · ${run.errors} non rédigé${run.errors > 1 ? 's' : ''}`}
               </p>
-              {run.error && <p className="flash error">{run.error}</p>}
+              {run.emptyReason && <p className="hint">{run.emptyReason}</p>}
             </li>
           ))}
         </ul>

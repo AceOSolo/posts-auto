@@ -389,8 +389,12 @@ describe('paiement simulé, résiliation pour impayé, suppression à J+14+90 (F
     expect((await runErasureTick(db, days(21))).purgedOrganizations).toEqual([]);
     for (const day of [75, 98, 103.5]) expect((await runErasureTick(db, days(day))).notices).toBeGreaterThanOrEqual(1);
     expect((await runErasureTick(db, days(104))).purgedOrganizations).toEqual([]);
+    // Base partagée par ce fichier : d'autres essais expirés arrivent à la même échéance. Jamais un client qui paie.
+    const paying = (await asSystem(db, (trx) => trx.selectFrom('subscriptions').select('org_id').where('status', '=', 'active').execute())).map((row) => row.org_id);
+    expect(paying.length).toBeGreaterThan(0);
     const erased = await runErasureTick(db, days(105));
-    expect(erased.purgedOrganizations).toEqual([org]);
+    expect(erased.purgedOrganizations).toContain(org);
+    expect(erased.purgedOrganizations.filter((id) => paying.includes(id))).toEqual([]);
     expect(erased.storageKeys).toContain(`ws/${ws}/photo.png`);
     expect(await asSystem(db, (trx) => trx.selectFrom('workspaces').select('id').where('id', '=', ws).executeTakeFirst())).toBeUndefined();
     // L'autre client n'est pas touché.

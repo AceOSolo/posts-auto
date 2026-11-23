@@ -11,9 +11,10 @@
  *
  * Seules les premières rédactions comptent (RÈG-19) ; chaque image générée compte.
  */
-import type { Tx } from '@posts-auto/db';
+import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { isOrgSuspended } from '../admin/suspension.ts';
+import { RefusedError } from '../errors.ts';
 import { TRIAL_MAX_POSTS, trialStateForOrg } from './trial.ts';
 
 /** FAC-06 : suspension à J+14 d'un impayé. */
@@ -105,6 +106,38 @@ export const BILLABLE_ACCOUNT_STATUSES = ['connected', 'expiring'] as const;
 
 /** Comptes qui ouvrent droit au quota : un compte expiré reste payé jusqu'à la fin de la période. */
 export const QUOTA_ACCOUNT_STATUSES = [...BILLABLE_ACCOUNT_STATUSES, 'expired'] as const;
+
+/**
+ * Droit d'appeler l'IA, pour toutes ses fonctions (rédaction, retouches, reprises, visuels) :
+ * ni après l'essai, ni après une résiliation, ni pendant une suspension. Un quota épuisé ne
+ * coupe que les nouveaux posts : retouches et reprises n'y comptent pas (RÈG-19).
+ */
+export function canUseAi(allowance: Pick<Allowance, 'mode'>): boolean {
+  return allowance.mode === 'pilot' || allowance.mode === 'trial' || allowance.mode === 'subscribed';
+}
+
+/** Refuse une action d'IA demandée par une personne quand l'espace n'y a plus droit. */
+export async function assertAiAllowed(db: Database, workspaceId: string, now: Date): Promise<void> {
+  const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
+  if (!canUseAi(allowance)) throw new RefusedError('ia_non_incluse', allowance.reason ?? 'L’IA est en pause sur cet espace.');
+}
+
+/** Même règle que `canUseAi`, dans la requête des tâches de fond. */
+export function workspaceMayUseAi(column: string, now: Date) {
+  const limit = new Date(now.getTime() - UNPAID_SUSPENSION_DAYS * 86_400_000);
+  return sql<boolean>`exists (
+    select 1 from workspaces aw
+    join organizations ao on ao.id = aw.org_id
+    left join subscriptions asub on asub.org_id = ao.id
+    where aw.id = ${sql.ref(column)}
+      and ao.status in ('active', 'past_due')
+      and not exists (select 1 from org_suspensions os where os.org_id = ao.id and os.lifted_at is null)
+      and (
+        (asub.status in ('active', 'past_due') and (asub.past_due_since is null or asub.past_due_since > ${limit}))
+        or ((asub.org_id is null or asub.status = 'incomplete') and (ao.trial_ends_at is null or ao.trial_ends_at > ${now}))
+      )
+  )`;
+}
 
 async function usage(trx: Tx, workspaceId: string, since: Date, kind: 'text' | 'image'): Promise<number> {
   const row = await trx
@@ -242,7 +275,22 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
   }
   const trial = await trialStateForOrg(trx, orgId, now);
   // Un abonnement résilié ne redonne ni l'essai ni l'accès sans limite du pilote.
-  if (trial.endsAt === null && !canceled) return { ...base, mode: 'pilot', periodStart: null, periodEnd: null, posts: UNLIMITED, images: UNLIMITED, imagePacks: 0, canPublish: true, reason: null, limitReason: '' };
+  if (trial.endsAt === null && !canceled) {
+    // Sans plafond, mais l'usage réel du mois s'affiche : le même chiffre sur tous les écrans.
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    return {
+      ...base,
+      mode: 'pilot',
+      periodStart: null,
+      periodEnd: null,
+      posts: quota(await usage(trx, workspaceId, monthStart, 'text'), null),
+      images: quota(await usage(trx, workspaceId, monthStart, 'image'), null),
+      imagePacks: 0,
+      canPublish: true,
+      reason: null,
+      limitReason: '',
+    };
+  }
   // Fin d'essai lue sur la date : un paiement commencé mais pas abouti ne prolonge pas l'essai.
   if (canceled || trial.endsAt === null || now.getTime() >= trial.endsAt.getTime()) {
     const reason = canceled ? CANCELED : TRIAL_OVER;
