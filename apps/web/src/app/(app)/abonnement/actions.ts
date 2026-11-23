@@ -6,6 +6,7 @@ import {
   NotFoundError,
   RefusedError,
   type SimulatedPortalAction,
+  acceptSaleTerms,
   applySimulatedPortalAction,
   buyQuotaPack,
   completeSimulatedCheckout,
@@ -15,6 +16,7 @@ import {
   startSubscription,
 } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
+import { headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { appUrl, billing, billingSimulated, database } from '../../../server/context.ts';
 import { demoNotifier } from '../../../server/demo.ts';
@@ -48,8 +50,12 @@ function provider() {
 
 /** FAC-01, FAC-03 : souscrire (mensuel ou annuel) ; Stripe Checkout gère carte, SEPA, TVA et codes promo. */
 export async function subscribeAction(workspaceId: string, form: FormData): Promise<void> {
-  await run(workspaceId, (userId, now) =>
-    startSubscription(
+  await run(workspaceId, async (userId, now) => {
+    // Preuve d'acceptation des conditions de vente en vigueur, avant de partir vers le paiement.
+    if (form.get('cgv') !== 'oui') throw new RefusedError('cgv_requises', 'Conditions de vente à accepter.');
+    const forwarded = (await headers()).get('x-forwarded-for')?.split(',')[0]?.trim();
+    await acceptSaleTerms(database(), userId, workspaceId, now, forwarded && /^[\d.:a-f]+$/i.test(forwarded) ? forwarded : undefined);
+    return startSubscription(
       database(),
       provider(),
       userId,
@@ -57,8 +63,8 @@ export async function subscribeAction(workspaceId: string, form: FormData): Prom
       { planKey: String(form.get('formule') ?? ''), interval: form.get('periodicite') === 'year' ? 'year' : 'month' },
       { success: `${pageOf(workspaceId)}?message=${billingSimulated() ? 'abonnement-paye' : 'paiement-en-cours'}`, cancel: `${pageOf(workspaceId)}?message=paiement-annule` },
       now,
-    ),
-  );
+    );
+  });
 }
 
 /** FAC-05 : portail de facturation (moyen de paiement, factures, changement de formule, résiliation). */

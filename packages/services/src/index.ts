@@ -1,5 +1,6 @@
 export * from './access.ts';
 export * from './accounts/accounts.ts';
+export * from './accounts/identity.ts';
 export * from './accounts/learning-consent.ts';
 export * from './accounts/pages.ts';
 export * from './auth/auth.ts';
@@ -21,7 +22,9 @@ export * from './mail/mailer.ts';
 export * from './mail/templates.ts';
 export * from './media/image-check.ts';
 export * from './notifications/notification-center.ts';
+export * from './rgpd/erasure.ts';
 export * from './rgpd/export.ts';
+export * from './rgpd/terms.ts';
 export * from './rgpd/zip.ts';
 export * from './posts/approval-links.ts';
 export * from './posts/post-actions.ts';

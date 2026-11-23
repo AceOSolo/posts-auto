@@ -2,7 +2,8 @@ import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { allowanceForWorkspace, isUnpaidSuspended, workspaceNotBlockedByPayment } from '../billing/allowance.ts';
-import { applyBillingEvent, purgeExpiredSuspensions } from '../billing/subscriptions.ts';
+import { applyBillingEvent } from '../billing/subscriptions.ts';
+import { runErasureTick } from '../rgpd/erasure.ts';
 import { ForbiddenError } from '../errors.ts';
 import { retryPublication } from '../posts/post-actions.ts';
 import { type DemoNotifier, createDemoRequest, listDemoRequests, retryDemoForward, updateDemoRequest } from '../site/site.ts';
@@ -108,7 +109,8 @@ describe('suspension par l’éditeur', () => {
     await applyBillingEvent(db, { kind: 'payment_succeeded', eventId: 'evt_int_paid', subscriptionId: 'sub_evt_int_susp' }, NOW);
     expect((await asSystem(db, (trx) => allowanceForWorkspace(trx, ws, NOW))).mode).toBe('editor_suspended');
     await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ status: 'past_due', past_due_since: days(-200) }).where('org_id', '=', org.orgId).execute());
-    expect((await purgeExpiredSuspensions(db, NOW)).map((p) => p.orgId)).not.toContain(org.orgId);
+    expect((await runErasureTick(db, days(400))).purgedOrganizations).not.toContain(org.orgId);
+    expect(await asSystem(db, (trx) => trx.selectFrom('organizations').select('erasure_due_at').where('id', '=', org.orgId).executeTakeFirstOrThrow())).toEqual({ erasure_due_at: null });
     expect(await asSystem(db, (trx) => trx.selectFrom('organizations').select('id').where('id', '=', org.orgId).executeTakeFirst())).toBeDefined();
   });
 

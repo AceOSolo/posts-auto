@@ -81,7 +81,7 @@ describe('réglage de l’offre depuis le back-office', () => {
   });
 
   it('fin d’essai sans offre : la demande de contact arrive au back-office, une fois par jour', async () => {
-    const request = await requestSignup(db, { email: 'contact-offre@exemple.fr', fullName: 'Marie Client', orgName: 'Client Contact', orgKind: 'entreprise' }, NOW);
+    const request = await requestSignup(db, { email: 'contact-offre@exemple.fr', fullName: 'Marie Client', orgName: 'Client Contact', orgKind: 'entreprise', termsAccepted: true }, NOW);
     if (request.kind !== 'confirm') throw new Error(request.kind);
     const outcome = await confirmSignup(db, request.token, NOW);
     if (!outcome.ok) throw new Error('inscription');

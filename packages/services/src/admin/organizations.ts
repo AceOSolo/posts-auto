@@ -128,7 +128,7 @@ export interface OrganizationDetail {
   readonly stripeCustomerId: string | null;
   readonly subscription: { readonly planName: string; readonly status: string; readonly interval: string; readonly quantity: number; readonly periodEnd: Date; readonly cancelAtPeriodEnd: boolean } | null;
   readonly workspaces: readonly { readonly id: string; readonly name: string; readonly accounts: number; readonly published30d: number; readonly pending: number }[];
-  readonly people: readonly { readonly email: string; readonly name: string | null; readonly roles: string; readonly lastLoginAt: Date | null; readonly mfa: boolean }[];
+  readonly people: readonly { readonly userId: string; readonly email: string; readonly name: string | null; readonly roles: string; readonly lastLoginAt: Date | null; readonly mfa: boolean }[];
   readonly supportGrants: readonly { readonly id: string; readonly workspaceId: string; readonly workspaceName: string; readonly grantedBy: string; readonly reason: string | null; readonly expiresAt: Date }[];
 }
 
@@ -154,6 +154,7 @@ export async function organizationDetail(db: Database, adminId: string, orgId: s
     const people = await trx
       .selectFrom('users as u')
       .select([
+        'u.id',
         'u.email',
         'u.full_name',
         'u.last_login_at',
@@ -195,7 +196,7 @@ export async function organizationDetail(db: Database, adminId: string, orgId: s
           ? null
           : { planName: sub.plan_name, status: sub.status, interval: sub.billing_interval, quantity: sub.quantity, periodEnd: sub.current_period_end, cancelAtPeriodEnd: sub.cancel_at_period_end },
       workspaces: workspaces.map((w) => ({ id: w.id, name: w.name, accounts: w.accounts, published30d: w.published, pending: w.pending })),
-      people: people.map((p) => ({ email: p.email, name: p.full_name, roles: p.roles, lastLoginAt: p.last_login_at, mfa: p.mfa })),
+      people: people.map((p) => ({ userId: p.id, email: p.email, name: p.full_name, roles: p.roles, lastLoginAt: p.last_login_at, mfa: p.mfa })),
       supportGrants: grants.map((g) => ({ id: g.id, workspaceId: g.workspace_id, workspaceName: g.workspace_name, grantedBy: g.email, reason: g.reason, expiresAt: g.expires_at })),
     };
   });

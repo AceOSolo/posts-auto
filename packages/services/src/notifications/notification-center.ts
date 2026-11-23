@@ -37,6 +37,8 @@ export interface InAppNotification {
 }
 
 const str = (value: unknown) => (typeof value === 'string' ? value : '');
+const accountsPage = (payload: Record<string, unknown>) => (str(payload['workspaceId']) ? `/comptes/${encodeURIComponent(str(payload['workspaceId']))}` : null);
+const postCount = (value: unknown) => `${String(value)} post${Number(value) > 1 ? 's' : ''}`;
 
 /** Texte et lien d'une notification dans l'application. */
 export function describeNotification(kind: string, payload: Record<string, unknown>): { title: string; href: string | null } {
@@ -46,7 +48,7 @@ export function describeNotification(kind: string, payload: Record<string, unkno
     case 'rappel_validation':
       return { title: `Un post de ${account} attend votre validation, avant ${deadlineLabel(payload['scheduledAt'], str(payload['timeZone']) || 'Europe/Paris')}`, href: post };
     case 'recap_hebdo':
-      return { title: `${String(payload['count'])} post(s) à valider cette semaine`, href: '/' };
+      return { title: `${postCount(payload['count'])} à valider cette semaine`, href: '/' };
     case 'post_replanifie':
       if (payload['late'] === true) return { title: `Un post validé de ${account} n’a pas pu partir à l’heure : nouveau créneau prévu`, href: post };
       return { title: payload['movedToAnotherWeek'] === true ? 'Un post a été replanifié la semaine prochaine faute de validation' : 'Un post a été replanifié faute de validation', href: post };
@@ -62,11 +64,11 @@ export function describeNotification(kind: string, payload: Record<string, unkno
     case 'post_publie':
       return { title: 'Votre post a été publié sur LinkedIn', href: post };
     case 'connexion_expire_bientot':
-      return { title: `La connexion LinkedIn de ${account} expire dans ${String(payload['daysLeft'])} jour(s)`, href: null };
+      return { title: `La connexion LinkedIn de ${account} expire dans ${String(payload['daysLeft'])} jour${Number(payload['daysLeft']) > 1 ? 's' : ''}`, href: accountsPage(payload) };
     case 'connexion_expiree':
-      return { title: `La connexion LinkedIn de ${account} a expiré`, href: null };
+      return { title: `La connexion LinkedIn de ${account} a expiré`, href: accountsPage(payload) };
     case 'posts_prets':
-      return { title: `${String(payload['count'])} nouveau(x) post(s) à valider`, href: '/' };
+      return { title: `${String(payload['count'])} ${Number(payload['count']) > 1 ? 'nouveaux posts' : 'nouveau post'} à valider`, href: '/' };
     case 'nouvelle_version':
       return { title: `Nouvelle version d’un post de ${account}, à valider`, href: post };
     case 'demande_traitee':
@@ -76,7 +78,7 @@ export function describeNotification(kind: string, payload: Record<string, unkno
       };
     case 'generation_terminee':
       return {
-        title: `Rédaction terminée : ${String(payload['created'])} post(s) rédigé(s)`,
+        title: `Rédaction terminée : ${postCount(payload['created'])} rédigé${Number(payload['created']) > 1 ? 's' : ''}`,
         href: str(payload['workspaceId']) && str(payload['runId']) ? `/planning/${encodeURIComponent(str(payload['workspaceId']))}/redactions/${encodeURIComponent(str(payload['runId']))}` : null,
       };
     case 'reprise_manuelle':
@@ -92,6 +94,11 @@ export function describeNotification(kind: string, payload: Record<string, unkno
       return {
         title: payload['step'] === 'fin' ? 'Essai gratuit terminé : choisissez votre formule' : `Votre essai gratuit se termine ${payload['step'] === 'j1' ? 'demain' : 'dans 3 jours'}`,
         href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : null,
+      };
+    case 'suppression_programmee':
+      return {
+        title: `Suppression définitive prévue le ${typeof payload['dueAt'] === 'string' ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(payload['dueAt'])) : ''}`,
+        href: payload['scope'] === 'compte' ? '/moi' : str(payload['workspaceId']) ? `/espaces/${encodeURIComponent(str(payload['workspaceId']))}` : '/moi',
       };
     case 'quota_alerte':
       return {

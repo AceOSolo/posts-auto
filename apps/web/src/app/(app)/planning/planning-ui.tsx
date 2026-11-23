@@ -68,8 +68,8 @@ export function planningMenu(workspaceId: string, exportHref: string, canEdit: b
   return [
     { label: 'Vue de la semaine', href: `/planning/${workspaceId}/semaine` },
     ...(canEdit ? [{ label: 'Ajouter une ligne', href: `/planning/${workspaceId}?ajouter=ligne#ajouter-ligne` }] : []),
-    { label: 'Importer', href: `/planning/${workspaceId}/import` },
-    { label: 'Exporter en CSV', href: exportHref, download: true },
+    ...(canEdit ? [{ label: 'Importer', href: `/planning/${workspaceId}/import` }] : []),
+    { label: 'Exporter pour Excel', href: exportHref, download: true },
   ];
 }
 

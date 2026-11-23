@@ -12,7 +12,7 @@ let viewer: string;
 const NOW = new Date('2026-11-20T10:00:00Z');
 const doneKeys = async () => (await getOnboarding(db, owner, workspaceId)).steps.filter((s) => s.done).map((s) => s.key);
 async function newWorkspace(email: string): Promise<{ userId: string; workspaceId: string }> {
-  const request = await requestSignup(db, { email, fullName: 'Autre', orgName: 'Autre atelier', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email, fullName: 'Autre', orgName: 'Autre atelier', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');
@@ -21,7 +21,7 @@ async function newWorkspace(email: string): Promise<{ userId: string; workspaceI
 
 beforeAll(async () => {
   db = await openTestDatabase();
-  const request = await requestSignup(db, { email: 'gerant@exemple.fr', fullName: 'Gérant', orgName: 'Atelier Sûr', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'gerant@exemple.fr', fullName: 'Gérant', orgName: 'Atelier Sûr', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');

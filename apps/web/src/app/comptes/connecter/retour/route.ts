@@ -66,6 +66,7 @@ export async function GET(request: Request) {
     return back(accounts, result.reconnected ? 'compte-reconnecte' : 'compte-connecte');
   } catch (error) {
     if (error instanceof NotFoundError) return back('/', 'interdit');
+    if (error instanceof ForbiddenError) return back(accounts, 'interdit');
     if (error instanceof RefusedError) return back(accounts, error.code);
     if (error instanceof LinkedInError) return back(accounts, 'linkedin-erreur');
     throw error;

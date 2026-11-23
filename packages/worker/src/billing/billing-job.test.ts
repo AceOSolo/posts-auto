@@ -19,7 +19,7 @@ const media = new MemoryMediaStore();
 
 beforeAll(async () => {
   db = await openTestDatabase();
-  const request = await requestSignup(db, { email: 'factu@exemple.fr', fullName: 'Factu', orgName: 'Factu SARL', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'factu@exemple.fr', fullName: 'Factu', orgName: 'Factu SARL', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');
@@ -76,7 +76,7 @@ describe('tâche de facturation', () => {
   });
 
   it('annonce la fin de l’essai à J-3, à J-1 et le jour même, une seule fois chacun', async () => {
-    const request = await requestSignup(db, { email: 'fin-essai@exemple.fr', fullName: 'Fin Essai', orgName: 'Fin Essai SARL', orgKind: 'entreprise' }, NOW);
+    const request = await requestSignup(db, { email: 'fin-essai@exemple.fr', fullName: 'Fin Essai', orgName: 'Fin Essai SARL', orgKind: 'entreprise', termsAccepted: true }, NOW);
     if (request.kind !== 'confirm') throw new Error(request.kind);
     const outcome = await confirmSignup(db, request.token, NOW);
     if (!outcome.ok) throw new Error('inscription');
@@ -98,7 +98,7 @@ describe('tâche de facturation', () => {
   });
 
   it('un pack d’images augmente les images que la rédaction peut générer ; la formule limite la veille', async () => {
-    const request = await requestSignup(db, { email: 'pack-worker@exemple.fr', fullName: 'Pack', orgName: 'Pack SARL', orgKind: 'entreprise' }, NOW);
+    const request = await requestSignup(db, { email: 'pack-worker@exemple.fr', fullName: 'Pack', orgName: 'Pack SARL', orgKind: 'entreprise', termsAccepted: true }, NOW);
     if (request.kind !== 'confirm') throw new Error(request.kind);
     const outcome = await confirmSignup(db, request.token, NOW);
     if (!outcome.ok) throw new Error('inscription');

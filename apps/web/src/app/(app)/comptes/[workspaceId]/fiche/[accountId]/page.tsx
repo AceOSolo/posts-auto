@@ -98,7 +98,7 @@ export default async function AccountProfilePage({
               <input id="rythme" name="rythme" type="number" min={0} max={14} defaultValue={profile.postsPerWeek} />
               <label htmlFor="options">Posts en option par semaine</label>
               <input id="options" name="options" type="number" min={0} max={14} defaultValue={profile.optionalPerWeek} />
-              <label htmlFor="part-photos">Visuels avec photo (VIS-04)</label>
+              <label htmlFor="part-photos">Visuels avec photo</label>
               <select id="part-photos" name="part-photos" defaultValue={String(profile.aiImageRatio)} aria-describedby="part-photos-aide">
                 {IMAGE_RATIOS.map((ratio) => (
                   <option key={ratio.value} value={String(ratio.value)}>

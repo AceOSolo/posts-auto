@@ -416,7 +416,7 @@ function SampleAndOptions({ onboarding, step }: { onboarding: Onboarding; step: 
               <OpenStep workspaceId={workspaceId} step={step} target="import">
                 Importer votre planning existant
               </OpenStep>
-              <span className="hint">Fichier CSV ou feuille Google Sheets partagée par lien.</span>
+              <span className="hint">Fichier Excel enregistré en CSV, ou feuille Google Sheets partagée par lien.</span>
             </li>
           </ul>
           {closed ? (

@@ -1,11 +1,13 @@
+import { memberRemovalImpact } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
+import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
-import { changeRoleAction, inviteAction, removeMemberAction } from '../actions.ts';
+import { changeRoleAction, inviteAction, removeMemberAction, resendInvitationAction } from '../actions.ts';
 import styles from './membres.module.css';
 
 export const metadata: Metadata = { title: 'Membres' };
@@ -18,6 +20,7 @@ const ROLES: Record<string, string> = {
   contributor: 'Contributeur',
   viewer: 'Lecteur',
 };
+const lastLogin = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' });
 
 /** Membres de l'espace (ONB-07). Validateurs et pause d'un compte : Comptes LinkedIn. Messagerie et support : ./integrations. */
 export default async function WorkspaceSettingsPage({
@@ -28,12 +31,15 @@ export default async function WorkspaceSettingsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { workspaceId } = await params;
-  const { message, inviter, membre } = await searchParams;
+  const { message, inviter, membre, retirer } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
   const { members, canManage } = await membersOrNotFound(userId, workspaceId);
   if (members.length === 0 && !canManage) notFound();
   const inviteOpen = members.length <= 1 || inviter === '1';
+  // Retrait en deux temps : ce qu'il coupe est annoncé avant de confirmer.
+  const leaving = canManage && typeof retirer === 'string' ? members.find((m) => m.userId === retirer && m.userId !== userId) : undefined;
+  const impact = leaving === undefined ? null : await memberRemovalImpact(database(), userId, workspaceId, leaving.userId);
 
   return (
     <>
@@ -90,8 +96,15 @@ export default async function WorkspaceSettingsPage({
                 <p className="muted">
                   {member.fullName !== null && `${member.email} · `}
                   {!editing && `${ROLES[member.role]} · `}
-                  {member.lastLoginAt ? 'S’est déjà connecté' : 'Jamais connecté'}
+                  {member.lastLoginAt ? `Dernière connexion : ${lastLogin.format(member.lastLoginAt)}` : 'Invitation envoyée, pas encore acceptée'}
                 </p>
+                {canManage && member.invitationPending && (
+                  <form action={resendInvitationAction.bind(null, workspaceId, member.userId)}>
+                    <button type="submit" className="link">
+                      Renvoyer l’invitation
+                    </button>
+                  </form>
+                )}
               </div>
               {editing ? (
                 <>
@@ -107,13 +120,27 @@ export default async function WorkspaceSettingsPage({
                     <button type="submit">Changer le rôle</button>
                   </form>
                   <div className={styles.editBar}>
-                    {member.userId !== userId && (
-                      <form action={removeMemberAction.bind(null, workspaceId, member.userId)}>
-                        <button type="submit">Retirer de l’espace</button>
-                      </form>
+                    {member.userId !== userId && leaving?.userId !== member.userId && (
+                      <Link href={`/espace/${workspaceId}?membre=${member.userId}&retirer=${member.userId}#membre-${member.userId}`} className="button">
+                        Retirer de l’espace
+                      </Link>
                     )}
                     <Link href={`/espace/${workspaceId}`}>Annuler</Link>
                   </div>
+                  {leaving?.userId === member.userId && impact !== null && (
+                    <div role="alert" className="notice">
+                      <p>
+                        <strong>Retirer {name} de l’espace ?</strong> Cette personne perd son accès et ses délégations.
+                        {impact.disconnected > 0 &&
+                          ` Son profil LinkedIn sera déconnecté${impact.withdrawn > 0 ? ` et ${impact.withdrawn} post${impact.withdrawn > 1 ? 's' : ''} non parti${impact.withdrawn > 1 ? 's' : ''} sortir${impact.withdrawn > 1 ? 'ont' : 'a'} du circuit` : ''}.`}
+                      </p>
+                      <form action={removeMemberAction.bind(null, workspaceId, member.userId)}>
+                        <button type="submit" className="primary">
+                          Confirmer le retrait
+                        </button>
+                      </form>
+                    </div>
+                  )}
                 </>
               ) : (
                 canManage && (

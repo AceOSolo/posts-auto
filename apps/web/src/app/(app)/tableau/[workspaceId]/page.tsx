@@ -55,7 +55,7 @@ export default async function DashboardPage({
           </Link>
         }
         menu={[
-          { label: 'Exporter tous les posts (CSV)', href: `/tableau/${workspaceId}/export`, download: true },
+          { label: 'Exporter tous les posts (Excel)', href: `/tableau/${workspaceId}/export`, download: true },
           ...(monthly.reportsIncluded
             ? [
                 { label: 'Rapport PDF du mois en cours', href: `/tableau/${workspaceId}/rapport`, download: true },

@@ -2,7 +2,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { connectionScopes } from '@posts-auto/linkedin';
-import { ForbiddenError, NotFoundError, RefusedError, confirmPageConnection, disconnectAccount, setAutoValidate, setPublishMode } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, confirmPageConnection, disconnectAccount, requireCanConnectPages, requireCanConnectProfile, setAutoValidate, setPublishMode } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
@@ -15,7 +15,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** LNK-01 : après le consentement (LNK-09), envoi vers LinkedIn. */
 export async function startConnection(workspaceId: string, formData: FormData): Promise<void> {
   if (!UUID.test(workspaceId)) notFound();
-  await requireUserId();
+  await requireRight(workspaceId, requireCanConnectProfile);
   if (formData.get('accord') !== 'oui') redirect(`/comptes/${workspaceId}/connecter?message=consentement-requis`);
   const oauth = linkedinOAuth();
   if (oauth === null || tokenCipher() === null) redirect(`/comptes/${workspaceId}?message=connexion-non-configuree`);
@@ -23,6 +23,18 @@ export async function startConnection(workspaceId: string, formData: FormData): 
   const state = randomBytes(24).toString('base64url');
   await setOAuthCookie({ state, workspaceId, aiLearning: formData.get('apprentissage') === 'oui', mode: 'profile' });
   redirect(oauth.authorizationUrl(state, connectionScopes(linkedinCommunityApi())));
+}
+
+/** Droit vérifié avant d'envoyer la personne chez LinkedIn, jamais après son autorisation. */
+async function requireRight(workspaceId: string, check: (db: ReturnType<typeof database>, userId: string, workspaceId: string) => Promise<void>): Promise<void> {
+  const userId = await requireUserId();
+  try {
+    await check(database(), userId, workspaceId);
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    if (error instanceof ForbiddenError) redirect(`/comptes/${workspaceId}?message=interdit`);
+    throw error;
+  }
 }
 
 async function setOAuthCookie(value: OAuthState): Promise<void> {
@@ -39,7 +51,7 @@ async function setOAuthCookie(value: OAuthState): Promise<void> {
 /** LNK-02 : connexion des pages d'entreprise administrées par la personne. */
 export async function startPagesConnection(workspaceId: string): Promise<void> {
   if (!UUID.test(workspaceId)) notFound();
-  await requireUserId();
+  await requireRight(workspaceId, requireCanConnectPages);
   if (!linkedinCommunityApi()) redirect(`/comptes/${workspaceId}?message=pages-indisponibles`);
   const oauth = linkedinOAuth();
   if (oauth === null || tokenCipher() === null) redirect(`/comptes/${workspaceId}?message=connexion-non-configuree`);

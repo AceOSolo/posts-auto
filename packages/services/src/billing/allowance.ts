@@ -53,6 +53,7 @@ const EDITOR_SUSPENDED = 'Service suspendu par l’éditeur : la rédaction et l
 const SUSPENDED = 'Abonnement impayé : la rédaction et la publication sont suspendues jusqu’au règlement. Les données sont conservées 90 jours.';
 const CANCELED_UNPAID = 'Abonnement résilié pour impayé : la rédaction et la publication sont suspendues. Les données sont conservées 90 jours.';
 const CANCELED = 'Abonnement résilié : la rédaction est arrêtée ; les posts déjà validés partent toujours.';
+const CLOSING = 'Fermeture demandée : la rédaction et la publication sont arrêtées. Annulez la fermeture pour reprendre.';
 const TRIAL_OVER = 'Essai gratuit terminé : la rédaction reprendra avec l’abonnement.';
 const TRIAL_LIMIT = `Limite de l’essai gratuit atteinte (${TRIAL_MAX_POSTS} posts rédigés) : la rédaction reprendra avec l’abonnement.`;
 const QUOTA_PACKS = 'Quota de posts du mois atteint : achetez un pack pour continuer, ou attendez le mois de quota suivant.';
@@ -85,6 +86,7 @@ export function workspaceNotBlockedByPayment(column: string, now: Date) {
     join organizations bo on bo.id = bw.org_id
     left join subscriptions bs on bs.org_id = bo.id
     where bw.id = ${sql.ref(column)}
+      and bw.status <> 'closed'
       and bo.status in ('active', 'past_due')
       and (
         bs.org_id is null
@@ -142,6 +144,16 @@ export async function allowanceForWorkspace(trx: Tx, workspaceId: string, now: D
   const orgId = workspace.org_id;
   const sub = await trx.selectFrom('subscriptions').selectAll().where('org_id', '=', orgId).executeTakeFirst();
   const base = { orgId, planKey: sub?.plan_key ?? null, overagePolicy: (sub?.overage_policy ?? 'suspend') as 'suspend' | 'packs' };
+
+  const closing = await trx
+    .selectFrom('workspaces as cw')
+    .innerJoin('organizations as co', 'co.id', 'cw.org_id')
+    .select(['cw.status as workspace_status', 'co.status as org_status'])
+    .where('cw.id', '=', workspaceId)
+    .executeTakeFirstOrThrow();
+  if (closing.workspace_status === 'closed' || closing.org_status === 'closed') {
+    return { ...base, mode: 'editor_suspended', periodStart: null, periodEnd: null, posts: quota(0, 0), images: quota(0, 0), imagePacks: 0, canPublish: false, reason: CLOSING, limitReason: CLOSING };
+  }
 
   if (await isOrgSuspended(trx, orgId)) {
     return {

@@ -8,6 +8,7 @@ import {
   openSupportSession,
   reactivateOrganization,
   relaunchGeneration,
+  resetMfaBySupport,
   retryDemoForward,
   retryPublicationAsSupport,
   saveGalleryEntry,
@@ -41,6 +42,15 @@ async function run(back: string, action: (adminId: string, now: Date) => Promise
   }
   revalidatePath(back.split('?')[0] as string);
   redirect(`${back}${back.includes('?') ? '&' : '?'}message=${encodeURIComponent(message)}`);
+}
+
+/** A4-05 : téléphone et codes de secours perdus, identité vérifiée par le support. */
+export async function resetMfaAction(orgId: string, userId: string, form: FormData): Promise<void> {
+  if (!UUID.test(orgId) || !UUID.test(userId)) redirect('/admin');
+  await run(`/admin/organisations/${orgId}`, async (adminId, now) => {
+    await resetMfaBySupport(database(), adminId, orgId, userId, String(form.get('motif') ?? ''), now);
+    return 'mfa-reinitialisee';
+  });
 }
 
 /** ADM-04 */

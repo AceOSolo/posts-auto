@@ -135,7 +135,7 @@ export default async function VisualsPage({
           <summary>Modèles Canva</summary>
           <p className="hint">
             Reliez le Canva de l’entreprise pour utiliser ses modèles de marque : pour chaque post, une copie du modèle est remplie dans votre Canva (titre, points, photo), puis
-            exportée en PNG comme visuel. Vos designs restent dans votre Canva. Les modèles de marque demandent un abonnement Canva qui les propose.
+            récupérée comme visuel. Vos designs restent dans votre Canva. Les modèles de marque demandent un abonnement Canva qui les propose.
           </p>
           {canva?.connected ? (
             <>
@@ -201,7 +201,7 @@ export default async function VisualsPage({
               ))}
             </div>
             <label htmlFor="police" className="field">
-              Police des titres (les autres textes restent en Inter)
+              Police des titres (les autres textes gardent la police standard)
               <select id="police" name="police" defaultValue={branding.font}>
                 {Object.entries(FONTS).map(([key, font]) => (
                   <option key={key} value={key}>

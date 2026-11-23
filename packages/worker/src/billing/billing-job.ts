@@ -5,12 +5,13 @@
  * 2. relances d'impayé à J+3 et J+7, suspension à J+14 (propriétaires de l'organisation) ;
  * 3. fin d'essai annoncée trois jours avant, la veille et le jour même (propriétaires) ;
  * 4. alerte à 80 % et à 100 % du quota du mois (administrateurs et propriétaires) ;
- * 5. suppression des données 90 jours après la suspension, médias compris.
+ * 5. effacement des données aux durées publiées (résiliation, essai, impayé) et à la demande,
+ *    avec préavis, médias compris (rgpd/erasure.ts).
  *
  * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueTrialReminders, dueUsageAlerts, purgeExpiredSuspensions, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, dueDunningNotices, dueTrialReminders, dueUsageAlerts, runErasureTick, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
@@ -64,8 +65,8 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
     );
   }
 
-  const purged = await purgeExpiredSuspensions(db, now);
-  for (const org of purged) for (const key of org.storageKeys) await deps.media.remove(key).catch(() => undefined);
+  const erasure = await runErasureTick(db, now);
+  for (const key of erasure.storageKeys) await deps.media.remove(key).catch(() => undefined);
 
-  return { quantities: quantities.updated.length, dunning: dunning.length, trialReminders: trialReminders.length, usageAlerts: alerts.length, purged: purged.map((p) => p.orgId) };
+  return { quantities: quantities.updated.length, dunning: dunning.length, trialReminders: trialReminders.length, usageAlerts: alerts.length, purged: erasure.purgedOrganizations };
 }

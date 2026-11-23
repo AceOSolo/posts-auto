@@ -67,7 +67,7 @@ describe('TOTP (RFC 6238)', () => {
 
 describe('double authentification (SEC-04)', () => {
   it('obligatoire pour un propriétaire après le délai ; facultative pour une contributrice', async () => {
-    const request = await requestSignup(db, { email: 'mfa-owner@exemple.fr', fullName: 'Owner', orgName: 'MFA SARL', orgKind: 'entreprise' }, NOW);
+    const request = await requestSignup(db, { termsAccepted: true, email: 'mfa-owner@exemple.fr', fullName: 'Owner', orgName: 'MFA SARL', orgKind: 'entreprise' }, NOW);
     if (request.kind !== 'confirm') throw new Error(request.kind);
     const outcome = await confirmSignup(db, request.token, NOW);
     if (!outcome.ok) throw new Error('inscription');

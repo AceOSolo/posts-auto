@@ -12,6 +12,7 @@ const input = (email: string, extra: Partial<{ fullName: string; orgName: string
   fullName: 'Camille Martin',
   orgName: 'Prévention Plus',
   orgKind: 'entreprise',
+  termsAccepted: true,
   ...extra,
 });
 const userCount = (email: string) => asSystem(db, (trx) => trx.selectFrom('users').select('id').where('email', '=', email).execute());

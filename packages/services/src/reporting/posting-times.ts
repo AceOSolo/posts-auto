@@ -7,6 +7,7 @@
 import type { IsoWeekday, UsualSlot } from '@posts-auto/core';
 import { type Database, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
+import { statsVisibleAccounts, workspaceRole } from '../access.ts';
 import { NotFoundError } from '../errors.ts';
 
 export const TIME_BANDS = {
@@ -142,10 +143,13 @@ export async function postingTimesAdvice(
     const account = await trx
       .selectFrom('social_accounts as a')
       .innerJoin('workspaces as w', 'w.id', 'a.workspace_id')
-      .select(['a.id', 'a.kind', 'w.timezone'])
+      .select(['a.id', 'a.kind', 'a.workspace_id', 'w.timezone'])
       .where('a.id', '=', accountId)
       .executeTakeFirst();
     if (account === undefined) throw new NotFoundError('Compte');
+    // Matrice 3.3 : sans droit sur les statistiques de ce compte, aucun conseil n'en est tiré.
+    const role = await workspaceRole(trx, userId, account.workspace_id);
+    if (!(await statsVisibleAccounts(trx, userId, account.workspace_id, role)).has(accountId)) return { ...advisePostingTimes([], account.timezone, usualSlots), statsUnavailable: false };
     const rows = await trx
       .selectFrom('posts as p')
       .select([

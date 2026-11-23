@@ -40,6 +40,16 @@ export async function requireUserId(options: { readonly allowMfaSetup?: boolean 
   return session.userId;
 }
 
+/**
+ * Identité, double authentification, suppressions : réservées à la personne elle-même. Une
+ * session ouverte par le support (ADM-02) sert à aider, jamais à effacer ni à changer un accès.
+ */
+export async function requirePersonalSession(back: string, options: { readonly allowMfaSetup?: boolean } = {}): Promise<string> {
+  const userId = await requireUserId(options);
+  if ((await currentSession())?.supportAdminId != null) redirect(`${back}?message=interdit-support`);
+  return userId;
+}
+
 export async function setSessionCookie(token: string, expiresAt: Date): Promise<void> {
   (await cookies()).set(SESSION_COOKIE, token, {
     httpOnly: true,

@@ -6,6 +6,7 @@ import { addSource } from '../editorial/sources.ts';
 import { ForbiddenError } from '../errors.ts';
 import { confirmSignup, requestSignup } from '../onboarding/signup.ts';
 import { monthlyOverview, monthlyReportPdf, setMonthlyReportEmail } from '../reporting/monthly.ts';
+import { runErasureTick } from '../rgpd/erasure.ts';
 import { createWorkspace } from '../workspaces/workspaces.ts';
 import { allowanceForWorkspace, quotaWindow } from './allowance.ts';
 import { PLAN_FEATURES, workspaceFeatures } from './entitlements.ts';
@@ -18,7 +19,6 @@ import {
   billingOverview,
   buyQuotaPack,
   dueDunningNotices,
-  purgeExpiredSuspensions,
   setOveragePolicy,
   startSubscription,
   syncSubscriptionQuantities,
@@ -61,7 +61,7 @@ const writePosts = (n: number, at = NOW) =>
 
 beforeAll(async () => {
   db = await openTestDatabase();
-  const request = await requestSignup(db, { email: 'proprio@exemple.fr', fullName: 'Proprio', orgName: 'Client SARL', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'proprio@exemple.fr', fullName: 'Proprio', orgName: 'Client SARL', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');
@@ -229,7 +229,7 @@ describe('abonnement (FAC-01 à FAC-06)', () => {
 describe('vente : droits, packs, événements et quantités', () => {
   const NEXT = () => `evt_vente_${(eventNo += 1)}`;
   async function signup(email: string, kind: 'entreprise' | 'agence') {
-    const request = await requestSignup(db, { email, fullName: 'Client', orgName: `Org ${email}`, orgKind: kind }, NOW);
+    const request = await requestSignup(db, { email, fullName: 'Client', orgName: `Org ${email}`, orgKind: kind, termsAccepted: true }, NOW);
     if (request.kind !== 'confirm') throw new Error(request.kind);
     const outcome = await confirmSignup(db, request.token, NOW);
     if (!outcome.ok) throw new Error('inscription');
@@ -360,7 +360,7 @@ describe('paiement simulé, résiliation pour impayé, suppression à J+14+90 (F
   let org: string;
   let boss: string;
   beforeAll(async () => {
-    const request = await requestSignup(db, { email: 'agence@exemple.fr', fullName: 'Agence', orgName: 'Agence SAS', orgKind: 'agence' }, NOW);
+    const request = await requestSignup(db, { termsAccepted: true, email: 'agence@exemple.fr', fullName: 'Agence', orgName: 'Agence SAS', orgKind: 'agence' }, NOW);
     if (request.kind !== 'confirm') throw new Error(request.kind);
     const outcome = await confirmSignup(db, request.token, NOW);
     if (!outcome.ok) throw new Error('inscription');
@@ -384,9 +384,14 @@ describe('paiement simulé, résiliation pour impayé, suppression à J+14+90 (F
     await applySimulatedPortalAction(db, boss, 'cus_sim_agence', 'echec_paiement', NOW);
     await applySimulatedPortalAction(db, boss, 'cus_sim_agence', 'fin_resiliation', days(20));
     expect(await allowanceOf(days(21))).toMatchObject({ mode: 'suspended', canPublish: false });
-    expect(await purgeExpiredSuspensions(db, days(100))).toEqual([]);
     await asSystem(db, (trx) => trx.insertInto('media_assets').values({ workspace_id: ws, kind: 'upload', storage_key: `ws/${ws}/photo.png`, mime: 'image/png' }).execute());
-    expect(await purgeExpiredSuspensions(db, days(105))).toEqual([{ orgId: org, orgName: 'Agence SAS', storageKeys: [`ws/${ws}/photo.png`] }]);
+    // Programmée dès la suspension, à J+104, avec préavis à 30 jours, 7 jours et la veille.
+    expect((await runErasureTick(db, days(21))).purgedOrganizations).toEqual([]);
+    for (const day of [75, 98, 103.5]) expect((await runErasureTick(db, days(day))).notices).toBeGreaterThanOrEqual(1);
+    expect((await runErasureTick(db, days(104))).purgedOrganizations).toEqual([]);
+    const erased = await runErasureTick(db, days(105));
+    expect(erased.purgedOrganizations).toEqual([org]);
+    expect(erased.storageKeys).toContain(`ws/${ws}/photo.png`);
     expect(await asSystem(db, (trx) => trx.selectFrom('workspaces').select('id').where('id', '=', ws).executeTakeFirst())).toBeUndefined();
     // L'autre client n'est pas touché.
     expect(await asSystem(db, (trx) => trx.selectFrom('organizations').select('id').where('id', '=', orgId).executeTakeFirst())).toBeDefined();

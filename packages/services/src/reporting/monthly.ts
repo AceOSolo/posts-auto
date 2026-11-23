@@ -11,7 +11,7 @@ import { REFUSAL_REASONS } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { PDFDocument, type PDFFont, type PDFPage, StandardFonts, rgb } from 'pdf-lib';
-import { canManageContent, workspaceRole } from '../access.ts';
+import { canManageContent, statsVisibleAccounts, workspaceRole } from '../access.ts';
 import { learningConsented } from '../accounts/learning-consent.ts';
 import { hasPlanFeature, requirePlanFeature, workspaceFeatures } from '../billing/entitlements.ts';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
@@ -160,8 +160,15 @@ export function computeInsights(data: Pick<MonthlyReportData, 'posts' | 'refusal
     .map(({ weight: _weight, ...rest }) => rest);
 }
 
-/** Données du bilan, lues sous l'identité système (l'appelant a vérifié les droits). */
-export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart: Date, monthEnd: Date): Promise<MonthlyReportData> {
+/**
+ * Données du bilan, lues sous l'identité système (l'appelant a vérifié les droits).
+ *
+ * `visibleAccounts` : comptes dont le lecteur du bilan peut voir les statistiques (matrice 3.3).
+ * Les posts des autres comptes restent comptés, sans leurs chiffres ni leurs abonnés. Sans ce
+ * paramètre (enseignements calculés pour la rédaction), tous les comptes sont pris en compte.
+ */
+export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart: Date, monthEnd: Date, visibleAccounts?: ReadonlySet<string>): Promise<MonthlyReportData> {
+  const statsVisible = (accountId: string) => visibleAccounts === undefined || visibleAccounts.has(accountId);
   const ws = await trx.selectFrom('workspaces as w').innerJoin('organizations as o', 'o.id', 'w.org_id').select(['w.name', 'o.name as org']).where('w.id', '=', workspaceId).executeTakeFirst();
   if (ws === undefined) throw new NotFoundError('Espace');
   const rows = await trx
@@ -172,6 +179,7 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
       'p.id',
       'p.published_at',
       'p.origin',
+      'p.account_id',
       'a.display_name',
       'v.body',
       sql<boolean>`exists (select 1 from post_media m where m.post_id = p.id)`.as('with_image'),
@@ -185,19 +193,22 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
     .where('p.published_at', '<', monthEnd)
     .orderBy('p.published_at')
     .execute();
-  const posts: MonthlyPostRow[] = rows.map((r) => ({
-    accountName: r.display_name ?? 'Compte',
-    publishedAt: r.published_at as Date,
-    excerpt: (r.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 140),
-    length: (r.body ?? '').length,
-    withImage: r.with_image,
-    origin: r.origin,
-    impressions: r.stats?.['impressions'] ?? null,
-    reactions: r.stats?.['reactions'] ?? null,
-    comments: r.stats?.['comments'] ?? null,
-    shares: r.stats?.['shares'] ?? null,
-    learningAllowed: r.learning_allowed,
-  }));
+  const posts: MonthlyPostRow[] = rows.map((r) => {
+    const stats = statsVisible(r.account_id) ? r.stats : null;
+    return {
+      accountName: r.display_name ?? 'Compte',
+      publishedAt: r.published_at as Date,
+      excerpt: (r.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 140),
+      length: (r.body ?? '').length,
+      withImage: r.with_image,
+      origin: r.origin,
+      impressions: stats?.['impressions'] ?? null,
+      reactions: stats?.['reactions'] ?? null,
+      comments: stats?.['comments'] ?? null,
+      shares: stats?.['shares'] ?? null,
+      learningAllowed: r.learning_allowed,
+    };
+  });
   const byAccount = new Map<string, number>();
   for (const p of posts) byAccount.set(p.accountName, (byAccount.get(p.accountName) ?? 0) + 1);
   const withStats = posts.filter((p) => p.reactions !== null || p.impressions !== null);
@@ -207,6 +218,7 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
     .selectFrom('account_followers as f')
     .innerJoin('social_accounts as a', 'a.id', 'f.account_id')
     .select([
+      'a.id',
       'a.display_name',
       sql<number>`(array_agg(f.followers order by f.captured_on asc))[1]`.as('start'),
       sql<number>`(array_agg(f.followers order by f.captured_on desc))[1]`.as('end'),
@@ -256,7 +268,7 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
       withStats: withStats.length,
       profilesUnavailable: rows.filter((r) => r.profile_stats_unavailable).length,
     },
-    followers: followers.map((f) => ({ name: f.display_name ?? 'Page', start: f.start, end: f.end })),
+    followers: followers.filter((f) => statsVisible(f.id)).map((f) => ({ name: f.display_name ?? 'Page', start: f.start, end: f.end })),
     refusals,
     validated: decisions.filter((d) => d.to_status === 'valide').length,
     refused: decisions.filter((d) => d.to_status === 'refuse').length,
@@ -344,7 +356,7 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
   w.text(`${data.published} post${data.published > 1 ? 's' : ''} publié${data.published > 1 ? 's' : ''} · ${data.validated} validé${data.validated > 1 ? 's' : ''} · ${data.refused} refusé${data.refused > 1 ? 's' : ''}`);
   if (data.totals.withStats > 0) {
     w.text(
-      `Sur ${data.totals.withStats} post${data.totals.withStats > 1 ? 's' : ''} mesuré${data.totals.withStats > 1 ? 's' : ''} : ${nf(data.totals.impressions)} impressions, ${nf(data.totals.reactions)} réactions, ${nf(data.totals.comments)} commentaires, ${nf(data.totals.shares)} partages.`,
+      `Sur ${data.totals.withStats} post${data.totals.withStats > 1 ? 's' : ''} mesuré${data.totals.withStats > 1 ? 's' : ''} : ${nf(data.totals.impressions)} impressions, ${nf(data.totals.reactions)} réactions, ${nf(data.totals.comments)} commentaire${data.totals.comments > 1 ? 's' : ''}, ${nf(data.totals.shares)} partage${data.totals.shares > 1 ? 's' : ''}.`,
     );
     if ((data.totals.profilesUnavailable ?? 0) > 0) w.text('Ces chiffres portent sur les pages : les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.');
   } else if ((data.totals.profilesUnavailable ?? 0) > 0) {
@@ -367,7 +379,7 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
     for (const p of top) {
       w.text(`${p.accountName} · ${new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long' }).format(p.publishedAt)}`, { bold: true, indent: 10 });
       w.text(`« ${p.excerpt}${p.length > 140 ? '…' : ''} »`, { indent: 10 });
-      w.text(`${p.impressions === null ? '' : `${nf(p.impressions)} impressions · `}${p.reactions ?? 0} réactions · ${p.comments ?? 0} commentaires · ${p.shares ?? 0} partages`, { indent: 10, size: 9.5 });
+      w.text(`${p.impressions === null ? '' : `${nf(p.impressions)} impressions · `}${p.reactions ?? 0} réaction${(p.reactions ?? 0) > 1 ? 's' : ''} · ${p.comments ?? 0} commentaire${(p.comments ?? 0) > 1 ? 's' : ''} · ${p.shares ?? 0} partage${(p.shares ?? 0) > 1 ? 's' : ''}`, { indent: 10, size: 9.5 });
       w.gap(4);
     }
     w.gap(6);
@@ -402,10 +414,10 @@ async function memberRole(db: Database, userId: string, workspaceId: string) {
 
 /** SUI-05 : rapport PDF d'un mois (`month` : un instant du mois voulu), pour les membres de l'espace. */
 export async function monthlyReportPdf(db: Database, userId: string, workspaceId: string, month: Date, now: Date = new Date()): Promise<{ pdf: Uint8Array; fileName: string }> {
-  await memberRole(db, userId, workspaceId);
+  const role = await memberRole(db, userId, workspaceId);
   await asSystem(db, (trx) => requirePlanFeature(trx, workspaceId, 'rapports', now));
   const { start, end } = parisMonth(month);
-  const data = await asSystem(db, (trx) => monthlyReportData(trx, workspaceId, start, end));
+  const data = await asSystem(db, async (trx) => monthlyReportData(trx, workspaceId, start, end, await statsVisibleAccounts(trx, userId, workspaceId, role)));
   const label = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit' }).format(start);
   return { pdf: await renderMonthlyReportPdf(data), fileName: `rapport-${data.workspaceName}-${label}.pdf` };
 }
@@ -415,7 +427,8 @@ export async function monthlyOverview(db: Database, userId: string, workspaceId:
   const role = await memberRole(db, userId, workspaceId);
   const { start, end } = parisMonth(now);
   return asSystem(db, async (trx) => {
-    const data = await monthlyReportData(trx, workspaceId, start, end);
+    const visible = await statsVisibleAccounts(trx, userId, workspaceId, role);
+    const data = await monthlyReportData(trx, workspaceId, start, end, visible);
     const stored = await trx.selectFrom('monthly_insights').select(['month', 'insights']).where('workspace_id', '=', workspaceId).orderBy('month', 'desc').limit(1).executeTakeFirst();
     const ws = await trx.selectFrom('workspaces').select('monthly_report_email').where('id', '=', workspaceId).executeTakeFirstOrThrow();
     const features = await workspaceFeatures(trx, workspaceId, now);
@@ -425,7 +438,7 @@ export async function monthlyOverview(db: Database, userId: string, workspaceId:
       totals: statsIncluded ? data.totals : (Object.fromEntries(Object.keys(data.totals).map((key) => [key, 0])) as typeof data.totals),
       published: statsIncluded ? data.published : [],
       followers: statsIncluded ? data.followers : [],
-      lastInsights: !statsIncluded || stored === undefined ? null : { month: new Date(stored.month), insights: stored.insights as unknown as Insight[] },
+      lastInsights: !statsIncluded || stored === undefined || visible.size === 0 ? null : { month: new Date(stored.month), insights: stored.insights as unknown as Insight[] },
       reportByEmail: ws.monthly_report_email && features.has('rapports'),
       canManage: canManageContent(role),
       statsIncluded,

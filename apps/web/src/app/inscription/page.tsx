@@ -38,9 +38,11 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
             <input type="radio" name="type" value="agence" /> Une agence : les posts de plusieurs clients, chacun dans son espace
           </label>
         </fieldset>
+        <label className="check">
+          <input type="checkbox" name="conditions" value="oui" required /> J’agis à titre professionnel et j’accepte les <Link href="/cgu">conditions d’utilisation</Link> et les <Link href="/cgv">conditions de vente</Link>.
+        </label>
         <p className="hint">
-          En créant un compte, vous déclarez agir à titre professionnel et acceptez les <Link href="/cgu">conditions d’utilisation</Link> et les <Link href="/cgv">conditions de vente</Link>. Vos données sont traitées comme
-          indiqué dans la <Link href="/confidentialite">politique de confidentialité</Link>.
+          Vos données sont traitées comme indiqué dans la <Link href="/confidentialite">politique de confidentialité</Link>.
         </p>
         <SubmitButton className="primary" pendingLabel="Envoi du lien…">
           Recevoir mon lien de confirmation

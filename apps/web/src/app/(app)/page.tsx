@@ -75,7 +75,8 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
   const { message } = await searchParams;
   const posts = await listMyPosts(database(), userId, new Date());
   const [workspaces, connected, onboardings] = await Promise.all([listMyWorkspaces(database(), userId), hasConnectedProfile(database(), userId), pendingOnboardings(database(), userId)]);
-  const firstWorkspace = workspaces[0];
+  // Matrice 3.3 : un lecteur ne connecte pas de compte, on ne le lui propose pas.
+  const firstWorkspace = workspaces.find((workspace) => workspace.role !== 'viewer');
 
   return (
     <>
@@ -85,7 +86,7 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
       {onboardings.map((o) => (
         <p key={o.workspaceId} className="card onboarding-indicator">
           <strong>
-            {o.workspaceName} : prêt à publier à {o.doneCount} sur {o.total}
+            {o.workspaceName} : démarrage, {o.doneCount} étape{o.doneCount > 1 ? 's' : ''} sur {o.total}
           </strong>
           <progress value={o.doneCount} max={o.total} aria-label={`Démarrage : ${o.doneCount} étapes sur ${o.total}`} />
           <Link href={`/demarrage/${o.workspaceId}`}>Continuer le démarrage</Link>
