@@ -9,11 +9,13 @@
 import { randomUUID } from 'node:crypto';
 import { onTextEdited } from '@posts-auto/core';
 import { type Database, type Tx, asUser } from '@posts-auto/db';
+import { MEDIA_MISSING_MESSAGE } from '@posts-auto/linkedin';
 import { sql } from 'kysely';
 import { type Access, canEditPost, loadAccess } from '../access.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
+import { assertContentUnchanged } from './content-stamp.ts';
 import { recoverSlot } from './slot-recovery.ts';
 
 export const MAX_PHOTOS_PER_POST = 9;
@@ -54,21 +56,33 @@ export async function editablePost(
   userId: string,
   postId: string,
   now: Date,
-  reason = 'Photos modifiées par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)',
+  reason = 'Photos modifiées par une personne non déléguée : nouvelle validation nécessaire',
+  shownStamp?: string,
 ): Promise<{ post: EditablePost; access: Access }> {
-  const post = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'scheduled_at', 'must_publish_by']).where('id', '=', postId).forUpdate().executeTakeFirst();
+  const post = await trx
+    .selectFrom('posts')
+    .select(['id', 'workspace_id', 'account_id', 'status', 'scheduled_at', 'must_publish_by', 'current_version_id', 'first_comment'])
+    .where('id', '=', postId)
+    .forUpdate()
+    .executeTakeFirst();
   if (post === undefined) throw new NotFoundError('Post');
   const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
   if (!canEditPost(access)) throw new ForbiddenError('editMedia');
   const edit = onTextEdited({ status: post.status, hasBlockingMarkers: false }, access.actor, now);
   if (!edit.allowed) throw new RefusedError('not_editable', 'Ce post ne peut plus être modifié ici (déjà parti ou sorti du circuit).');
+  await assertContentUnchanged(trx, post, shownStamp);
   if (edit.statusChange !== null) {
     if (post.status === 'erreur') await refuseReviewWhileUncertain(trx, post.id);
     // En erreur ou en reprise, le post n'occupait plus son créneau : il a pu être repris.
     const slot = post.status === 'erreur' || post.status === 'modif' ? await recoverSlot(trx, post, now, { mayLeaveNow: false }) : ({ kind: 'free' } as const);
     await trx
       .updateTable('posts')
-      .set({ status: edit.statusChange.to, ...(slot.kind !== 'free' && { scheduled_at: slot.at, week_start: slot.weekStart }) })
+      .set({
+        status: edit.statusChange.to,
+        ...(slot.kind !== 'free' && { scheduled_at: slot.at, week_start: slot.weekStart }),
+        // Revenu en validation, un post en erreur n'a plus de relance programmée.
+        ...(post.status === 'erreur' && { next_publish_attempt_at: null, publish_resume_until: null }),
+      })
       .where('id', '=', post.id)
       .execute();
     await trx
@@ -89,6 +103,17 @@ export async function editablePost(
   return { post, access };
 }
 
+/** L'image manquante a été retirée ou remplacée : son message d'erreur n'a plus lieu d'être. */
+async function clearMissingMediaError(trx: Tx, postId: string): Promise<void> {
+  await trx
+    .updateTable('posts')
+    .set({ last_error: 'Les images du post ont changé : utilisez « Réessayer la publication ».' })
+    .where('id', '=', postId)
+    .where('status', '=', 'erreur')
+    .where('last_error', '=', MEDIA_MISSING_MESSAGE)
+    .execute();
+}
+
 async function photosOf(trx: Tx, postId: string) {
   return trx.selectFrom('post_media').select(['id', 'asset_id', 'position']).where('post_id', '=', postId).orderBy('position').execute();
 }
@@ -98,7 +123,12 @@ async function renumber(trx: Tx, ids: readonly string[]): Promise<void> {
   for (const [index, id] of ids.entries()) await trx.updateTable('post_media').set({ position: index + 1 }).where('id', '=', id).execute();
 }
 
-export async function addPostPhotos(db: Database, media: MediaWriter, userId: string, postId: string, photos: readonly UploadedPhoto[], now: Date): Promise<number> {
+/** `contentStamp` : ce que la personne avait sous les yeux ; un post changé depuis est refusé. */
+export interface ShownContent {
+  readonly contentStamp?: string;
+}
+
+export async function addPostPhotos(db: Database, media: MediaWriter, userId: string, postId: string, photos: readonly UploadedPhoto[], now: Date, shown: ShownContent = {}): Promise<number> {
   if (photos.length === 0) throw new RefusedError('aucune_photo', 'Choisissez au moins une photo.');
   const checked = photos.map((photo, index) => {
     const result = checkImage(photo.bytes, photo.mime);
@@ -107,7 +137,7 @@ export async function addPostPhotos(db: Database, media: MediaWriter, userId: st
   });
 
   return asUser(db, userId, async (trx) => {
-    const { post } = await editablePost(trx, userId, postId, now);
+    const { post } = await editablePost(trx, userId, postId, now, undefined, shown.contentStamp);
     const existing = await photosOf(trx, post.id);
     // VIS-10 : LinkedIn publie soit un document, soit des images : la photo ne partirait pas.
     const carousel = await trx
@@ -136,25 +166,27 @@ export async function addPostPhotos(db: Database, media: MediaWriter, userId: st
         .values({ workspace_id: post.workspace_id, post_id: post.id, asset_id: assetId, position, alt_text: photo.altText?.trim() || null })
         .execute();
     }
+    await clearMissingMediaError(trx, post.id);
     return existing.length + checked.length;
   });
 }
 
-export async function removePostPhoto(db: Database, userId: string, postId: string, assetId: string, now: Date): Promise<void> {
+export async function removePostPhoto(db: Database, userId: string, postId: string, assetId: string, now: Date, shown: ShownContent = {}): Promise<void> {
   await asUser(db, userId, async (trx) => {
-    const { post } = await editablePost(trx, userId, postId, now);
+    const { post } = await editablePost(trx, userId, postId, now, undefined, shown.contentStamp);
     const photos = await photosOf(trx, post.id);
     const target = photos.find((photo) => photo.asset_id === assetId);
     if (target === undefined) throw new NotFoundError('Photo');
     await trx.deleteFrom('post_media').where('id', '=', target.id).execute();
     await renumber(trx, photos.filter((photo) => photo.id !== target.id).map((photo) => photo.id));
+    await clearMissingMediaError(trx, post.id);
   });
 }
 
 /** Avance ou recule une photo d'un rang (flèches, sans JavaScript). */
-export async function movePostPhoto(db: Database, userId: string, postId: string, assetId: string, direction: 'up' | 'down', now: Date): Promise<void> {
+export async function movePostPhoto(db: Database, userId: string, postId: string, assetId: string, direction: 'up' | 'down', now: Date, shown: ShownContent = {}): Promise<void> {
   await asUser(db, userId, async (trx) => {
-    const { post } = await editablePost(trx, userId, postId, now);
+    const { post } = await editablePost(trx, userId, postId, now, undefined, shown.contentStamp);
     const ids = (await photosOf(trx, post.id)).map((photo) => ({ id: photo.id, assetId: photo.asset_id }));
     const index = ids.findIndex((photo) => photo.assetId === assetId);
     if (index === -1) throw new NotFoundError('Photo');

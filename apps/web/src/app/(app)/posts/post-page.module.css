@@ -33,6 +33,45 @@
   font-size: 0.92rem;
 }
 
+.revalidate {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.revalidate input {
+  flex: none;
+  margin-top: 3px;
+}
+
+.conflict p {
+  margin: 0 0 8px;
+}
+
+.diff {
+  padding: 10px 12px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.conflict del {
+  color: var(--error-text);
+}
+
+.conflict ins {
+  background: var(--marker-bg);
+  color: var(--marker-text);
+  text-decoration: none;
+}
+
 .fill {
   display: flex;
   flex-direction: column;

@@ -21,6 +21,12 @@ export const BLOCKING_MARKER_SAMPLES: ReadonlyArray<readonly [text: string, bloc
   ['[ À VÉRIFIER]', true],
   ['[À compléter]', true],
   ['[À　vérifier]', true],
+  // Forme décomposée (A + accent combinant), fréquente après un copier-coller depuis un PDF.
+  ['[À COMPLÉTER : date]', true],
+  ['[à vérifier]', true],
+  ['Le [À VÉRIFIER] chiffre.', true],
+  ['[Àcompléter] (sans espace)', false],
+  ['[Á compléter] (autre accent)', false],
   ['Texte prêt à publier, sans marqueur.', false],
   ['À compléter plus tard (sans crochet)', false],
   ['[Àcompléter] (sans espace)', false],

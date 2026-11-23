@@ -23,7 +23,14 @@ export async function requestVisualRedo(
   db: Database,
   userId: string,
   postId: string,
-  input: { readonly instruction?: string | null; readonly photoMode: PhotoMode },
+  input: {
+    readonly instruction?: string | null;
+    readonly photoMode: PhotoMode;
+    /** Ce que la personne a sous les yeux : un post changé depuis est refusé. */
+    readonly contentStamp?: string;
+    /** Post validé : la personne a confirmé que le nouveau visuel annule cette validation. */
+    readonly confirmRevalidation?: boolean;
+  },
   now: Date,
 ): Promise<void> {
   if (!PHOTO_MODES.includes(input.photoMode)) throw new RefusedError('photo_mode', 'Choix de photo inconnu.');
@@ -31,11 +38,14 @@ export async function requestVisualRedo(
   const visible = await asUser(db, userId, (trx) => trx.selectFrom('posts').select('workspace_id').where('id', '=', postId).executeTakeFirst());
   if (visible !== undefined) await assertAiAllowed(db, visible.workspace_id, now);
   await asUser(db, userId, async (trx) => {
-    const status = await trx.selectFrom('posts').select('status').where('id', '=', postId).executeTakeFirst();
+    const status = await trx.selectFrom('posts').select('status').where('id', '=', postId).forUpdate().executeTakeFirst();
     if (status !== undefined && !VISUAL_STATUSES.includes(status.status)) {
       throw new RefusedError('not_editable', 'Le visuel de ce post ne peut plus changer (déjà parti ou sorti du circuit).');
     }
-    const { post } = await editablePost(trx, userId, postId, now);
+    if (status?.status === 'valide' && input.confirmRevalidation !== true) {
+      throw new RefusedError('visuel_a_confirmer', 'Ce post est validé : confirmez que le nouveau visuel annule cette validation.');
+    }
+    const { post } = await editablePost(trx, userId, postId, now, 'Visuel demandé par une personne non déléguée : nouvelle validation nécessaire', input.contentStamp);
 
     const recent = await trx
       .selectFrom('audit_log')

@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import type { Tx } from '@posts-auto/db';
+import { RefusedError } from '../errors.ts';
 
 export interface StampedContent {
   readonly versionId: string | null;
@@ -27,4 +28,20 @@ export async function currentContentStamp(trx: Tx, post: { readonly id: string; 
     firstComment: post.first_comment,
     media: rows.map((row) => ({ assetId: row.asset_id, position: row.position, altText: row.alt_text })),
   });
+}
+
+/**
+ * Une écriture part de ce que la personne a sous les yeux : si le post a changé depuis, elle est
+ * refusée (un onglet resté ouvert ne remplace jamais une version plus récente). À appeler sur la
+ * ligne verrouillée. Sans empreinte (tâche système, API), rien n'est comparé.
+ */
+export async function assertContentUnchanged(
+  trx: Tx,
+  post: { readonly id: string; readonly current_version_id: string | null; readonly first_comment: string | null },
+  shownStamp: string | undefined,
+): Promise<void> {
+  if (shownStamp === undefined) return;
+  if (shownStamp !== (await currentContentStamp(trx, post))) {
+    throw new RefusedError('contenu_change', 'Ce post a changé depuis son affichage : relisez-le avant de continuer.');
+  }
 }

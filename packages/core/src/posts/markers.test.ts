@@ -37,4 +37,27 @@ describe('marqueurs bloquants (VAL-03)', () => {
     expect(fillMarkers(text, ['11 décembre', ''])).toBe('Le 11 décembre à [À COMPLÉTER : lieu].');
     expect(fillMarkers(text, [])).toBe(text);
   });
+
+  describe('forme décomposée (V1-05)', () => {
+    const nfd = 'Bonjour [À COMPLÉTER : date] à tous.';
+
+    it('détecte le marqueur et rend ses positions dans le texte d’origine', () => {
+      expect(hasBlockingMarkers(nfd)).toBe(true);
+      const [marker] = findBlockingMarkers(nfd);
+      expect(marker?.text).toBe('[À COMPLÉTER : date]');
+      expect(nfd.slice(marker?.start, marker?.end)).toBe(marker?.text);
+    });
+
+    it('garde les bonnes positions après d’autres lettres décomposées', () => {
+      const text = 'Café crème [à vérifier] fin';
+      const [marker] = findBlockingMarkers(text);
+      expect(text.slice(marker?.start, marker?.end)).toBe('[à vérifier]');
+    });
+
+    it('pose la question et remplace le marqueur sans toucher au reste du texte', () => {
+      const text = 'Café le [À COMPLÉTER : date].';
+      expect(markerQuestions(text).map((q) => q.label)).toEqual(['date']);
+      expect(fillMarkers(text, ['12 mars'])).toBe('Café le 12 mars.');
+    });
+  });
 });

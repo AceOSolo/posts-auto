@@ -9,9 +9,9 @@
  * elle est marquée en échec et l'erreur s'affiche sur le post.
  */
 import { ModelError, type TextModel } from '@posts-auto/ai';
-import { addMinutes, applyPostCommand } from '@posts-auto/core';
+import { addMinutes } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
-import { workspaceMayUseAi } from '@posts-auto/services';
+import { sendBackToValidation, workspaceMayUseAi } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import { activeAiHold } from '../generation/ai-guard.ts';
 import type { MediaStore } from '../media/media-store.ts';
@@ -119,25 +119,16 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
 
     const stored = await asSystem(db, async (trx) => {
       // Le post a pu partir ou être remplacé pendant la préparation.
-      const current = await trx.selectFrom('posts').select('status').where('id', '=', postId).forUpdate().executeTakeFirst();
+      const current = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status']).where('id', '=', postId).forUpdate().executeTakeFirst();
       if (current === undefined || !editable(current.status)) {
         await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
         return false;
       }
       await storeVisual(trx, prepared, { workspaceId: task.workspace_id, accountId: task.account_id, postId, runId: null, usdToEur: deps.usdToEur ?? 0.86, replacesAssetId: previous?.assetId ?? null }, clock());
       await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
-      // Personne n'a encore vu ce visuel : un post validé ne part pas avec lui sans nouvelle validation.
-      if (current.status === 'valide') {
-        const at = clock();
-        const result = applyPostCommand({ status: 'valide', hasBlockingMarkers: false }, { type: 'withdraw', reason: NEW_VISUAL_REASON }, { kind: 'system' }, at);
-        if (result.ok) {
-          await trx.updateTable('posts').set({ status: result.status }).where('id', '=', postId).execute();
-          await trx
-            .insertInto('post_status_history')
-            .values({ workspace_id: task.workspace_id, post_id: postId, from_status: 'valide', to_status: result.status, actor_kind: 'system', reason: NEW_VISUAL_REASON, at })
-            .execute();
-        }
-      }
+      // Personne n'a encore vu ce visuel : un post validé ne part pas sans nouvelle validation,
+      // et le titulaire le sait même s'il a quitté la page.
+      if (current.status === 'valide') await sendBackToValidation(trx, current, NEW_VISUAL_REASON, 'visuel', clock());
       return true;
     });
     return stored ? 'done' : 'dropped';

@@ -6,13 +6,15 @@
  * Les jetons sont des données réservées au système : l'autorisation est vérifiée sous
  * l'identité de la personne (RLS), puis l'écriture des jetons se fait en contexte système.
  */
-import { AUTO_VALIDATION_REASON, type Actor, applyPostCommand } from '@posts-auto/core';
+import { AUTO_VALIDATION_REASON, type Actor, PUBLISH_RECOVERY_WINDOW_HOURS, type PostStatus, applyPostCommand } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth } from '@posts-auto/linkedin';
 import { canConnectOwnProfile, loadAccess, workspaceRole } from '../access.ts';
 import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
+import { sendBackToValidation } from '../posts/revalidation.ts';
+import { recoverSlot } from '../posts/slot-recovery.ts';
 
 /** Version du texte de consentement affiché (conservée avec chaque consentement). */
 export const CONSENT_TEXT_VERSION = 'consentement-v1-2026-11';
@@ -82,7 +84,7 @@ export async function connectProfile(
 
     const existing = await trx
       .selectFrom('social_accounts')
-      .select('id')
+      .select(['id', 'status'])
       .where('workspace_id', '=', input.workspaceId)
       .where('external_urn', '=', profile.urn)
       .orderBy('updated_at', 'desc')
@@ -98,7 +100,8 @@ export async function connectProfile(
       display_name: profile.name,
       avatar_url: profile.pictureUrl,
       holder_user_id: input.userId,
-      status: 'connected' as const,
+      // LNK-07 : renouveler la connexion ne lève pas une pause décidée par l'équipe.
+      status: existing?.status === 'paused' ? ('paused' as const) : ('connected' as const),
     };
     const accountId = existing
       ? (await trx.updateTable('social_accounts').set(values).where('id', '=', existing.id).returning('id').executeTakeFirstOrThrow()).id
@@ -167,6 +170,8 @@ export async function connectProfile(
       .onConflict((oc) => oc.column('account_id').doNothing())
       .execute();
 
+    if (existing !== undefined) await relaunchAfterReconnect(trx, accountId, now);
+
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', input.workspaceId).executeTakeFirstOrThrow();
     await trx
       .insertInto('audit_log')
@@ -188,24 +193,117 @@ export async function connectProfile(
   });
 }
 
-const DISCONNECTED_REASON = 'Compte LinkedIn déconnecté : nouvelle validation nécessaire après reconnexion (LNK-05)';
+const DISCONNECTED_REASON = 'Compte LinkedIn déconnecté : nouvelle validation nécessaire après reconnexion';
+const DISCONNECTED_NO_SLOT = 'Le compte a été déconnecté et aucun créneau n’est libre pour ce post : reconnectez le compte, puis utilisez « Réessayer la publication ».';
+const RECONNECTED_REASON = 'Compte LinkedIn reconnecté : le post reprend sa place dans la file';
+const RECONNECTED_RETRY = 'La connexion LinkedIn est rétablie : utilisez « Réessayer la publication » pour relancer ce post.';
 const PENDING_STATUSES = ['brouillon', 'a_valider', 'modif', 'refuse', 'valide'] as const;
+
+interface RetryingPost {
+  readonly id: string;
+  readonly workspace_id: string;
+  readonly account_id: string;
+  readonly status: PostStatus;
+  readonly scheduled_at: Date;
+  readonly must_publish_by: Date | null;
+}
+
+/**
+ * Posts du compte qui pourraient encore repartir seuls ou sur un clic, sans qu'aucun envoi ne
+ * soit en cours. Restent à part : l'envoi en cours (il va au bout), l'issue incertaine (le post
+ * est peut-être en ligne : une personne doit vérifier) et l'e-mail de publication manuelle déjà
+ * parti.
+ */
+async function unsentRetries(trx: Tx, accountId: string, now: Date): Promise<RetryingPost[]> {
+  const rows = await trx
+    .selectFrom('posts as p')
+    .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.must_publish_by', 'p.publish_lease_until', 'p.next_publish_attempt_at', 'p.published_manually'])
+    .select((eb) => [
+      eb.exists(eb.selectFrom('publish_attempts as t').select('t.id').whereRef('t.post_id', '=', 'p.id').where('t.finished_at', 'is', null)).as('sending'),
+      eb.selectFrom('publish_attempts as t').select('t.outcome').whereRef('t.post_id', '=', 'p.id').orderBy('t.attempt', 'desc').limit(1).as('last_outcome'),
+    ])
+    .where('p.account_id', '=', accountId)
+    .where('p.status', 'in', ['en_publication', 'erreur'])
+    .forUpdate('p')
+    .execute();
+  return rows.filter((row) => {
+    if (row.status === 'erreur') return row.last_outcome !== 'unknown';
+    if (row.sending) return false;
+    if (row.publish_lease_until !== null && row.publish_lease_until.getTime() > now.getTime()) return false;
+    return !(row.published_manually && row.next_publish_attempt_at === null);
+  });
+}
+
+/**
+ * LNK-04 : le compte est reconnecté. Un post en échec à cause de la connexion, encore dans sa
+ * fenêtre de reprise, redevient validé et suit les règles de départ habituelles. Jamais un post
+ * à l'issue incertaine ; au-delà de la fenêtre, le message dit quoi faire.
+ */
+export async function relaunchAfterReconnect(trx: Tx, accountId: string, now: Date): Promise<void> {
+  const failed = await trx
+    .selectFrom('posts as p')
+    .leftJoin('post_versions as v', 'v.id', 'p.current_version_id')
+    .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.must_publish_by', 'v.has_blocking_markers'])
+    .where('p.account_id', '=', accountId)
+    .where('p.status', '=', 'erreur')
+    .forUpdate('p')
+    .execute();
+  for (const post of failed) {
+    const last = await trx.selectFrom('publish_attempts').select(['outcome', 'http_status', 'error_code', 'finished_at']).where('post_id', '=', post.id).orderBy('attempt', 'desc').limit(1).executeTakeFirst();
+    if (last === undefined || last.outcome !== 'not_created' || !(last.http_status === 401 || last.error_code === 'auth')) continue;
+    const inWindow = last.finished_at !== null && now.getTime() - last.finished_at.getTime() <= PUBLISH_RECOVERY_WINDOW_HOURS * 3_600_000;
+    const eventOver = post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime();
+    if (!inWindow || eventOver || post.has_blocking_markers !== false) {
+      await trx.updateTable('posts').set({ last_error: RECONNECTED_RETRY }).where('id', '=', post.id).execute();
+      continue;
+    }
+    let slot: Awaited<ReturnType<typeof recoverSlot>>;
+    try {
+      slot = await recoverSlot(trx, post, now, { mayLeaveNow: true });
+    } catch (error) {
+      if (!(error instanceof RefusedError)) throw error;
+      await trx.updateTable('posts').set({ last_error: RECONNECTED_RETRY }).where('id', '=', post.id).execute();
+      continue;
+    }
+    const result = applyPostCommand({ status: 'erreur', hasBlockingMarkers: false }, { type: 'requeue', reason: RECONNECTED_REASON }, { kind: 'system' }, now);
+    if (!result.ok) continue;
+    await trx
+      .updateTable('posts')
+      .set({
+        status: result.status,
+        last_error: null,
+        next_publish_attempt_at: null,
+        publish_lease_until: null,
+        publish_resume_until: null,
+        ...(slot.kind !== 'free' && { scheduled_at: slot.at, week_start: slot.weekStart }),
+      })
+      .where('id', '=', post.id)
+      .execute();
+    await trx
+      .insertInto('post_status_history')
+      .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: 'erreur', to_status: result.status, actor_kind: 'system', reason: RECONNECTED_REASON, at: now })
+      .execute();
+  }
+}
 
 /**
  * Coupe un compte dont le titulaire n'est plus là, dans la transaction système de l'appelant :
- * jeton supprimé, consentements retirés, posts non partis sortis du circuit. Un post déjà en
- * cours d'envoi à LinkedIn n'est pas interrompu. Renvoie le nombre de posts retirés.
+ * jeton supprimé, consentements retirés, posts non partis sortis du circuit, relances comprises.
+ * Un envoi en cours n'est pas interrompu et une issue incertaine reste à vérifier. Renvoie le
+ * nombre de posts retirés.
  */
 export async function stopAccountInTx(trx: Tx, workspaceId: string, accountId: string, details: string, now: Date): Promise<number> {
   await trx.deleteFrom('social_tokens').where('account_id', '=', accountId).execute();
-  await trx.updateTable('social_accounts').set({ status: 'revoked' }).where('id', '=', accountId).execute();
+  await trx.updateTable('social_accounts').set({ status: 'revoked', disconnected_at: now }).where('id', '=', accountId).execute();
   await trx.updateTable('account_consents').set({ revoked_at: now }).where('account_id', '=', accountId).where('revoked_at', 'is', null).execute();
   const pending = await trx.selectFrom('posts').select(['id', 'status']).where('account_id', '=', accountId).where('status', 'in', [...PENDING_STATUSES]).forUpdate().execute();
+  const retries = await unsentRetries(trx, accountId, now);
   let withdrawn = 0;
-  for (const post of pending) {
-    const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, { type: 'abandon', reason: 'compte_deconnecte', details }, { kind: 'system' }, now);
+  for (const post of [...pending, ...retries]) {
+    const command = post.status === 'en_publication' || post.status === 'erreur' ? ({ type: 'stopRetry', reason: 'compte_deconnecte', details } as const) : ({ type: 'abandon', reason: 'compte_deconnecte', details } as const);
+    const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, command, { kind: 'system' }, now);
     if (!result.ok) continue;
-    await trx.updateTable('posts').set({ status: result.status }).where('id', '=', post.id).execute();
+    await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null }).where('id', '=', post.id).execute();
     await trx
       .insertInto('post_status_history')
       .values({ workspace_id: workspaceId, post_id: post.id, from_status: result.change.from, to_status: result.change.to, actor_kind: 'system', reason: result.change.reason, at: now })
@@ -215,7 +313,10 @@ export async function stopAccountInTx(trx: Tx, workspaceId: string, accountId: s
   return withdrawn;
 }
 
-/** LNK-05 : jeton supprimé, compte révoqué, consentements retirés, posts validés repassés « à valider ». */
+/**
+ * LNK-05 : jeton supprimé, compte révoqué, consentements retirés. Tout post non parti repasse
+ * « à valider », relances comprises : rien ne repartira à la reconnexion sans nouvelle décision.
+ */
 export async function disconnectAccount(db: Database, userId: string, accountId: string, now: Date): Promise<void> {
   const workspaceId = await asUser(db, userId, async (trx) => {
     const account = await trx.selectFrom('social_accounts').select(['workspace_id']).where('id', '=', accountId).executeTakeFirst();
@@ -226,27 +327,34 @@ export async function disconnectAccount(db: Database, userId: string, accountId:
     return account.workspace_id;
   });
 
-  const system: Actor = { kind: 'system' };
   await asSystem(db, async (trx) => {
     await trx.deleteFrom('social_tokens').where('account_id', '=', accountId).execute();
-    await trx.updateTable('social_accounts').set({ status: 'revoked' }).where('id', '=', accountId).execute();
+    await trx.updateTable('social_accounts').set({ status: 'revoked', disconnected_at: now }).where('id', '=', accountId).execute();
     await trx.updateTable('account_consents').set({ revoked_at: now }).where('account_id', '=', accountId).where('revoked_at', 'is', null).execute();
 
     const validated = await trx
       .selectFrom('posts')
-      .select(['id', 'status'])
+      .select(['id', 'workspace_id', 'account_id', 'status'])
       .where('account_id', '=', accountId)
       .where('status', '=', 'valide')
       .forUpdate()
       .execute();
-    for (const post of validated) {
-      const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, { type: 'withdraw', reason: DISCONNECTED_REASON }, system, now);
-      if (!result.ok) continue;
-      await trx.updateTable('posts').set({ status: result.status }).where('id', '=', post.id).execute();
-      await trx
-        .insertInto('post_status_history')
-        .values({ workspace_id: workspaceId, post_id: post.id, from_status: 'valide', to_status: 'a_valider', actor_kind: 'system', reason: DISCONNECTED_REASON, at: now })
-        .execute();
+    for (const post of validated) await sendBackToValidation(trx, post, DISCONNECTED_REASON, 'deconnexion', now, { exceptUserId: userId });
+
+    for (const post of await unsentRetries(trx, accountId, now)) {
+      // En erreur, le post n'occupait plus son créneau : un autre a pu le prendre entre-temps.
+      if (post.status === 'erreur') {
+        let slot: Awaited<ReturnType<typeof recoverSlot>>;
+        try {
+          slot = await recoverSlot(trx, post, now, { mayLeaveNow: false });
+        } catch (error) {
+          if (!(error instanceof RefusedError)) throw error;
+          await trx.updateTable('posts').set({ next_publish_attempt_at: null, publish_resume_until: null, publish_lease_until: null, last_error: DISCONNECTED_NO_SLOT }).where('id', '=', post.id).execute();
+          continue;
+        }
+        if (slot.kind !== 'free') await trx.updateTable('posts').set({ scheduled_at: slot.at, week_start: slot.weekStart }).where('id', '=', post.id).execute();
+      }
+      await sendBackToValidation(trx, post, DISCONNECTED_REASON, 'deconnexion', now, { exceptUserId: userId });
     }
 
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow();
@@ -291,22 +399,26 @@ export async function setAutoValidate(db: Database, userId: string, accountId: s
         .execute();
     } else {
       await trx.updateTable('account_consents').set({ revoked_at: now }).where('id', '=', (active as { id: string }).id).execute();
+      // Une relance en attente d'un post validé automatiquement n'est pas encore partie : elle s'arrête aussi.
+      const retrying = new Set((await unsentRetries(trx, accountId, now)).map((post) => post.id));
       const automatic = await trx
         .selectFrom('posts as p')
-        .select('p.id')
+        .select(['p.id', 'p.status'])
         .where('p.account_id', '=', accountId)
-        .where('p.status', '=', 'valide')
+        .where('p.status', 'in', ['valide', 'en_publication', 'erreur'])
         .where('p.decided_by', 'is', null)
         .where(({ exists, selectFrom }) => exists(selectFrom('post_status_history as h').select('h.id').whereRef('h.post_id', '=', 'p.id').where('h.reason', '=', AUTO_VALIDATION_REASON)))
         .forUpdate('p')
         .execute();
       for (const post of automatic) {
-        const result = applyPostCommand({ status: 'valide', hasBlockingMarkers: false }, { type: 'withdraw', reason: AUTO_VALIDATE_OFF_REASON }, system, now);
+        if (post.status !== 'valide' && !retrying.has(post.id)) continue;
+        const command = post.status === 'valide' ? ({ type: 'withdraw', reason: AUTO_VALIDATE_OFF_REASON } as const) : ({ type: 'requireRevalidation', reason: AUTO_VALIDATE_OFF_REASON } as const);
+        const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, command, system, now);
         if (!result.ok) continue;
-        await trx.updateTable('posts').set({ status: result.status }).where('id', '=', post.id).execute();
+        await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null }).where('id', '=', post.id).execute();
         await trx
           .insertInto('post_status_history')
-          .values({ workspace_id: account.workspace_id, post_id: post.id, from_status: 'valide', to_status: result.status, actor_kind: 'user', actor_user_id: userId, reason: AUTO_VALIDATE_OFF_REASON, at: now })
+          .values({ workspace_id: account.workspace_id, post_id: post.id, from_status: post.status, to_status: result.status, actor_kind: 'user', actor_user_id: userId, reason: AUTO_VALIDATE_OFF_REASON, at: now })
           .execute();
       }
     }

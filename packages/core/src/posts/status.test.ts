@@ -9,6 +9,7 @@ import {
   applyPostCommand,
   availableCommands,
   onTextEdited,
+  readableReason,
 } from './status.ts';
 
 const at = new Date('2026-11-17T11:00:00Z');
@@ -38,6 +39,9 @@ const SAMPLE_COMMANDS: Record<PostCommand['type'], PostCommand> = {
   replace: { type: 'replace' },
   abandon: { type: 'abandon', reason: 'manuel' },
   reactivate: { type: 'reactivate' },
+  requireRevalidation: { type: 'requireRevalidation', reason: 'Compte déconnecté' },
+  requeue: { type: 'requeue', reason: 'Nouveau créneau' },
+  stopRetry: { type: 'stopRetry', reason: 'compte_deconnecte' },
 };
 
 /** Un acteur qui a l'autorité requise par la règle, pour isoler le contrôle du statut. */
@@ -90,6 +94,38 @@ describe('cycle de vie d’un post (6.1)', () => {
       status: 'modif',
       change: { from: 'a_valider', to: 'modif', actor: holder, at, reason: 'Ajouter la date' },
     });
+  });
+});
+
+describe('motifs lisibles dans l’historique (V3-09)', () => {
+  it('retire les références internes, y compris sur les lignes déjà enregistrées', () => {
+    expect(readableReason('Texte corrigé par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)')).toBe('Texte corrigé par une personne non déléguée : nouvelle validation nécessaire');
+    expect(readableReason('Replanifié faute de validation : mardi à 12:00 → mercredi à 12:00 (RÈG-08)')).toBe('Replanifié faute de validation : mardi à 12:00 → mercredi à 12:00');
+    expect(readableReason('Compte LinkedIn déconnecté (LNK-05)')).toBe('Compte LinkedIn déconnecté');
+    expect(readableReason(null)).toBeNull();
+  });
+
+  it('traduit les clés de refus et d’abandon', () => {
+    expect(readableReason('deja_traite')).toBe('Sujet déjà traité récemment');
+    expect(readableReason('compte_deconnecte : Personne retirée de l’espace')).toBe('Compte LinkedIn déconnecté : Personne retirée de l’espace');
+    expect(readableReason('autre : Trop commercial')).toBe('Trop commercial');
+  });
+
+  it('laisse un texte libre intact', () => {
+    expect(readableReason('Citer le salon (mars 2027)')).toBe('Citer le salon (mars 2027)');
+  });
+});
+
+describe('relances réservées au système', () => {
+  it('une personne ne peut ni réarmer ni annuler une relance par ces commandes', () => {
+    for (const command of [SAMPLE_COMMANDS.requireRevalidation, SAMPLE_COMMANDS.requeue, SAMPLE_COMMANDS.stopRetry]) {
+      expect(applyPostCommand(post('en_publication'), command, holder, at)).toEqual({ ok: false, error: 'actor_not_allowed' });
+      expect(applyPostCommand(post('erreur'), command, admin, at)).toEqual({ ok: false, error: 'actor_not_allowed' });
+    }
+  });
+
+  it('un texte à compléter ne reprend pas sa place dans la file', () => {
+    expect(applyPostCommand(post('erreur', true), SAMPLE_COMMANDS.requeue, system, at)).toEqual({ ok: false, error: 'blocking_markers' });
   });
 });
 

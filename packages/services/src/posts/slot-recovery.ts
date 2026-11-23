@@ -3,7 +3,7 @@
  * compte a pu le prendre. Avant de le remettre dans le circuit, on vérifie ce créneau et, s'il
  * est pris, on en trouve un autre selon les règles habituelles (RÈG-06, RÈG-11).
  */
-import { OVERDUE_SEARCH_DAYS, REWORK_KEEP_SLOT_MIN_HOURS, SLOT_OCCUPYING_STATUSES, addMinutes, departureForValidatedPost, firstFreeSlot, type SlotContext } from '@posts-auto/core';
+import { LATE_GRACE_MINUTES, OVERDUE_SEARCH_DAYS, REWORK_KEEP_SLOT_MIN_HOURS, SLOT_OCCUPYING_STATUSES, addMinutes, departureForValidatedPost, firstFreeSlot, type SlotContext } from '@posts-auto/core';
 import { type Tx, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
 import { RefusedError } from '../errors.ts';
 
@@ -20,8 +20,8 @@ export type SlotRecovery =
   | { readonly kind: 'free' }
   /** Créneau repris : le post peut partir tout de suite. */
   | { readonly kind: 'now'; readonly at: Date; readonly weekStart: string }
-  /** Créneau repris : le post prend le prochain créneau libre. */
-  | { readonly kind: 'later'; readonly at: Date; readonly weekStart: string };
+  /** Le post prend le prochain créneau libre : le sien est repris, ou l'heure n'est plus permise. */
+  | { readonly kind: 'later'; readonly at: Date; readonly weekStart: string; readonly outsideHours?: true };
 
 const NO_SLOT = 'Le créneau de ce post a été repris et aucun autre n’est libre sur quatre semaines : retirez ou déplacez un post de ce compte, puis réessayez.';
 
@@ -47,14 +47,16 @@ const POSTPONED_RETRY_WINDOW_MINUTES = 26 * 60;
  * Relance reportée au prochain créneau libre : le post reste en erreur, sans occuper de
  * créneau, et la reprise automatique le fait partir à cette date.
  */
-export const postponedRetry = (slot: { readonly at: Date; readonly weekStart: string }) => ({
+export const postponedRetry = (slot: { readonly at: Date; readonly weekStart: string; readonly outsideHours?: true }) => ({
   scheduled_at: slot.at,
   week_start: slot.weekStart,
   publish_retries_left: 3,
   next_publish_attempt_at: slot.at,
   publish_lease_until: null,
   publish_resume_until: addMinutes(slot.at, POSTPONED_RETRY_WINDOW_MINUTES),
-  last_error: 'Le créneau de ce post a été repris par un autre post : il partira au prochain créneau libre.',
+  last_error: slot.outsideHours
+    ? 'Ce n’est plus un moment permis pour publier : il partira au prochain créneau libre.'
+    : 'Le créneau de ce post a été repris par un autre post : il partira au prochain créneau libre.',
 });
 
 async function contextFor(trx: Tx, workspaceId: string, now: Date): Promise<SlotContext> {
@@ -87,10 +89,25 @@ export async function recoverSlot(trx: Tx, post: SlotHolder, now: Date, options:
     .where('id', '<>', post.id)
     .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
     .executeTakeFirst();
-  if (taken === undefined) return { kind: 'free' };
+  const late = now.getTime() - post.scheduled_at.getTime() > LATE_GRACE_MINUTES * 60_000;
+  if (taken === undefined && !(options.mayLeaveNow && late)) return { kind: 'free' };
 
   const context = await contextFor(trx, post.workspace_id, now);
   const weekOf = (at: Date) => weekStartOf(at, context.calendar);
+  if (taken === undefined) {
+    // RÈG-06 : créneau libre mais dépassé, une relance ne part pas hors des plages autorisées.
+    const departure = departureForValidatedPost(
+      { postId: post.id, accountId: post.account_id, scheduledAt: post.scheduled_at, ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }) },
+      now,
+      context,
+    );
+    if (departure.kind === 'move') return { kind: 'later', at: departure.at, weekStart: weekOf(departure.at), outsideHours: true };
+    if (departure.kind === 'abandon') {
+      if (departure.reason === 'evenement_passe') throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
+      throw new RefusedError('plus_de_creneau', 'Aucun créneau libre n’a été trouvé pour ce post.');
+    }
+    return { kind: 'free' };
+  }
   if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
     throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
   }

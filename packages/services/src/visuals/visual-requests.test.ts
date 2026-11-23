@@ -80,9 +80,17 @@ describe('refaire le visuel (VIS-13)', () => {
 
   it('RÈG-07 : une éditrice qui refait le visuel d’un post validé le renvoie en validation', async () => {
     const postId = await newPost({ status: 'valide' });
-    await requestVisualRedo(db, people.editor, postId, { photoMode: 'keep' }, NOW);
+    await requestVisualRedo(db, people.editor, postId, { photoMode: 'keep', confirmRevalidation: true }, NOW);
     const post = await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', postId).executeTakeFirstOrThrow());
     expect(post.status).toBe('a_valider');
+  });
+
+  it('V3-03 : sur un post validé, rien n’est lancé sans confirmation que la validation sera annulée', async () => {
+    const postId = await newPost({ status: 'valide' });
+    await expect(requestVisualRedo(db, people.editor, postId, { photoMode: 'keep' }, NOW)).rejects.toMatchObject({ code: 'visuel_a_confirmer' });
+    expect(await taskOf(postId)).toBeUndefined();
+    const post = await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', postId).executeTakeFirstOrThrow());
+    expect(post.status).toBe('valide');
   });
 
   it('refuse un lecteur, un post parti et un post qui a déjà neuf images', async () => {

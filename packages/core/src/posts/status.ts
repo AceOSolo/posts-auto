@@ -51,15 +51,31 @@ export type RefusalReason = keyof typeof REFUSAL_REASONS;
 
 /** Motifs d'abandon (statut « abandonne »). */
 export const ABANDON_REASONS = {
-  trop_de_replanifications: 'Plus de 5 replanifications sans validation (RÈG-10)',
-  evenement_passe: "L'événement annoncé est passé (RÈG-11)",
-  trop_de_reprises: '3 reprises refusées (GEN-07)',
+  trop_de_replanifications: 'Plus de 5 replanifications sans validation',
+  evenement_passe: "L'événement annoncé est passé",
+  trop_de_reprises: '3 reprises refusées',
   plus_de_creneau: 'Aucun créneau libre disponible',
-  compte_deconnecte: 'Compte LinkedIn déconnecté (LNK-05)',
+  compte_deconnecte: 'Compte LinkedIn déconnecté',
   manuel: 'Abandon décidé par un administrateur',
 } as const;
 
 export type AbandonReason = keyof typeof ABANDON_REASONS;
+
+/** Référence au cahier des charges, jamais montrée au client : « (RÈG-07) », « (LNK-05) ». */
+const INTERNAL_REFERENCE = /\s*\((?:[A-ZÉÈ]{2,4}-\d+)[^)]*\)/g;
+
+/**
+ * Motif de l'historique, lisible par le client : sans référence interne, et avec le libellé
+ * d'un motif de refus ou d'abandon plutôt que sa clé. Sert aussi aux lignes déjà enregistrées.
+ */
+export function readableReason(reason: string | null): string | null {
+  if (reason === null) return null;
+  const [key = '', ...rest] = reason.split(' : ');
+  const labels: Readonly<Record<string, string>> = { ...REFUSAL_REASONS, ...ABANDON_REASONS };
+  const label = Object.hasOwn(labels, key) ? labels[key] : undefined;
+  const text = label === undefined ? reason : key === 'autre' && rest.length > 0 ? rest.join(' : ') : [label, ...rest].join(' : ');
+  return text.replace(INTERNAL_REFERENCE, '').trim();
+}
 
 /**
  * Qui agit.
@@ -127,7 +143,13 @@ export type PostCommand =
   /** Sortie du circuit, avec un motif. */
   | { readonly type: 'abandon'; readonly reason: AbandonReason; readonly details?: string }
   /** Réactivation d'un post abandonné par un administrateur. */
-  | { readonly type: 'reactivate' };
+  | { readonly type: 'reactivate' }
+  /** Relance annulée, rien n'est parti : le post doit de nouveau être validé (LNK-05, RÈG-05). */
+  | { readonly type: 'requireRevalidation'; readonly reason: string }
+  /** Relance reportée : le post reste validé et reprend sa place dans la file (RÈG-06, LNK-04). */
+  | { readonly type: 'requeue'; readonly reason: string }
+  /** Relance annulée, le compte n'a plus de titulaire : le post sort du circuit. */
+  | { readonly type: 'stopRetry'; readonly reason: AbandonReason; readonly details?: string };
 
 export type PostCommandType = PostCommand['type'];
 
@@ -164,6 +186,10 @@ export const TRANSITIONS: Readonly<Record<PostCommandType, TransitionRule>> = {
     by: ['system', 'manager'],
   },
   reactivate: { from: ['abandonne'], to: 'a_valider', by: ['manager'] },
+  // Réservées au système, et seulement quand aucun envoi n'est en cours (contrôlé par l'appelant).
+  requireRevalidation: { from: ['en_publication', 'erreur'], to: 'a_valider', by: ['system'] },
+  requeue: { from: ['en_publication', 'erreur'], to: 'valide', by: ['system'] },
+  stopRetry: { from: ['en_publication', 'erreur'], to: 'abandonne', by: ['system'] },
 };
 
 /** Ce que le moteur doit savoir du post pour décider. */
@@ -230,6 +256,7 @@ function guard(post: PostSnapshot, command: PostCommand): CommandError | null {
     case 'autoValidate':
     case 'retry':
     case 'autoRetry':
+    case 'requeue':
       return post.hasBlockingMarkers ? 'blocking_markers' : null;
     case 'requestChanges':
       return nonEmpty(command.note) ? null : 'note_required';
@@ -258,10 +285,13 @@ function reasonOf(command: PostCommand): string | null {
     case 'refuse':
       return nonEmpty(command.details) ? `${command.reason} : ${command.details.trim()}` : command.reason;
     case 'abandon':
+    case 'stopRetry':
       return nonEmpty(command.details) ? `${command.reason} : ${command.details.trim()}` : command.reason;
     case 'markFailed':
       return command.message.trim();
     case 'withdraw':
+    case 'requireRevalidation':
+    case 'requeue':
       return nonEmpty(command.reason) ? command.reason.trim() : null;
     default:
       return null;
@@ -358,7 +388,7 @@ export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newText
         to: 'a_valider',
         actor,
         at,
-        reason: 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] ajouté : nouvelle validation nécessaire (RÈG-05)',
+        reason: 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] ajouté : nouvelle validation nécessaire',
       },
     };
   }
@@ -375,7 +405,7 @@ export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newText
         to: 'a_valider',
         actor,
         at,
-        reason: 'Texte corrigé par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)',
+        reason: 'Texte corrigé par une personne non déléguée : nouvelle validation nécessaire',
       },
     };
   }

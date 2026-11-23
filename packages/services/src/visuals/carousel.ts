@@ -10,7 +10,9 @@ import { galleryTemplates, renderTemplate } from '@posts-auto/visuals';
 import { PDFDocument } from 'pdf-lib';
 import { canEditPost, loadAccess } from '../access.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { assertContentUnchanged } from '../posts/content-stamp.ts';
 import { editablePost } from '../posts/post-media.ts';
+import { sendBackToValidation } from '../posts/revalidation.ts';
 import { loadBranding } from './branding.ts';
 
 export const CAROUSEL_MAX_PAGES = 10;
@@ -29,12 +31,31 @@ export function carouselPages(content: { readonly title: string; readonly subtit
   ];
 }
 
-export async function makeCarousel(db: Database, media: CarouselMedia, userId: string, postId: string, now: Date): Promise<string> {
+const CAROUSEL_STATUSES = ['brouillon', 'a_valider', 'modif', 'valide'];
+const NEW_CAROUSEL_REASON = 'Carrousel préparé : nouvelle validation nécessaire';
+
+export async function makeCarousel(
+  db: Database,
+  media: CarouselMedia,
+  userId: string,
+  postId: string,
+  now: Date,
+  options: {
+    /** Ce que la personne a sous les yeux : un post changé depuis est refusé. */
+    readonly contentStamp?: string;
+    /** Post validé : la personne a confirmé que le carrousel annule cette validation. */
+    readonly confirmRevalidation?: boolean;
+  } = {},
+): Promise<string> {
   const post = await asUser(db, userId, async (trx) => {
-    const row = await trx.selectFrom('posts').select(['workspace_id', 'account_id', 'status']).where('id', '=', postId).executeTakeFirst();
+    const row = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'current_version_id', 'first_comment']).where('id', '=', postId).executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Post');
     if (!canEditPost(await loadAccess(trx, userId, row.workspace_id, row.account_id))) throw new ForbiddenError('carousel');
-    if (!['brouillon', 'a_valider', 'modif', 'valide'].includes(row.status)) throw new RefusedError('post_parti', 'Ce post est déjà publié ou en cours de publication.');
+    if (!CAROUSEL_STATUSES.includes(row.status)) throw new RefusedError('post_parti', 'Ce post est déjà publié ou en cours de publication.');
+    if (row.status === 'valide' && options.confirmRevalidation !== true) {
+      throw new RefusedError('visuel_a_confirmer', 'Ce post est validé : confirmez que le carrousel annule cette validation.');
+    }
+    await assertContentUnchanged(trx, row, options.contentStamp);
     return row;
   });
   const visual = await asSystem(db, (trx) =>
@@ -72,9 +93,12 @@ export async function makeCarousel(db: Database, media: CarouselMedia, userId: s
   const assetId = randomUUID();
   const storageKey = `${post.workspace_id}/visuels/${assetId}.pdf`;
   await media.write(storageKey, bytes);
-  // RÈG-07, au dernier moment : le post a pu partir pendant la composition du PDF.
-  await asUser(db, userId, (trx) => editablePost(trx, userId, postId, now, 'Carrousel créé par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)'));
+  // RÈG-07, au dernier moment : le post a pu partir ou changer pendant la composition du PDF.
+  await asUser(db, userId, (trx) => editablePost(trx, userId, postId, now, 'Carrousel créé par une personne non déléguée : nouvelle validation nécessaire', options.contentStamp));
   await asSystem(db, async (trx) => {
+    const current = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'current_version_id', 'first_comment']).where('id', '=', postId).forUpdate().executeTakeFirstOrThrow();
+    if (!CAROUSEL_STATUSES.includes(current.status)) throw new RefusedError('post_parti', 'Ce post est déjà publié ou en cours de publication.');
+    await assertContentUnchanged(trx, current, options.contentStamp);
     await trx
       .insertInto('media_assets')
       .values({ id: assetId, workspace_id: post.workspace_id, kind: 'rendered', storage_key: storageKey, mime: 'application/pdf', bytes: bytes.length, label: 'Carrousel', uploaded_by: userId, created_at: now })
@@ -86,6 +110,8 @@ export async function makeCarousel(db: Database, media: CarouselMedia, userId: s
       .insertInto('audit_log')
       .values({ org_id: ws.org_id, workspace_id: post.workspace_id, actor_user_id: userId, actor_kind: 'user', action: 'post.carrousel', entity: 'post', entity_id: postId, details: JSON.stringify({ pages: (content.bullets ?? []).length + 1 }), at: now })
       .execute();
+    // Personne n'a encore vu ce carrousel : un post validé ne part pas avec lui sans nouvelle décision.
+    if (current.status === 'valide') await sendBackToValidation(trx, current, NEW_CAROUSEL_REASON, 'visuel', now);
   });
   return assetId;
 }
