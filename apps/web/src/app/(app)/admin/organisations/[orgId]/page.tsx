@@ -5,7 +5,7 @@ import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
 import { requireAdmin } from '../../../../../server/admin.ts';
 import { database } from '../../../../../server/context.ts';
-import { extendTrialAction, openSupportSessionAction, reactivateOrganizationAction, suspendOrganizationAction } from '../../actions.ts';
+import { extendTrialAction, openSupportSessionAction, reactivateOrganizationAction, resetMfaAction, suspendOrganizationAction } from '../../actions.ts';
 
 export const metadata: Metadata = { title: 'Organisation' };
 export const dynamic = 'force-dynamic';
@@ -122,7 +122,21 @@ export default async function OrganizationPage({ params, searchParams }: { param
                 <td>{p.name ?? '—'}</td>
                 <td>{p.roles}</td>
                 <td>{p.lastLoginAt === null ? '—' : date.format(p.lastLoginAt)}</td>
-                <td>{p.mfa ? 'oui' : 'non'}</td>
+                <td>
+                  {p.mfa ? 'oui' : 'non'}
+                  {p.mfa && (
+                    <details>
+                      <summary>Réinitialiser</summary>
+                      <form action={resetMfaAction.bind(null, org.id, p.userId)} className="stack">
+                        <label>
+                          Comment l’identité a été vérifiée
+                          <input name="motif" required minLength={3} maxLength={500} />
+                        </label>
+                        <button type="submit">Retirer la double authentification</button>
+                      </form>
+                    </details>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

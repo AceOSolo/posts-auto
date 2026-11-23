@@ -25,7 +25,7 @@ const MODE_LABELS: Record<BillingMode, string> = {
 const STATUS_LABELS: Record<string, string> = { active: 'actif', past_due: 'paiement en échec', unpaid: 'impayé', canceled: 'résilié', incomplete: 'paiement non abouti' };
 const FEATURE_LABELS: Record<string, string> = {
   canva: 'Visuels avec Canva',
-  sources: 'Veille de sources (flux RSS)',
+  sources: 'Veille de sites et de blogs',
   statistiques: 'Statistiques LinkedIn',
   espaces_illimites: 'Espaces clients illimités',
   rapports: 'Rapport mensuel par client',
@@ -138,7 +138,7 @@ export default async function SubscriptionPage({
         {/* FAC-07 : export pour la refacturation des agences à leurs clients. */}
         {overview.canManage && (
           <p>
-            <a href={`/abonnement/${workspaceId}/export`}>Exporter l’usage par espace et par mois (CSV)</a>
+            <a href={`/abonnement/${workspaceId}/export`}>Exporter l’usage par espace et par mois (Excel)</a>
           </p>
         )}
       </section>
@@ -220,6 +220,9 @@ export default async function SubscriptionPage({
                         </label>
                       )}
                     </fieldset>
+                    <label className="check">
+                      <input type="checkbox" name="cgv" value="oui" required /> J’accepte les <a href="/cgv">conditions de vente</a>.
+                    </label>
                     <button type="submit">{`Souscrire à ${plan.name}`}</button>
                   </form>
                 ) : (
