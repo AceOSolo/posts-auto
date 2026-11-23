@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { database, linkedinCommunityApi } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
@@ -37,7 +38,7 @@ function accountState(account: AccountSummary): { text: string; tone: 'stateOk' 
     return { text: 'Publication à la main : au créneau, le post validé est envoyé par e-mail au titulaire. Le compte reste facturé.', tone: 'stateWarning' };
   }
   if (account.publishMode === 'webhook') {
-    return { text: `Publication par un ancien scénario (${account.webhookHost ?? 'webhook'}). Reprenez la publication dans les options.`, tone: 'stateInfo' };
+    return { text: `Publication par un ancien scénario (${account.webhookHost ?? 'webhook'}). La publication automatique peut le remplacer.`, tone: 'stateInfo' };
   }
   if (account.autoValidate) {
     return { text: 'Pilote automatique : les posts partent sans validation. Seuls ceux qui méritent une relecture restent à valider.', tone: 'stateOk' };
@@ -97,6 +98,34 @@ export default async function AccountsPage({
             const state = accountState(account);
             const canReconnect = account.isMine && account.kind === 'profile';
             const needsReconnect = account.status === 'expired' || account.status === 'expiring' || account.connectionExpiresAt === null;
+            // Une seule action en vue : ce qui débloque le compte, sinon sa personnalisation. Le reste est dans « Options ».
+            const mainAction =
+              canReconnect && needsReconnect
+                ? 'reconnecter'
+                : account.kind === 'page' && needsReconnect && showPages
+                  ? 'reconnecter-page'
+                  : account.kind === 'profile' && !account.isMine && needsReconnect && canManage && account.holderUserId !== null
+                    ? 'demander'
+                    : canManage && account.status === 'paused'
+                      ? 'reprendre-compte'
+                      : account.canDisconnect && account.publishMode !== 'auto'
+                        ? 'reprendre-auto'
+                        : 'fiche';
+            const pauseForm = (
+              <form action={pauseAction.bind(null, workspaceId, account.id)}>
+                <input type="hidden" name="pause" value={account.status === 'paused' ? 'non' : 'oui'} />
+                <SubmitButton {...(mainAction === 'reprendre-compte' ? { className: 'primary' } : {})}>{account.status === 'paused' ? 'Reprendre ce compte' : 'Arrêter ce compte et sa facturation'}</SubmitButton>
+                {account.status !== 'paused' && <p className="hint">Rien n’est plus rédigé ni publié, et le compte n’est plus facturé à partir du mois suivant.</p>}
+              </form>
+            );
+            const publishModeForm = (
+              <form action={publishModeAction.bind(null, workspaceId, account.id)}>
+                <input type="hidden" name="mode" value={account.publishMode === 'auto' ? 'manual' : 'auto'} />
+                <SubmitButton {...(mainAction === 'reprendre-auto' ? { className: 'primary' } : {})}>{account.publishMode === 'auto' ? 'Publier moi-même' : 'Reprendre la publication automatique'}</SubmitButton>
+                {account.publishMode === 'auto' && <p className="hint">Au créneau, le post validé vous est envoyé par e-mail. Le compte reste facturé.</p>}
+              </form>
+            );
+            const ficheLink = <Link href={`/comptes/${workspaceId}/fiche/${account.id}`} {...(mainAction === 'fiche' ? { className: 'button' } : {})}>Personnaliser la voix et le rythme</Link>;
             return (
               <li key={account.id} className={`card ${styles.account}`}>
                 <div className={styles.identity}>
@@ -117,73 +146,64 @@ export default async function AccountsPage({
                   </div>
                 </div>
                 <p className={`${styles.state} ${styles[state.tone]}`}>{state.text}</p>
-                {canReconnect && needsReconnect && (
+                {mainAction === 'reconnecter' && (
                   <Link href={`/comptes/${workspaceId}/connecter`} className="button primary">
                     Reconnecter mon profil
                   </Link>
                 )}
                 {/* Page : une nouvelle connexion renouvelle son accès. */}
-                {account.kind === 'page' && needsReconnect && showPages && (
+                {mainAction === 'reconnecter-page' && (
                   <form action={startPagesConnection.bind(null, workspaceId)}>
-                    <button type="submit" className="primary">
+                    <SubmitButton className="primary" pendingLabel="Connexion…">
                       Reconnecter cette page
-                    </button>
+                    </SubmitButton>
                   </form>
                 )}
                 {/* Profil d'un collègue : lui seul peut le reconnecter. */}
-                {account.kind === 'profile' && !account.isMine && needsReconnect && canManage && account.holderUserId !== null && (
+                {mainAction === 'demander' && (
                   <form action={askReconnectAction.bind(null, workspaceId, account.id)}>
-                    <button type="submit">Lui demander de se reconnecter</button>
+                    <SubmitButton className="primary">Lui demander de se reconnecter</SubmitButton>
                   </form>
                 )}
-                {/* VAL-11 : le titulaire seul peut publier sans validation, sur son propre compte. */}
-                {account.isMine &&
-                  account.publishMode === 'auto' &&
-                  !needsReconnect &&
-                  account.status !== 'paused' &&
-                  (account.autoValidate ? (
-                    <form action={autoValidateAction.bind(null, workspaceId, account.id)}>
-                      <input type="hidden" name="actif" value="non" />
-                      <button type="submit" className={styles.autoOff}>
-                        Revoir mes posts avant publication
-                      </button>
-                    </form>
-                  ) : (
-                    <details className={styles.autoOption}>
-                      <summary>Publier sans me demander</summary>
-                      <form action={autoValidateAction.bind(null, workspaceId, account.id)} className={styles.autoForm}>
-                        <input type="hidden" name="actif" value="oui" />
-                        <p>
-                          Vos posts partiront en votre nom, sans relecture. Restent à valider : les passages à compléter, les sujets tirés d’un article, d’une idée ou d’une demande, et
-                          les posts que vous avez retouchés.
-                        </p>
-                        <label className="check">
-                          <input type="checkbox" name="accord" value="oui" required /> J’accepte que mes posts soient publiés sans ma validation. Je reste responsable de leur contenu.
-                        </label>
-                        <button type="submit" className="primary">
-                          Activer
-                        </button>
-                      </form>
-                    </details>
-                  ))}
-                <div className={styles.footer}>
-                  <Link href={`/comptes/${workspaceId}/fiche/${account.id}`}>Personnaliser la voix et le rythme</Link>
-                </div>
-                <details className={styles.options} open={account.publishMode !== 'auto'}>
+                {mainAction === 'reprendre-compte' && pauseForm}
+                {mainAction === 'reprendre-auto' && publishModeForm}
+                {mainAction === 'fiche' && ficheLink}
+                <details className={styles.options}>
                   <summary>Options</summary>
                   <div className={styles.optionsBody}>
                     <p className="muted">
                       {account.connectionExpiresAt ? `Connexion valable jusqu’au ${dateFormat.format(account.connectionExpiresAt)}.` : 'Aucune connexion active.'}
                     </p>
+                    {mainAction !== 'fiche' && ficheLink}
                     {canReconnect && !needsReconnect && <Link href={`/comptes/${workspaceId}/connecter`}>Reconnecter mon profil</Link>}
+                    {/* VAL-11 : le titulaire seul peut publier sans validation, sur son propre compte. */}
+                    {account.isMine &&
+                      account.publishMode === 'auto' &&
+                      !needsReconnect &&
+                      account.status !== 'paused' &&
+                      (account.autoValidate ? (
+                        <form action={autoValidateAction.bind(null, workspaceId, account.id)}>
+                          <input type="hidden" name="actif" value="non" />
+                          <SubmitButton className={styles.autoOff}>Revoir mes posts avant publication</SubmitButton>
+                        </form>
+                      ) : (
+                        <details className={styles.autoOption}>
+                          <summary>Publier sans me demander</summary>
+                          <form action={autoValidateAction.bind(null, workspaceId, account.id)} className={styles.autoForm}>
+                            <input type="hidden" name="actif" value="oui" />
+                            <p>
+                              Vos posts partiront en votre nom, sans relecture. Restent à valider : les passages à compléter, les sujets tirés d’un article, d’une idée ou d’une demande, et
+                              les posts que vous avez retouchés.
+                            </p>
+                            <label className="check">
+                              <input type="checkbox" name="accord" value="oui" required /> J’accepte que mes posts soient publiés sans ma validation. Je reste responsable de leur contenu.
+                            </label>
+                            <SubmitButton className="primary">Activer</SubmitButton>
+                          </form>
+                        </details>
+                      ))}
                     {/* PUB-09 : en pause, le post validé est envoyé par e-mail au titulaire au créneau. */}
-                    {account.canDisconnect && (
-                      <form action={publishModeAction.bind(null, workspaceId, account.id)}>
-                        <input type="hidden" name="mode" value={account.publishMode === 'auto' ? 'manual' : 'auto'} />
-                        <button type="submit">{account.publishMode === 'auto' ? 'Publier moi-même' : 'Reprendre la publication automatique'}</button>
-                        {account.publishMode === 'auto' && <p className="hint">Au créneau, le post validé vous est envoyé par e-mail. Le compte reste facturé.</p>}
-                      </form>
-                    )}
+                    {account.canDisconnect && mainAction !== 'reprendre-auto' && publishModeForm}
                     {/* ROL-01 : qui peut valider à la place du titulaire. */}
                     {canManage && (
                       <form action={delegatesAction.bind(null, workspaceId, account.id)} className="stack">
@@ -198,23 +218,17 @@ export default async function AccountsPage({
                               </label>
                             ))}
                         </fieldset>
-                        <button type="submit">Enregistrer les délégués</button>
+                        <SubmitButton>Enregistrer les délégués</SubmitButton>
                       </form>
                     )}
                     {/* LNK-07 : ni rédaction ni publication, plus facturé à partir du mois suivant. */}
-                    {canManage && (
-                      <form action={pauseAction.bind(null, workspaceId, account.id)}>
-                        <input type="hidden" name="pause" value={account.status === 'paused' ? 'non' : 'oui'} />
-                        <button type="submit">{account.status === 'paused' ? 'Reprendre ce compte' : 'Arrêter ce compte et sa facturation'}</button>
-                        {account.status !== 'paused' && <p className="hint">Rien n’est plus rédigé ni publié, et le compte n’est plus facturé à partir du mois suivant.</p>}
-                      </form>
-                    )}
+                    {canManage && mainAction !== 'reprendre-compte' && pauseForm}
                     {account.canDisconnect && (
                       <details>
                         <summary>Déconnecter ce compte</summary>
                         <p className="hint">Les posts validés de ce compte repasseront « à valider ». Ses données de connexion seront supprimées.</p>
                         <form action={disconnectAction.bind(null, workspaceId, account.id)}>
-                          <button type="submit">Confirmer la déconnexion</button>
+                          <SubmitButton>Confirmer la déconnexion</SubmitButton>
                         </form>
                       </details>
                     )}
