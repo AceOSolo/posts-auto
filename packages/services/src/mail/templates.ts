@@ -14,6 +14,8 @@ export interface TemplateContext {
   readonly appUrl: string;
   readonly recipientName: string | null;
   readonly timeZone?: string;
+  /** Moment de l'envoi : les échéances se disent par rapport à lui. */
+  readonly now?: Date;
 }
 
 export function escapeHtml(value: string): string {
@@ -23,6 +25,35 @@ export function escapeHtml(value: string): string {
 function when(iso: unknown, timeZone = 'Europe/Paris'): string {
   if (typeof iso !== 'string') return '';
   return new Intl.DateTimeFormat('fr-FR', { timeZone, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+}
+
+/** « 12 h 30 », ou « mardi à 12 h 30 » si ce n'est pas le jour de l'envoi : l'échéance, pas un délai figé. */
+export function deadlineLabel(iso: unknown, timeZone = 'Europe/Paris', now: Date = new Date()): string {
+  if (typeof iso !== 'string') return 'son créneau';
+  const at = new Date(iso);
+  const parts = new Intl.DateTimeFormat('fr-FR', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(at);
+  const hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  const minute = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  const time = minute === '00' ? `${hour} h` : `${hour} h ${minute}`;
+  const dayOf = (d: Date) => new Intl.DateTimeFormat('fr-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  if (dayOf(at) === dayOf(now)) return time;
+  return `${new Intl.DateTimeFormat('fr-FR', { timeZone, weekday: 'long' }).format(at)} à ${time}`;
+}
+
+/** Le motif d'une sortie du circuit, dit simplement. */
+export function abandonReasonText(reason: unknown): string {
+  switch (reason) {
+    case 'evenement_passe':
+      return 'L’événement annoncé par ce post est passé : il ne sera pas publié.';
+    case 'trop_de_replanifications':
+      return 'Il a été reporté plusieurs fois sans être validé : il ne sera pas publié.';
+    case 'plus_de_creneau':
+      return 'Aucun créneau libre n’a été trouvé pour lui : il ne sera pas publié.';
+    case 'compte_deconnecte':
+      return 'Le compte LinkedIn a été déconnecté : il ne sera pas publié.';
+    default:
+      return 'Il ne sera pas publié.';
+  }
 }
 
 const str = (value: unknown, fallback = ''): string => (typeof value === 'string' && value !== '' ? value : fallback);
@@ -116,7 +147,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       const approvalUrl = str(payload['approvalUrl']);
       return compose(
         ctx,
-        hours <= 3 ? `Dernier rappel : un post part dans ${hours} h` : 'Un post attend votre validation',
+        hours <= 3 ? `Dernier rappel : post à valider avant ${deadlineLabel(payload['scheduledAt'], ctx.timeZone, ctx.now)}` : 'Un post attend votre validation',
         [`Le post prévu sur ${account} le ${when(payload['scheduledAt'], ctx.timeZone)} n’est pas encore validé.`, 'Sans validation, il sera décalé au jour suivant, à la même heure.'],
         approvalUrl ? [{ label: 'Valider maintenant', url: approvalUrl }, { label: 'Voir et corriger', url: postAction.url }] : postAction,
         footer,
@@ -135,9 +166,56 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
     case 'publication_erreur':
       return compose(
         ctx,
-        payload['uncertain'] === true ? 'Publication incertaine : vérification nécessaire' : 'Un post n’a pas pu être publié',
+        payload['uncertain'] === true
+          ? 'Publication incertaine : vérification nécessaire'
+          : payload['resumes'] === true
+            ? 'Un post est retardé : il repartira seul'
+            : 'Un post n’a pas pu être publié',
         [str(payload['message'], 'La publication a échoué.')],
         postAction,
+        footer,
+      );
+    case 'post_abandonne':
+      return compose(
+        ctx,
+        payload['validated'] === true ? `Un post validé de ${account} ne partira pas` : `Un post de ${account} est sorti du circuit`,
+        [abandonReasonText(payload['reason'])],
+        postAction,
+        footer,
+      );
+    case 'post_replanifie': {
+      // Un déplacement dans la semaine reste une notification de l'application.
+      if (payload['late'] !== true && payload['movedToAnotherWeek'] !== true) return null;
+      return compose(
+        ctx,
+        payload['late'] === true ? `Un post validé de ${account} part à un nouveau créneau` : `Un post de ${account} passe à la semaine suivante`,
+        [
+          payload['late'] === true
+            ? `Il n’a pas pu partir à l’heure prévue. Nouveau départ : ${when(payload['to'], ctx.timeZone)}.`
+            : `Faute de validation, il est décalé au ${when(payload['to'], ctx.timeZone)}.`,
+        ],
+        postAction,
+        footer,
+      );
+    }
+    case 'post_a_revalider':
+      return compose(
+        ctx,
+        `Un post de ${account} attend de nouveau votre validation`,
+        [
+          payload['cause'] === 'marqueur'
+            ? 'Ce post validé contient un passage à compléter : il ne partira pas tant qu’il n’est pas complété et validé.'
+            : 'Ce post validé a été modifié par une autre personne : relisez-le et validez-le pour qu’il parte.',
+        ],
+        postAction,
+        footer,
+      );
+    case 'commentaire_echec':
+      return compose(
+        ctx,
+        `Le premier commentaire d’un post de ${account} n’est pas parti`,
+        ['Le post est bien en ligne, mais son premier commentaire n’a pas pu être publié. Ajoutez-le à la main sous le post :', '———', ...str(payload['comment']).split(/\n{2,}/), '———'],
+        str(payload['url']) ? [{ label: 'Ouvrir le post sur LinkedIn', url: str(payload['url']) }, postAction] : postAction,
         footer,
       );
     case 'connexion_expire_bientot':
@@ -190,6 +268,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
     case 'publication_manuelle': {
       // PUB-09 : le texte à copier, les images en pièces jointes (ajoutées à l'envoi).
       const images = Number(payload['images']) || 0;
+      const comment = str(payload['firstComment']);
       return compose(
         ctx,
         `À publier maintenant sur ${account}`,
@@ -198,6 +277,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
           '———',
           ...str(payload['body']).split(/\n{2,}/),
           '———',
+          ...(comment === '' ? [] : ['Ajoutez ensuite ce premier commentaire sous le post :', ...comment.split(/\n{2,}/), '———']),
           'Une fois publié, vous pouvez ajouter le lien du post LinkedIn sur sa page, pour le suivi.',
         ],
         postAction,
@@ -259,6 +339,6 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       );
     }
     default:
-      return null; // ex. « post_publie », « post_replanifie » : notifications dans l'application seulement
+      return null; // ex. « post_publie » : notification dans l'application seulement
   }
 }

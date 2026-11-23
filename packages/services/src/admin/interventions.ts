@@ -257,7 +257,7 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
     if (!result.ok) throw new RefusedError('publication_plus_en_erreur', 'Ce post n’est plus en erreur.');
     await trx
       .updateTable('posts')
-      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null })
+      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null, publish_resume_until: null })
       .where('id', '=', post.id)
       .execute();
     await trx

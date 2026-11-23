@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import { onTextEdited } from '@posts-auto/core';
 import { type Database, type Tx, asUser } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { type Access, canEditPost, loadAccess } from '../access.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
@@ -30,6 +31,22 @@ interface EditablePost {
   readonly status: Parameters<typeof onTextEdited>[0]['status'];
 }
 
+/** Issue de la dernière tentative d'envoi ; « unknown » : le post existe peut-être sur LinkedIn. */
+export async function lastAttemptOutcome(trx: Tx, postId: string): Promise<string | null> {
+  const last = await trx.selectFrom('publish_attempts').select('outcome').where('post_id', '=', postId).orderBy('attempt', 'desc').limit(1).executeTakeFirst();
+  return last?.outcome ?? null;
+}
+
+/**
+ * PUB-03 : renvoyer en validation un post à l'issue incertaine le ferait repartir sans que
+ * personne n'ait vérifié LinkedIn : il faut d'abord dire s'il est en ligne ou non.
+ */
+export async function refuseReviewWhileUncertain(trx: Tx, postId: string): Promise<void> {
+  if ((await lastAttemptOutcome(trx, postId)) === 'unknown') {
+    throw new RefusedError('publication_a_verifier', 'Vérifiez d’abord sur LinkedIn si ce post est en ligne.');
+  }
+}
+
 /** Charge le post, vérifie le droit de le modifier, applique RÈG-07 si besoin (photos et visuels). */
 export async function editablePost(
   trx: Tx,
@@ -45,6 +62,7 @@ export async function editablePost(
   const edit = onTextEdited({ status: post.status, hasBlockingMarkers: false }, access.actor, now);
   if (!edit.allowed) throw new RefusedError('not_editable', 'Ce post ne peut plus être modifié ici (déjà parti ou sorti du circuit).');
   if (edit.statusChange !== null) {
+    if (post.status === 'erreur') await refuseReviewWhileUncertain(trx, post.id);
     await trx.updateTable('posts').set({ status: edit.statusChange.to }).where('id', '=', post.id).execute();
     await trx
       .insertInto('post_status_history')
@@ -59,6 +77,7 @@ export async function editablePost(
         at: now,
       })
       .execute();
+    if (edit.statusChange.to === 'a_valider') await sql`select app.notify_back_to_validation(${post.id}::uuid, 'modification')`.execute(trx);
   }
   return { post, access };
 }
@@ -83,6 +102,15 @@ export async function addPostPhotos(db: Database, media: MediaWriter, userId: st
   return asUser(db, userId, async (trx) => {
     const { post } = await editablePost(trx, userId, postId, now);
     const existing = await photosOf(trx, post.id);
+    // VIS-10 : LinkedIn publie soit un document, soit des images : la photo ne partirait pas.
+    const carousel = await trx
+      .selectFrom('post_media as pm')
+      .innerJoin('media_assets as m', 'm.id', 'pm.asset_id')
+      .select('pm.id')
+      .where('pm.post_id', '=', post.id)
+      .where('m.mime', '=', 'application/pdf')
+      .executeTakeFirst();
+    if (carousel !== undefined) throw new RefusedError('photo_sur_carrousel', 'Ce post est un carrousel PDF : retirez-le pour ajouter des photos.');
     if (existing.length + checked.length > MAX_PHOTOS_PER_POST) {
       throw new RefusedError('too_many_images', `Au plus ${MAX_PHOTOS_PER_POST} photos par post.`);
     }

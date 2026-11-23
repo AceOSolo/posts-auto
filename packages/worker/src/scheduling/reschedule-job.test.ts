@@ -7,6 +7,7 @@ import {
   createUser,
   openTestDatabase,
 } from '@posts-auto/db/testing';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { describeSlot, runRescheduleTick } from './reschedule-job.ts';
 
@@ -86,6 +87,55 @@ describe('replanification des posts non validés (RÈG-08 à RÈG-11)', () => {
     const report = await runRescheduleTick({ db, clock: () => minutes(61) });
     expect(report.moved).not.toContain(validated);
     expect(report.moved).not.toContain(future);
+  });
+
+  it('abandon et changement de semaine : e-mail et application, au titulaire et à la déléguée (A2-14)', async () => {
+    const s = await scene();
+    const delegate = await createUser(db, 'deleguee');
+    await asSystem(db, (trx) => trx.insertInto('account_delegates').values({ account_id: s.accountId, workspace_id: s.workspaceId, user_id: delegate }).execute());
+    const friday = await createPost(db, s.workspaceId, s.accountId, { scheduled_at: new Date('2026-11-20T11:00:00Z') });
+    await runRescheduleTick({ db, clock: () => new Date('2026-11-20T12:30:00Z') });
+    const worn = await createPost(db, s.workspaceId, s.accountId, { scheduled_at: new Date('2026-11-24T11:00:00Z'), reschedule_count: 5 });
+    await runRescheduleTick({ db, clock: () => new Date('2026-11-24T12:30:00Z') });
+    const sent = (postId: string, kind: string) =>
+      asSystem(db, (trx) => trx.selectFrom('notifications').select(['user_id', 'channel']).where('kind', '=', kind).where(sql<string>`payload ->> 'postId'`, '=', postId).execute());
+    for (const rows of [await sent(friday, 'post_replanifie'), await sent(worn, 'post_abandonne')]) {
+      expect(new Set(rows.map((r) => r.user_id))).toEqual(new Set([s.holderId, delegate]));
+      expect(new Set(rows.map((r) => r.channel))).toEqual(new Set(['email', 'in_app']));
+    }
+  });
+
+  it('un report dans la semaine reste une notification de l’application', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { scheduled_at: NOON });
+    await runRescheduleTick({ db, clock: () => minutes(61) });
+    const rows = await asSystem(db, (trx) => trx.selectFrom('notifications').select('channel').where('kind', '=', 'post_replanifie').where(sql<string>`payload ->> 'postId'`, '=', postId).execute());
+    expect(rows.map((r) => r.channel)).toEqual(['in_app']);
+  });
+
+  it('suspension, impayé ou compte en pause : aucun report, le post n’est pas abandonné (A2-15)', async () => {
+    const suspended = await scene();
+    await asSystem(db, async (trx) => {
+      const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', suspended.workspaceId).executeTakeFirstOrThrow();
+      await trx.insertInto('org_suspensions').values({ org_id: ws.org_id, reason: 'Contrôle', suspended_at: NOON }).execute();
+    });
+    const held = await createPost(db, suspended.workspaceId, suspended.accountId, { scheduled_at: NOON, reschedule_count: 5 });
+    const unpaid = await scene();
+    await asSystem(db, async (trx) => {
+      const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', unpaid.workspaceId).executeTakeFirstOrThrow();
+      await trx.updateTable('organizations').set({ status: 'suspended' }).where('id', '=', ws.org_id).execute();
+    });
+    const heldUnpaid = await createPost(db, unpaid.workspaceId, unpaid.accountId, { scheduled_at: NOON, reschedule_count: 5 });
+    const paused = await scene();
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'paused' }).where('id', '=', paused.accountId).execute());
+    const heldPaused = await createPost(db, paused.workspaceId, paused.accountId, { scheduled_at: NOON, reschedule_count: 5 });
+
+    const report = await runRescheduleTick({ db, clock: () => minutes(61) });
+    for (const postId of [held, heldUnpaid, heldPaused]) {
+      expect(report.abandoned).not.toContain(postId);
+      expect(report.moved).not.toContain(postId);
+      expect(await row(postId)).toMatchObject({ status: 'a_valider', reschedule_count: 5 });
+    }
   });
 
   it('formate un créneau en français dans le fuseau de l’espace', () => {

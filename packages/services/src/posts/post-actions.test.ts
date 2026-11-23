@@ -10,7 +10,11 @@ import {
 } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
-import { decidePost, editPostText, reschedulePost, retryPublication, withdrawPost } from './post-actions.ts';
+import { sql } from 'kysely';
+import { contentStamp } from './content-stamp.ts';
+import { declarePublished, decidePost, editPostText, reschedulePost, retryPublication, withdrawPost } from './post-actions.ts';
+import { MAX_PHOTOS_PER_POST, addPostPhotos } from './post-media.ts';
+import { getPostDetail, listMyPosts, publicationSuspensions } from './post-queries.ts';
 
 let db: Database;
 let workspaceId: string;
@@ -54,6 +58,193 @@ async function newPost(values: Parameters<typeof createPost>[3] = {}) {
 }
 
 const row = (id: string) => asSystem(db, (trx) => trx.selectFrom('posts').selectAll().where('id', '=', id).executeTakeFirstOrThrow());
+
+const PNG = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+const noMedia = { write: async () => {} };
+const reviewAlerts = (postId: string) =>
+  asSystem(db, (trx) =>
+    trx.selectFrom('notifications').select(['user_id', 'channel']).where('kind', '=', 'post_a_revalider').where(sql<string>`payload ->> 'postId'`, '=', postId).execute(),
+  );
+
+describe('on ne valide que la version affichée (A2-03, A2-20)', () => {
+  it('le texte a changé depuis l’affichage : validation refusée, rien ne part', async () => {
+    const postId = await newPost({ body: 'Texte A' });
+    const shown = await getPostDetail(db, people.holder, postId, NOW);
+    await editPostText(db, people.editor, postId, 'Texte B', NOW);
+    await expect(decidePost(db, people.holder, postId, { type: 'validate', contentStamp: shown.contentStamp }, NOW)).rejects.toMatchObject({ code: 'contenu_change' });
+    expect((await row(postId)).status).toBe('a_valider');
+
+    const reread = await getPostDetail(db, people.holder, postId, NOW);
+    await decidePost(db, people.holder, postId, { type: 'validate', contentStamp: reread.contentStamp }, NOW);
+    expect((await row(postId)).status).toBe('valide');
+  });
+
+  it('une photo ou un commentaire changés après l’affichage bloquent aussi la validation', async () => {
+    const postId = await newPost();
+    const shown = await getPostDetail(db, people.holder, postId, NOW);
+    await addPostPhotos(db, noMedia, people.editor, postId, [{ bytes: PNG, mime: 'image/png' }], NOW);
+    await expect(decidePost(db, people.holder, postId, { type: 'validate', contentStamp: shown.contentStamp }, NOW)).rejects.toMatchObject({ code: 'contenu_change' });
+  });
+
+  it('la liste et le détail donnent la même empreinte, stable tant que rien ne change', async () => {
+    const postId = await newPost({ first_comment: 'Lien' });
+    const detail = await getPostDetail(db, people.holder, postId, NOW);
+    const card = (await listMyPosts(db, people.holder, NOW)).find((post) => post.id === postId);
+    expect(card?.contentStamp).toBe(detail.contentStamp);
+    expect(card?.firstComment).toBe('Lien');
+    expect(contentStamp({ versionId: 'v', firstComment: null, media: [] })).not.toBe(contentStamp({ versionId: 'v', firstComment: 'x', media: [] }));
+  });
+
+  it('double clic : le second réussit sans seconde transition', async () => {
+    const postId = await newPost();
+    const { contentStamp: stamp } = await getPostDetail(db, people.holder, postId, NOW);
+    await decidePost(db, people.holder, postId, { type: 'validate', contentStamp: stamp }, NOW);
+    expect(await decidePost(db, people.holder, postId, { type: 'validate', contentStamp: stamp }, new Date(NOW.getTime() + 1500))).toMatchObject({ status: 'valide' });
+    const history = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select('id').where('post_id', '=', postId).where('to_status', '=', 'valide').execute());
+    expect(history).toHaveLength(1);
+  });
+
+  it('une validation plus ancienne ou d’une autre personne n’est pas un double clic', async () => {
+    const postId = await newPost();
+    await decidePost(db, people.holder, postId, { type: 'validate' }, NOW);
+    await expect(decidePost(db, people.delegate, postId, { type: 'validate' }, NOW)).rejects.toMatchObject({ code: 'transition_not_allowed' });
+    await expect(decidePost(db, people.holder, postId, { type: 'validate' }, new Date(NOW.getTime() + 120_000))).rejects.toMatchObject({ code: 'transition_not_allowed' });
+  });
+});
+
+describe('retour en validation annoncé (A2-12, A2-13)', () => {
+  it('un post validé corrigé par la communication : titulaire et déléguée prévenus, rappels réarmés', async () => {
+    const postId = await newPost({ status: 'valide', reminders_sent: ['3h@x'] });
+    await editPostText(db, people.editor, postId, 'Nouveau texte', NOW);
+    expect(await row(postId)).toMatchObject({ status: 'a_valider', reminders_sent: [] });
+    const alerts = await reviewAlerts(postId);
+    expect(new Set(alerts.map((a) => a.user_id))).toEqual(new Set([people.holder, people.delegate]));
+    expect(new Set(alerts.map((a) => a.channel))).toEqual(new Set(['email', 'in_app']));
+  });
+
+  it('une photo modifiée par la communication : même alerte', async () => {
+    const postId = await newPost({ status: 'valide' });
+    await addPostPhotos(db, noMedia, people.editor, postId, [{ bytes: PNG, mime: 'image/png' }], NOW);
+    expect((await row(postId)).status).toBe('a_valider');
+    expect((await reviewAlerts(postId)).length).toBe(4);
+  });
+
+  it('le titulaire laisse un marqueur dans un post validé : retour en validation dès l’enregistrement', async () => {
+    const postId = await newPost({ status: 'valide' });
+    const outcome = await editPostText(db, people.holder, postId, 'Le [À VÉRIFIER : chiffre]', NOW);
+    expect(outcome).toMatchObject({ status: 'a_valider', hasBlockingMarkers: true });
+    // L'auteur de la correction n'est pas alerté de son propre geste.
+    expect(new Set((await reviewAlerts(postId)).map((a) => a.user_id))).toEqual(new Set([people.delegate]));
+  });
+
+  it('le titulaire corrige sans marqueur : le post reste validé, personne n’est dérangé', async () => {
+    const postId = await newPost({ status: 'valide' });
+    await editPostText(db, people.holder, postId, 'Une correction', NOW);
+    expect((await row(postId)).status).toBe('valide');
+    expect(await reviewAlerts(postId)).toEqual([]);
+  });
+});
+
+describe('issue incertaine : aucun doublon en un clic (A2-05)', () => {
+  async function uncertainPost(values: Parameters<typeof createPost>[3] = {}) {
+    const postId = await newPost({ status: 'erreur', last_error: 'Publication incertaine', ...values });
+    await asSystem(db, (trx) =>
+      trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: NOW, finished_at: NOW, outcome: 'unknown' }).execute(),
+    );
+    return postId;
+  }
+
+  it('republier exige de confirmer que le post n’est pas en ligne', async () => {
+    const postId = await uncertainPost();
+    expect((await getPostDetail(db, people.holder, postId, NOW)).uncertain).toBe(true);
+    await expect(retryPublication(db, people.holder, postId, NOW)).rejects.toMatchObject({ code: 'confirmation_republication' });
+    expect((await row(postId)).status).toBe('erreur');
+    expect(await retryPublication(db, people.holder, postId, NOW, { confirmedAbsent: true })).toBe('en_publication');
+  });
+
+  it('« Il est bien en ligne » : publié avec le lien, sans nouvel envoi', async () => {
+    const postId = await uncertainPost({ first_comment: 'Le lien du guide' });
+    const url = 'https://www.linkedin.com/feed/update/urn:li:share:123';
+    expect(await declarePublished(db, people.holder, postId, `${url}?utm=1`, NOW)).toBe('publie');
+    expect(await row(postId)).toMatchObject({
+      status: 'publie',
+      published_declared: true,
+      published_manually: true,
+      external_post_url: url,
+      next_publish_attempt_at: null,
+      last_error: null,
+      first_comment_status: 'skipped',
+    });
+    const detail = await getPostDetail(db, people.holder, postId, NOW);
+    expect(detail).toMatchObject({ publishedDeclared: true, uncertain: false, url });
+  });
+
+  it('le lien est facultatif et peut être refusé s’il n’est pas un lien LinkedIn', async () => {
+    const postId = await uncertainPost();
+    await expect(declarePublished(db, people.holder, postId, 'https://exemple.fr/x', NOW)).rejects.toMatchObject({ code: 'lien_linkedin_invalide' });
+    await declarePublished(db, people.holder, postId, '', NOW);
+    expect(await row(postId)).toMatchObject({ status: 'publie', external_post_url: null });
+  });
+
+  it('un échec certain ne peut pas être déclaré en ligne, et se relance sans confirmation', async () => {
+    const postId = await newPost({ status: 'erreur' });
+    await asSystem(db, (trx) =>
+      trx.insertInto('publish_attempts').values({ workspace_id: workspaceId, post_id: postId, attempt: 1, idempotency_key: `${postId}:1`, started_at: NOW, finished_at: NOW, outcome: 'not_created' }).execute(),
+    );
+    await expect(declarePublished(db, people.holder, postId, '', NOW)).rejects.toMatchObject({ code: 'pas_incertain' });
+    expect(await retryPublication(db, people.holder, postId, NOW)).toBe('en_publication');
+  });
+
+  it('une correction ne peut pas le renvoyer en validation avant la vérification sur LinkedIn', async () => {
+    const postId = await uncertainPost();
+    await expect(editPostText(db, people.editor, postId, 'Autre texte', NOW)).rejects.toMatchObject({ code: 'publication_a_verifier' });
+    await expect(addPostPhotos(db, noMedia, people.editor, postId, [{ bytes: PNG, mime: 'image/png' }], NOW)).rejects.toMatchObject({ code: 'publication_a_verifier' });
+    expect((await row(postId)).status).toBe('erreur');
+  });
+
+  it('un lecteur ne peut pas déclarer un post en ligne', async () => {
+    const postId = await uncertainPost();
+    await expect(declarePublished(db, people.viewer, postId, '', NOW)).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('ce qui retient un post se dit à l’écran (A2-11, A5-11)', () => {
+  it('compte en pause : aucune heure de départ annoncée', async () => {
+    const paused = await createAccount(db, workspaceId, { holder_user_id: people.holder, display_name: 'Pause', status: 'paused' });
+    const postId = await createPost(db, workspaceId, paused, { status: 'valide', scheduled_at: new Date('2027-03-02T11:00:00Z') });
+    const detail = await getPostDetail(db, people.holder, postId, NOW);
+    expect(detail.departure).toBe('En attente : compte en pause');
+    expect(detail.publicationBlock).toBe('compte_en_pause');
+  });
+
+  it('impayé à J+14 : phrase de départ remplacée et bandeau pour tous, lien de règlement pour le propriétaire', async () => {
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const member = await createUser(db, 'salarie');
+    await addMember(db, ws, member, 'contributor');
+    const account = await createAccount(db, ws, { holder_user_id: member });
+    const postId = await createPost(db, ws, account, { status: 'valide', scheduled_at: TUESDAY_NOON });
+    await asSystem(db, (trx) => trx.updateTable('organizations').set({ status: 'suspended' }).where('id', '=', org.orgId).execute());
+
+    expect((await getPostDetail(db, member, postId, NOW)).departure).toBe('En attente : publication suspendue jusqu’au règlement');
+    expect(await publicationSuspensions(db, member, NOW)).toEqual([expect.objectContaining({ orgId: org.orgId, cause: 'paiement', canPay: false })]);
+    const owner = await asSystem(db, (trx) => trx.selectFrom('org_members').select('user_id').where('org_id', '=', org.orgId).where('role', '=', 'owner').executeTakeFirstOrThrow());
+    expect(await publicationSuspensions(db, owner.user_id, NOW)).toEqual([expect.objectContaining({ cause: 'paiement', canPay: true })]);
+    expect(await publicationSuspensions(db, people.holder, NOW)).toEqual([]);
+  });
+});
+
+describe('photo sur un carrousel (A2-19)', () => {
+  it('refuse l’ajout : la photo ne partirait pas', async () => {
+    const postId = await newPost();
+    await asSystem(db, async (trx) => {
+      const asset = await trx.insertInto('media_assets').values({ workspace_id: workspaceId, kind: 'rendered', storage_key: `${workspaceId}/c-${postId}.pdf`, mime: 'application/pdf' }).returning('id').executeTakeFirstOrThrow();
+      await trx.insertInto('post_media').values({ workspace_id: workspaceId, post_id: postId, asset_id: asset.id, position: 1 }).execute();
+    });
+    await expect(addPostPhotos(db, noMedia, people.holder, postId, [{ bytes: PNG, mime: 'image/png' }], NOW)).rejects.toMatchObject({ code: 'photo_sur_carrousel' });
+    expect(MAX_PHOTOS_PER_POST).toBe(9);
+  });
+});
 
 describe('décision du titulaire ou de son délégué (VAL-02, ROL-01)', () => {
   it('le titulaire valide : décision enregistrée, historique et journal d’audit', async () => {

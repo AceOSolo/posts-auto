@@ -116,6 +116,10 @@ export type PostCommand =
   | { readonly type: 'markFailed'; readonly message: string }
   /** PUB-04 : bouton « réessayer ». */
   | { readonly type: 'retry' }
+  /** PUB-04 : nouvel essai automatique après une panne, quand le post n'a sûrement pas été créé. */
+  | { readonly type: 'autoRetry' }
+  /** PUB-03 : issue incertaine, une personne a vérifié que le post est bien en ligne. */
+  | { readonly type: 'confirmPublished' }
   /** Après une erreur, remettre le post en validation (ex. pour corriger le texte). */
   | { readonly type: 'backToReview' }
   /** Une reprise ou un autre post prend sa place (GEN-03, GEN-07). */
@@ -150,6 +154,8 @@ export const TRANSITIONS: Readonly<Record<PostCommandType, TransitionRule>> = {
   markPublished: { from: ['en_publication'], to: 'publie', by: ['system'] },
   markFailed: { from: ['en_publication'], to: 'erreur', by: ['system'] },
   retry: { from: ['erreur'], to: 'en_publication', by: ['decider', 'manager'] },
+  autoRetry: { from: ['erreur'], to: 'en_publication', by: ['system'] },
+  confirmPublished: { from: ['erreur'], to: 'publie', by: ['decider', 'manager'] },
   backToReview: { from: ['erreur'], to: 'a_valider', by: ['decider', 'manager'] },
   replace: { from: ['a_valider', 'modif', 'refuse'], to: 'remplace', by: ['system'] },
   abandon: {
@@ -223,6 +229,7 @@ function guard(post: PostSnapshot, command: PostCommand): CommandError | null {
     case 'validate':
     case 'autoValidate':
     case 'retry':
+    case 'autoRetry':
       return post.hasBlockingMarkers ? 'blocking_markers' : null;
     case 'requestChanges':
       return nonEmpty(command.note) ? null : 'note_required';
@@ -242,6 +249,10 @@ function reasonOf(command: PostCommand): string | null {
   switch (command.type) {
     case 'autoValidate':
       return AUTO_VALIDATION_REASON;
+    case 'autoRetry':
+      return 'Nouvel essai automatique après une panne de LinkedIn';
+    case 'confirmPublished':
+      return 'Déclaré en ligne après vérification sur LinkedIn';
     case 'requestChanges':
       return command.note.trim();
     case 'refuse':
@@ -329,10 +340,25 @@ export type TextEditOutcome =
  * RÈG-07 : un post validé puis corrigé reste validé si la correction vient du
  * titulaire ou d'un délégué ; sinon il repasse « à valider ». De même pour un post en
  * erreur : sa relance publierait un texte que le titulaire n'a pas vu.
+ * RÈG-05 : un post validé dont le nouveau texte porte un marqueur ne peut pas partir : il
+ * repasse « à valider » dès l'enregistrement, quel que soit l'auteur de la correction.
  * Le droit de corriger (rôle éditeur, admin, titulaire) est vérifié en amont.
  */
-export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date): TextEditOutcome {
+export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newTextHasMarkers = false): TextEditOutcome {
   if (!EDITABLE_STATUSES.has(post.status)) return { allowed: false };
+
+  if (post.status === 'valide' && newTextHasMarkers) {
+    return {
+      allowed: true,
+      statusChange: {
+        from: post.status,
+        to: 'a_valider',
+        actor,
+        at,
+        reason: 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] ajouté : nouvelle validation nécessaire (RÈG-05)',
+      },
+    };
+  }
 
   const editedByOutsider = actor.kind === 'user' && actor.accountRelation === 'none';
   if ((post.status === 'valide' || post.status === 'erreur') && editedByOutsider) {

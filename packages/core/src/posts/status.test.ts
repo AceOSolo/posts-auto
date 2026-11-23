@@ -32,6 +32,8 @@ const SAMPLE_COMMANDS: Record<PostCommand['type'], PostCommand> = {
   markPublished: { type: 'markPublished' },
   markFailed: { type: 'markFailed', message: 'HTTP 500' },
   retry: { type: 'retry' },
+  autoRetry: { type: 'autoRetry' },
+  confirmPublished: { type: 'confirmPublished' },
   backToReview: { type: 'backToReview' },
   replace: { type: 'replace' },
   abandon: { type: 'abandon', reason: 'manuel' },
@@ -237,6 +239,16 @@ describe('correction du texte (RÈG-07, VAL-08)', () => {
     expect(onTextEdited(post('erreur'), editor, at)).toMatchObject({ allowed: true, statusChange: { from: 'erreur', to: 'a_valider', actor: editor } });
     expect(onTextEdited(post('erreur'), holder, at)).toEqual({ allowed: true, statusChange: null });
     expect(onTextEdited(post('erreur'), delegate, at)).toEqual({ allowed: true, statusChange: null });
+  });
+
+  it('un marqueur ajouté à un post validé le renvoie en validation, même par le titulaire (A2-12)', () => {
+    for (const actor of [holder, delegate, editor]) {
+      expect(onTextEdited(post('valide'), actor, at, true)).toMatchObject({
+        allowed: true,
+        statusChange: { from: 'valide', to: 'a_valider', reason: expect.stringContaining('Marqueur') },
+      });
+    }
+    expect(onTextEdited(post('valide'), holder, at, false)).toEqual({ allowed: true, statusChange: null });
   });
 
   it('ne change rien au statut quand le post n’était pas encore validé', () => {

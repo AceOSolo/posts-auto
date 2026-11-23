@@ -8,6 +8,7 @@ import { PageHeader } from '../../../../components/page-header.tsx';
 import decision from '../../../../components/post-decision.module.css';
 import { PostPreview } from '../../../../components/post-preview.tsx';
 import { STATUS_LABELS, StatusBadge } from '../../../../components/status-badge.tsx';
+import { SubmitOnce } from '../../../../components/submit-once.tsx';
 import { database } from '../../../../server/context.ts';
 import { logDeniedAccess } from '../../../../server/security-log.ts';
 import { requireUserId } from '../../../../server/session.ts';
@@ -16,6 +17,7 @@ import {
   applyHookAction,
   assistAction,
   completeMarkersAction,
+  declarePublishedAction,
   editTextAction,
   hooksAction,
   movePhotoAction,
@@ -110,6 +112,9 @@ export default async function PostPage({
   const modifyOpen = canModify && (query['action'] === 'modifier' || (post.hasBlockingMarkers && post.actions.canEdit && questions.length === 0));
   const refuseOpen = can.has('refuse') && query['action'] === 'refuser';
   const dateOpen = post.actions.canReschedule && query['action'] === 'date';
+  // PUB-03 : issue incertaine : republier est un choix explicite, confirmé sur un second écran.
+  const republishOpen = post.uncertain && can.has('retry') && query['action'] === 'republier';
+  const carousel = post.media.some((item) => item.isDocument);
   const hooks = post.actions.canEdit && post.status === 'a_valider' ? await pendingHooks(database(), userId, post.id, now) : [];
 
   // Les posts qui attendent encore une décision, pour enchaîner sans repasser par la liste.
@@ -185,7 +190,7 @@ export default async function PostPage({
 
       <div className={styles.layout}>
         <div className={styles.post}>
-          <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} expanded />
+          <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} firstComment={post.firstComment} expanded />
           <p className="origin">
             Origine : <strong>{post.origin.label}</strong>
             {post.origin.detail && <> · {post.origin.href ? <Link href={post.origin.href}>{post.origin.detail}</Link> : post.origin.detail}</>}
@@ -242,7 +247,14 @@ export default async function PostPage({
             </p>
           )}
           {/* PUB-09 : post envoyé par e-mail pour publication manuelle. */}
-          {post.publishedManually && <p className="hint">Envoyé par e-mail au titulaire pour publication manuelle.</p>}
+          {post.publishedManually && !post.publishedDeclared && post.status === 'publie' && <p className="hint">Envoyé par e-mail au titulaire pour publication manuelle.</p>}
+          {post.publishedDeclared && <p className="hint">Déclaré en ligne après vérification sur LinkedIn.</p>}
+          {post.status === 'publie' && (post.firstCommentStatus === 'failed' || post.firstCommentStatus === 'skipped') && post.firstComment !== null && (
+            <div className="flash error">
+              <p>Le premier commentaire n’est pas parti. Ajoutez-le à la main sous le post :</p>
+              <p className="pre">{post.firstComment}</p>
+            </div>
+          )}
           {post.canSetManualUrl && post.url === null && (
             <form action={setManualUrlAction.bind(null, post.id)} className="stack">
               <label htmlFor="lien">Lien du post publié sur LinkedIn</label>
@@ -268,14 +280,14 @@ export default async function PostPage({
             <div className={`${decision.bar} ${decision.stacked}`}>
               {can.has('validate') && (
                 <form action={validateAction.bind(null, post.id)}>
-                  <button
-                    type="submit"
+                  <input type="hidden" name="contenu" value={post.contentStamp} />
+                  <SubmitOnce
                     className={`primary ${decision.action} ${decision.validate}`}
                     disabled={post.hasBlockingMarkers}
                     {...(post.hasBlockingMarkers ? { 'aria-describedby': 'markers-hint' } : {})}
                   >
                     Valider
-                  </button>
+                  </SubmitOnce>
                 </form>
               )}
               {canModify && (
@@ -328,11 +340,34 @@ export default async function PostPage({
             </div>
           )}
 
-          {can.has('retry') && (
+          {post.uncertain && can.has('confirmPublished') && (
+            <form action={declarePublishedAction.bind(null, post.id)} className="stack">
+              <label htmlFor="lien-en-ligne">Lien du post sur LinkedIn (facultatif)</label>
+              <input id="lien-en-ligne" name="lien" type="url" inputMode="url" placeholder="https://www.linkedin.com/posts/…" />
+              <SubmitOnce className="primary">Il est bien en ligne</SubmitOnce>
+            </form>
+          )}
+          {post.uncertain && can.has('retry') && !republishOpen && (
+            <Link href={`/posts/${post.id}?action=republier#decision`} className="button">
+              Il n’y est pas, republier
+            </Link>
+          )}
+          {republishOpen && (
+            <div className={decision.panel}>
+              <h3>Republier ce post ?</h3>
+              <p>S’il est déjà sur LinkedIn, il y sera en double. Confirmez seulement après avoir vérifié votre fil.</p>
+              <form action={retryAction.bind(null, post.id)}>
+                <input type="hidden" name="absent" value="oui" />
+                <SubmitOnce className="primary">Je confirme : il n’y est pas, republier</SubmitOnce>
+              </form>
+              <Link href={`/posts/${post.id}#decision`} className={decision.close}>
+                Annuler
+              </Link>
+            </div>
+          )}
+          {!post.uncertain && can.has('retry') && (
             <form action={retryAction.bind(null, post.id)}>
-              <button type="submit" className="primary">
-                Réessayer la publication
-              </button>
+              <SubmitOnce className="primary">Réessayer la publication</SubmitOnce>
             </form>
           )}
           {can.has('withdraw') && (
@@ -341,7 +376,7 @@ export default async function PostPage({
             </form>
           )}
           {nextAfterDecision !== undefined && (
-            <Link href={`/posts/${nextAfterDecision.id}`} className="button primary">
+            <Link href={`/posts/${nextAfterDecision.id}`} className={post.uncertain ? 'button' : 'button primary'}>
               Post suivant
             </Link>
           )}
@@ -477,7 +512,8 @@ export default async function PostPage({
                   ))}
                 </ol>
               )}
-              {post.media.length < 9 && (
+              {carousel && <p className="hint">Ce post est un carrousel PDF : retirez-le pour ajouter des photos.</p>}
+              {post.media.length < 9 && !carousel && (
                 <form action={addPhotosAction.bind(null, post.id)} className="stack">
                   <label htmlFor="photos">Ajouter des photos (JPG, PNG ou GIF, 10 Mo au plus chacune)</label>
                   <input id="photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif" multiple required />
@@ -493,6 +529,7 @@ export default async function PostPage({
               <summary>Premier commentaire</summary>
               {post.firstCommentStatus === 'posted' && <p className="muted">Publié sous le post.</p>}
               {post.firstCommentStatus === 'failed' && <p className="flash error">Le commentaire n’a pas pu être publié : {post.firstCommentError}</p>}
+              {post.firstCommentStatus === 'skipped' && <p className="hint">{post.firstCommentError}</p>}
               {post.actions.canEdit ? (
                 <form action={setFirstCommentAction.bind(null, post.id)} className="stack">
                   <label htmlFor="commentaire-texte">Publié automatiquement juste après le post (un lien, un complément). Vide : pas de commentaire.</label>

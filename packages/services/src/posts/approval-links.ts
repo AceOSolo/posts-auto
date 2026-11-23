@@ -7,15 +7,17 @@
  * - Ouvrir le lien ne valide rien : la page montre le post et demande « Confirmer ». Les
  *   antivirus de messagerie qui ouvrent les liens ne déclenchent donc aucune validation.
  * - La validation se fait sous l'identité de la personne destinataire (droits et RLS) :
- *   si elle n'est plus titulaire ni déléguée, ou si le post a changé, le lien échoue.
+ *   si elle n'est plus titulaire ni déléguée, le lien échoue. Si le contenu a changé depuis
+ *   l'affichage, rien n'est validé et le lien reste utilisable pour relire la nouvelle version.
  */
-import { type DepartureInput, departureSentence } from '@posts-auto/core';
+import { type DepartureInput, accountBlock, departureSentence } from '@posts-auto/core';
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { loadAccess } from '../access.ts';
 import { hashToken, newToken } from '../auth/auth.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
-import { decidePost } from './post-actions.ts';
-import { type PostMedia, mediaOfPost } from './post-queries.ts';
+import { contentStamp } from './content-stamp.ts';
+import { SAME_DECISION_WINDOW_MS, decidePost } from './post-actions.ts';
+import { type PostMedia, mediaOfPost, workspaceBlocks } from './post-queries.ts';
 
 export const APPROVAL_LINK_MAX_DAYS = 7;
 
@@ -41,13 +43,18 @@ export interface ApprovalPreview {
   readonly body: string;
   /** Les visuels partent avec le post : ils se relisent avant de valider. */
   readonly media: readonly PostMedia[];
+  /** PUB-07 : le premier commentaire part aussi : il se relit avant de valider. */
+  readonly firstComment: string | null;
+  /** Empreinte de ce qui est affiché, renvoyée avec la confirmation. */
+  readonly contentStamp: string;
   readonly departure: string;
   readonly hasBlockingMarkers: boolean;
   /** Le post attend encore une décision (sinon le lien n'a plus d'objet). */
   readonly pending: boolean;
 }
 
-async function loadLink(db: Database, token: string, now: Date) {
+/** Lien valable ; `includeUsed` le retrouve aussi après usage, pour reconnaître un double clic. */
+async function loadLink(db: Database, token: string, now: Date, { includeUsed = false }: { readonly includeUsed?: boolean } = {}) {
   if (token.length < 20 || token.length > 100) return null;
   return asSystem(db, async (trx) => {
     const link = await trx
@@ -68,8 +75,14 @@ async function loadLink(db: Database, token: string, now: Date) {
         'p.scheduled_at',
         'p.original_scheduled_at',
         'p.reschedule_count',
+        'p.current_version_id',
+        'p.first_comment',
+        'p.decided_by',
+        'p.decided_at',
         'a.display_name',
         'a.kind as account_kind',
+        'a.status as account_status',
+        'a.publish_mode',
         'w.timezone',
         'v.body',
         'v.has_blocking_markers',
@@ -77,7 +90,10 @@ async function loadLink(db: Database, token: string, now: Date) {
       .where('l.token_hash', '=', hashToken(token))
       .where('l.action', '=', 'validate')
       .executeTakeFirst();
-    if (link === undefined || link.used_at !== null || link.expires_at.getTime() <= now.getTime()) return null;
+    if (link === undefined) return null;
+    if (link.used_at !== null && !includeUsed) return null;
+    // Un lien déjà utilisé reste reconnu après l'échéance, le temps d'un double clic.
+    if (link.used_at === null && link.expires_at.getTime() <= now.getTime()) return null;
     return link;
   });
 }
@@ -92,12 +108,16 @@ async function stillDecides(db: Database, link: { readonly user_id: string; read
 export async function previewApprovalLink(db: Database, token: string, now: Date): Promise<ApprovalPreview | null> {
   const link = await loadLink(db, token, now);
   if (link === null || !(await stillDecides(db, link))) return null;
-  const media = await asSystem(db, (trx) => mediaOfPost(trx, link.post_id));
+  const { media, blocks } = await asSystem(db, async (trx) => ({
+    media: await mediaOfPost(trx, link.post_id),
+    blocks: await workspaceBlocks(trx, [link.workspace_id], now),
+  }));
   const departure: DepartureInput = {
     status: link.status,
     scheduledAt: link.scheduled_at,
     originalScheduledAt: link.original_scheduled_at,
     rescheduleCount: link.reschedule_count,
+    block: blocks.get(link.workspace_id) ?? accountBlock(link.account_status, link.publish_mode),
   };
   return {
     postId: link.post_id,
@@ -105,6 +125,8 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
     accountKind: link.account_kind as 'profile' | 'page',
     body: link.body ?? '',
     media,
+    firstComment: link.first_comment,
+    contentStamp: contentStamp({ versionId: link.current_version_id, firstComment: link.first_comment, media }),
     departure: departureSentence(departure, now, link.timezone),
     hasBlockingMarkers: link.has_blocking_markers ?? true,
     pending: link.status === 'a_valider',
@@ -129,25 +151,41 @@ export async function approvalLinkMedia(db: Database, token: string, assetId: st
 
 export type ApprovalOutcome =
   | { readonly ok: true; readonly departsNow: boolean; readonly scheduledAt: Date }
-  | { readonly ok: false; readonly reason: 'lien_invalide' | 'deja_traite' | 'a_completer' | 'plus_autorise' | 'refuse'; readonly code?: string };
+  | { readonly ok: false; readonly reason: 'lien_invalide' | 'deja_traite' | 'a_completer' | 'plus_autorise' | 'refuse' | 'contenu_change'; readonly code?: string };
 
-/** Clic sur « Confirmer la validation » : consomme le lien et valide sous l'identité du destinataire. */
-export async function confirmApprovalLink(db: Database, token: string, now: Date): Promise<ApprovalOutcome> {
-  const link = await loadLink(db, token, now);
+const useLink = (db: Database, tokenHash: string, now: Date) =>
+  asSystem(db, (trx) => trx.updateTable('approval_links').set({ used_at: now }).where('token_hash', '=', tokenHash).where('used_at', 'is', null).execute());
+
+/**
+ * Clic sur « Confirmer la validation » : valide sous l'identité du destinataire, puis consomme
+ * le lien. `shownStamp` est l'empreinte du contenu affiché. Un second clic sur une validation
+ * qui vient d'aboutir réussit sans rien refaire.
+ */
+export async function confirmApprovalLink(db: Database, token: string, now: Date, shownStamp?: string): Promise<ApprovalOutcome> {
+  const link = await loadLink(db, token, now, { includeUsed: true });
   if (link === null) return { ok: false, reason: 'lien_invalide' };
-  // Usage unique, même en cas de double clic : la première consommation gagne.
-  const consumed = await asSystem(db, (trx) =>
-    trx.updateTable('approval_links').set({ used_at: now }).where('token_hash', '=', link.token_hash).where('used_at', 'is', null).executeTakeFirst(),
-  );
-  if (consumed.numUpdatedRows !== 1n) return { ok: false, reason: 'lien_invalide' };
-  if (link.status !== 'a_valider') return { ok: false, reason: 'deja_traite' };
+  if (link.used_at !== null) {
+    const sameClick =
+      ['valide', 'en_publication', 'publie'].includes(link.status) &&
+      link.decided_by === link.user_id &&
+      link.decided_at !== null &&
+      Math.abs(now.getTime() - link.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
+    return sameClick ? { ok: true, departsNow: link.scheduled_at.getTime() <= now.getTime(), scheduledAt: link.scheduled_at } : { ok: false, reason: 'lien_invalide' };
+  }
+  if (link.status !== 'a_valider') {
+    await useLink(db, link.token_hash, now);
+    return { ok: false, reason: 'deja_traite' };
+  }
+  // Passage à compléter : le lien reste valable pour valider une fois le texte terminé.
   if (link.has_blocking_markers !== false) return { ok: false, reason: 'a_completer' };
 
   try {
-    const outcome = await decidePost(db, link.user_id, link.post_id, { type: 'validate' }, now);
+    const outcome = await decidePost(db, link.user_id, link.post_id, { type: 'validate', ...(shownStamp === undefined ? {} : { contentStamp: shownStamp }) }, now);
     await asSystem(db, (trx) => trx.updateTable('approval_links').set({ used_at: now }).where('post_id', '=', link.post_id).where('used_at', 'is', null).execute());
     return { ok: true, departsNow: outcome.departsNow, scheduledAt: outcome.scheduledAt };
   } catch (error) {
+    if (error instanceof RefusedError && error.code === 'contenu_change') return { ok: false, reason: 'contenu_change' };
+    await useLink(db, link.token_hash, now);
     if (error instanceof ForbiddenError || error instanceof NotFoundError) return { ok: false, reason: 'plus_autorise' };
     if (error instanceof RefusedError) return { ok: false, reason: 'refuse', code: error.code };
     throw error;

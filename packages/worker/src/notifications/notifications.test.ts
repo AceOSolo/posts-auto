@@ -68,6 +68,12 @@ describe('rappels de validation (VAL-05)', () => {
     await createPost(db, workspaceId, accountId, { scheduled_at: hours(60), status: 'valide' });
     expect((await runValidationReminders({ db, clock: () => hours(59) })).reminders).toEqual([]);
   });
+
+  it('aucun rappel pour un compte en pause (A2-24)', async () => {
+    const paused = await createAccount(db, workspaceId, { holder_user_id: holderId, display_name: 'En pause', status: 'paused' });
+    await createPost(db, workspaceId, paused, { scheduled_at: hours(70) });
+    expect((await runValidationReminders({ db, clock: () => hours(69) })).reminders).toEqual([]);
+  });
 });
 
 describe('récapitulatif du lundi matin', () => {
@@ -80,6 +86,14 @@ describe('récapitulatif du lundi matin', () => {
     const recap = (await notifications('recap_hebdo')).find((n) => n.user_id === holderId);
     expect(recap?.payload).toMatchObject({ week: '2026-11-16' });
     expect((await runValidationReminders({ db, clock: () => hours(1) })).recaps).toEqual([]);
+  });
+
+  it('deux workers en parallèle : un seul récapitulatif par personne (A2-23)', async () => {
+    await createPost(db, workspaceId, accountId, { scheduled_at: new Date('2026-11-19T15:00:00Z') });
+    await Promise.all([runValidationReminders({ db, clock: () => MONDAY_9H }), runValidationReminders({ db, clock: () => MONDAY_9H })]);
+    const recaps = await notifications('recap_hebdo');
+    expect(recaps.filter((n) => n.user_id === holderId && n.channel === 'email')).toHaveLength(1);
+    expect(recaps.filter((n) => n.user_id === holderId && n.channel === 'in_app')).toHaveLength(1);
   });
 });
 
@@ -95,20 +109,31 @@ describe('envoi des e-mails', () => {
     expect(rows.find((r) => r.channel === 'in_app')?.delivery_status).toBeNull();
   });
 
-  it('le rappel contient un lien « Valider maintenant » créé à l’envoi, seulement si le post attend une décision (VAL-06)', async () => {
+  it('le rappel contient un lien « Valider maintenant » créé à l’envoi ; un post déjà validé ou déplacé n’est plus relancé (VAL-06, A2-22)', async () => {
     const pending = await createPost(db, workspaceId, accountId, { scheduled_at: hours(90) });
     const validated = await createPost(db, workspaceId, accountId, { scheduled_at: hours(95), status: 'valide' });
+    const moved = await createPost(db, workspaceId, accountId, { scheduled_at: hours(99) });
     await asSystem(db, async (trx) => {
       await notify(trx, [holderId], workspaceId, 'rappel_validation', { postId: pending, hours: 24, scheduledAt: hours(90).toISOString() }, ['email']);
       await notify(trx, [holderId], workspaceId, 'rappel_validation', { postId: validated, hours: 24, scheduledAt: hours(95).toISOString() }, ['email']);
+      await notify(trx, [holderId], workspaceId, 'rappel_validation', { postId: moved, hours: 24, scheduledAt: hours(97).toISOString() }, ['email']);
     });
     const mailer = new ConsoleMailer();
-    await runEmailDispatch({ db, mailer, appUrl: 'https://app.example', clock: () => MONDAY_9H });
-    const [first, second] = mailer.sent;
-    expect(first?.text).toMatch(/Valider maintenant : https:\/\/app\.example\/valider\/[A-Za-z0-9_-]{43}/);
-    expect(second?.text).not.toContain('/valider/');
-    const links = await asSystem(db, (trx) => trx.selectFrom('approval_links').select(['post_id', 'user_id']).execute());
+    const report = await runEmailDispatch({ db, mailer, appUrl: 'https://app.example', clock: () => MONDAY_9H });
+    expect(mailer.sent).toHaveLength(1);
+    expect(report.skipped).toHaveLength(2);
+    expect(mailer.sent[0]?.text).toMatch(/Valider maintenant : https:\/\/app\.example\/valider\/[A-Za-z0-9_-]{43}/);
+    const links = await asSystem(db, (trx) => trx.selectFrom('approval_links').select(['post_id', 'user_id']).where('post_id', 'in', [pending, validated, moved]).execute());
     expect(links).toEqual([{ post_id: pending, user_id: holderId }]);
+  });
+
+  it('le dernier rappel annonce l’échéance réelle, pas le seuil de 3 h (A2-21)', async () => {
+    const postId = await createPost(db, workspaceId, accountId, { scheduled_at: new Date(MONDAY_9H.getTime() + 40 * 60_000) });
+    await asSystem(db, (trx) => notify(trx, [holderId], workspaceId, 'rappel_validation', { postId, hours: 3, accountName: 'JP', scheduledAt: new Date(MONDAY_9H.getTime() + 40 * 60_000).toISOString() }, ['email']));
+    const mailer = new ConsoleMailer();
+    await runEmailDispatch({ db, mailer, appUrl: 'https://app.example', clock: () => MONDAY_9H });
+    expect(mailer.sent[0]?.subject).toMatch(/^Dernier rappel : post à valider avant/);
+    expect(mailer.sent[0]?.subject).not.toMatch(/part dans/);
   });
 
   it('respecte la préférence « pas d’e-mail » pour ce type (NOT-01)', async () => {

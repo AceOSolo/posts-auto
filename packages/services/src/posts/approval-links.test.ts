@@ -3,6 +3,8 @@ import { addMember, closeTestDatabase, createAccount, createOrganization, create
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashToken } from '../auth/auth.ts';
 import { approvalLinkMedia, confirmApprovalLink, createApprovalLink, previewApprovalLink } from './approval-links.ts';
+import { editPostText } from './post-actions.ts';
+import { setFirstComment } from './post-queries.ts';
 
 let db: Database;
 let workspaceId: string;
@@ -41,12 +43,49 @@ describe('validation depuis l’e-mail (VAL-06, REC-14)', () => {
     expect(await status(postId)).toEqual({ status: 'valide', decided_by: holder });
   });
 
-  it('le lien ne sert qu’une fois', async () => {
+  it('le lien ne sert qu’une fois : un double clic réussit sans rien refaire, un usage tardif est refusé (A2-20)', async () => {
     const postId = await newPost();
     const token = await createApprovalLink(db, postId, holder, NOW);
-    await confirmApprovalLink(db, token, NOW);
-    expect(await confirmApprovalLink(db, token, NOW)).toEqual({ ok: false, reason: 'lien_invalide' });
+    expect(await confirmApprovalLink(db, token, NOW)).toMatchObject({ ok: true });
+    expect(await confirmApprovalLink(db, token, new Date(NOW.getTime() + 2000))).toMatchObject({ ok: true });
+    const transitions = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select('to_status').where('post_id', '=', postId).where('to_status', '=', 'valide').execute());
+    expect(transitions).toHaveLength(1);
+    expect(await confirmApprovalLink(db, token, new Date(NOW.getTime() + 120_000))).toEqual({ ok: false, reason: 'lien_invalide' });
     expect(await previewApprovalLink(db, token, NOW)).toBeNull();
+  });
+
+  it('deux confirmations simultanées : une seule validation, deux succès (A2-20)', async () => {
+    const postId = await newPost();
+    const token = await createApprovalLink(db, postId, holder, NOW);
+    const results = await Promise.all([confirmApprovalLink(db, token, NOW), confirmApprovalLink(db, token, NOW)]);
+    expect(results.map((r) => r.ok)).toEqual([true, true]);
+    const transitions = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select('to_status').where('post_id', '=', postId).where('to_status', '=', 'valide').execute());
+    expect(transitions).toHaveLength(1);
+  });
+
+  it('texte modifié depuis l’affichage : rien n’est validé, le lien reste utilisable sur la nouvelle version (A2-03)', async () => {
+    const postId = await newPost({ body: 'Texte A, lu par le titulaire.' });
+    const token = await createApprovalLink(db, postId, holder, NOW);
+    const shown = await previewApprovalLink(db, token, NOW);
+    await editPostText(db, editor, postId, 'Texte B, écrit par la communication.', NOW);
+    expect(await confirmApprovalLink(db, token, NOW, shown?.contentStamp)).toEqual({ ok: false, reason: 'contenu_change' });
+    expect((await status(postId)).status).toBe('a_valider');
+
+    const reread = await previewApprovalLink(db, token, NOW);
+    expect(reread?.body).toBe('Texte B, écrit par la communication.');
+    expect(reread?.contentStamp).not.toBe(shown?.contentStamp);
+    expect(await confirmApprovalLink(db, token, NOW, reread?.contentStamp)).toMatchObject({ ok: true });
+    expect((await status(postId)).status).toBe('valide');
+  });
+
+  it('montre le premier commentaire, et un commentaire changé après l’affichage bloque la validation (A2-04)', async () => {
+    const postId = await newPost({ first_comment: 'Le lien du guide' });
+    const token = await createApprovalLink(db, postId, holder, NOW);
+    const shown = await previewApprovalLink(db, token, NOW);
+    expect(shown?.firstComment).toBe('Le lien du guide');
+    await setFirstComment(db, editor, postId, 'Un autre lien', NOW);
+    expect(await confirmApprovalLink(db, token, NOW, shown?.contentStamp)).toEqual({ ok: false, reason: 'contenu_change' });
+    expect((await status(postId)).status).toBe('a_valider');
   });
 
   it('expire au créneau du post, et au plus tard 7 jours après l’envoi', async () => {

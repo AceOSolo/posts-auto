@@ -13,6 +13,7 @@ import {
   type RefusalReason,
   SLOT_OCCUPYING_STATUSES,
   type SlotContext,
+  accountBlock,
   addMinutes,
   applyPostCommand,
   checkManualSlot,
@@ -21,13 +22,19 @@ import {
   onTextEdited,
 } from '@posts-auto/core';
 import { type DB, type Database, type Tx, asUser, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
-import type { Updateable } from 'kysely';
+import { type Updateable, sql } from 'kysely';
 import { type Access, canEditPost, canReschedulePost, loadAccess } from '../access.ts';
 import { isOrgSuspended } from '../admin/suspension.ts';
 import { isPublicationBlockedByPayment } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { currentContentStamp } from './content-stamp.ts';
+import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
+import { lastAttemptOutcome, refuseReviewWhileUncertain } from './post-media.ts';
 
 const MAX_BODY_LENGTH = 3000;
+/** Un second clic sur « Valider » dans ce délai est le même geste : il réussit sans rien refaire. */
+export const SAME_DECISION_WINDOW_MS = 60_000;
+const VALIDATED_STATUSES: ReadonlySet<PostStatus> = new Set<PostStatus>(['valide', 'en_publication', 'publie']);
 
 interface LoadedPost {
   readonly id: string;
@@ -37,6 +44,10 @@ interface LoadedPost {
   readonly scheduled_at: Date;
   readonly must_publish_by: Date | null;
   readonly has_blocking_markers: boolean;
+  readonly current_version_id: string | null;
+  readonly first_comment: string | null;
+  readonly decided_by: string | null;
+  readonly decided_at: Date | null;
 }
 
 async function loadPost(trx: Tx, postId: string): Promise<LoadedPost> {
@@ -50,6 +61,10 @@ async function loadPost(trx: Tx, postId: string): Promise<LoadedPost> {
       'p.status',
       'p.scheduled_at',
       'p.must_publish_by',
+      'p.current_version_id',
+      'p.first_comment',
+      'p.decided_by',
+      'p.decided_at',
       'v.has_blocking_markers',
     ])
     .where('p.id', '=', postId)
@@ -160,7 +175,8 @@ function refusalMessage(code: string): string {
 }
 
 export type Decision =
-  | { readonly type: 'validate' }
+  /** `contentStamp` : ce que la personne a sous les yeux ; un contenu différent est refusé. */
+  | { readonly type: 'validate'; readonly contentStamp?: string }
   | { readonly type: 'requestChanges'; readonly note: string }
   | { readonly type: 'refuse'; readonly reason: RefusalReason; readonly details?: string };
 
@@ -177,6 +193,23 @@ export async function decidePost(db: Database, userId: string, postId: string, d
   return asUser(db, userId, async (trx) => {
     const post = await loadPost(trx, postId);
     const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
+
+    if (decision.type === 'validate' && access.relation !== 'none') {
+      const unchanged = decision.contentStamp === undefined || decision.contentStamp === (await currentContentStamp(trx, post));
+      // Double clic : la même personne vient de valider ce même contenu, rien à refaire.
+      const justValidated =
+        VALIDATED_STATUSES.has(post.status) &&
+        post.decided_by === userId &&
+        post.decided_at !== null &&
+        Math.abs(now.getTime() - post.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
+      if (justValidated && unchanged) {
+        return { status: post.status, scheduledAt: post.scheduled_at, departsNow: post.scheduled_at.getTime() <= now.getTime() };
+      }
+      if (post.status === 'a_valider' && !unchanged) {
+        throw new RefusedError('contenu_change', 'Ce post a changé depuis son affichage : relisez-le, puis validez.');
+      }
+    }
+
     const status = await applyAndRecord(trx, post, access, decision, now);
     await audit(trx, access, post.workspace_id, `post.${decision.type}`, post.id, { asDelegate: access.relation === 'delegate' }, now);
 
@@ -230,8 +263,10 @@ export async function editPostText(db: Database, userId: string, postId: string,
     const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
     if (!canEditPost(access)) throw new ForbiddenError('editText');
 
-    const edit = onTextEdited({ status: post.status, hasBlockingMarkers: post.has_blocking_markers }, access.actor, now);
+    const newTextHasMarkers = hasBlockingMarkers(body);
+    const edit = onTextEdited({ status: post.status, hasBlockingMarkers: post.has_blocking_markers }, access.actor, now, newTextHasMarkers);
     if (!edit.allowed) throw new RefusedError('not_editable', 'Ce post ne peut plus être corrigé ici (déjà parti ou sorti du circuit).');
+    if (post.status === 'erreur' && edit.statusChange !== null) await refuseReviewWhileUncertain(trx, post.id);
 
     const last = await trx.selectFrom('post_versions').select((eb) => eb.fn.max('revision').as('revision')).where('post_id', '=', post.id).executeTakeFirst();
     const revision = (last?.revision ?? 0) + 1;
@@ -259,9 +294,12 @@ export async function editPostText(db: Database, userId: string, postId: string,
           at: now,
         })
         .execute();
+      if (status === 'a_valider') {
+        await sql`select app.notify_back_to_validation(${post.id}::uuid, ${newTextHasMarkers ? 'marqueur' : 'modification'})`.execute(trx);
+      }
     }
     await audit(trx, access, post.workspace_id, 'post.texte_corrige', post.id, { revision }, now);
-    return { revision, status, hasBlockingMarkers: hasBlockingMarkers(body) };
+    return { revision, status, hasBlockingMarkers: newTextHasMarkers };
   });
 }
 
@@ -324,25 +362,68 @@ export async function withdrawPost(db: Database, userId: string, postId: string,
   });
 }
 
-/** PUB-04 : bouton « réessayer » après une erreur de publication. */
-export async function retryPublication(db: Database, userId: string, postId: string, now: Date): Promise<PostStatus> {
+/**
+ * PUB-04 : bouton « réessayer » après une erreur de publication. Après une issue incertaine, le
+ * post est peut-être déjà en ligne : republier exige que la personne confirme son absence (PUB-03).
+ */
+export async function retryPublication(db: Database, userId: string, postId: string, now: Date, options: { readonly confirmedAbsent?: boolean } = {}): Promise<PostStatus> {
   return asUser(db, userId, async (trx) => {
     const post = await loadPost(trx, postId);
     const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
-    const workspace = await trx.selectFrom('workspaces').select('org_id').where('id', '=', post.workspace_id).executeTakeFirstOrThrow();
+    const workspace = await trx.selectFrom('workspaces').select(['org_id', 'status']).where('id', '=', post.workspace_id).executeTakeFirstOrThrow();
     if ((await isOrgSuspended(trx, workspace.org_id)) || (await isPublicationBlockedByPayment(trx, workspace.org_id, now))) {
       throw new RefusedError('organisation_suspendue', 'Le service est suspendu : la publication est arrêtée.');
     }
-    // RÈG-11 : jamais après l'événement.
-    if (post.status === 'erreur' && post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
-      throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
+    if (post.status === 'erreur') {
+      if (workspace.status !== 'active') throw new RefusedError('espace_en_pause', 'Cet espace est en pause.');
+      const account = await trx.selectFrom('social_accounts').select(['status', 'publish_mode']).where('id', '=', post.account_id).executeTakeFirstOrThrow();
+      const block = accountBlock(account.status, account.publish_mode);
+      if (block === 'compte_en_pause') throw new RefusedError('compte_en_pause', 'Ce compte est en pause : reprenez-le pour publier.');
+      if (block !== null) throw new RefusedError('compte_a_reconnecter', 'Reconnectez ce compte LinkedIn pour publier.');
+      // RÈG-11 : jamais après l'événement.
+      if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
+        throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
+      }
+      if (options.confirmedAbsent !== true && (await lastAttemptOutcome(trx, post.id)) === 'unknown') {
+        throw new RefusedError('confirmation_republication', 'Vérifiez sur LinkedIn que le post n’y est pas, puis confirmez.');
+      }
     }
     const status = await applyAndRecord(trx, post, access, { type: 'retry' }, now, {
       publish_retries_left: 3,
       next_publish_attempt_at: now,
       publish_lease_until: null,
+      publish_resume_until: null,
     });
-    await audit(trx, access, post.workspace_id, 'post.reessai', post.id, {}, now);
+    await audit(trx, access, post.workspace_id, 'post.reessai', post.id, { confirmedAbsent: options.confirmedAbsent === true }, now);
+    return status;
+  });
+}
+
+/**
+ * PUB-03 : issue incertaine, la personne a vérifié que le post est en ligne. Il devient publié
+ * sans nouvel envoi ; le lien, facultatif, peut être ajouté plus tard.
+ */
+export async function declarePublished(db: Database, userId: string, postId: string, rawUrl: string, now: Date): Promise<PostStatus> {
+  const url = rawUrl.trim() === '' ? null : normalizeLinkedInPostUrl(rawUrl);
+  return asUser(db, userId, async (trx) => {
+    const post = await loadPost(trx, postId);
+    const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
+    if (post.status === 'erreur' && (await lastAttemptOutcome(trx, post.id)) !== 'unknown') {
+      throw new RefusedError('pas_incertain', 'Ce post n’est pas parti : utilisez « Réessayer la publication ».');
+    }
+    const status = await applyAndRecord(trx, post, access, { type: 'confirmPublished' }, now, {
+      published_at: now,
+      published_manually: true,
+      published_declared: true,
+      external_post_url: url,
+      next_publish_attempt_at: null,
+      publish_lease_until: null,
+      publish_resume_until: null,
+      last_error: null,
+      // Le commentaire n'est parti qu'avec un envoi confirmé : il reste à poster à la main.
+      ...(post.first_comment === null ? {} : { first_comment_status: 'skipped', first_comment_error: 'À ajouter à la main sous le post.' }),
+    });
+    await audit(trx, access, post.workspace_id, 'post.declare_en_ligne', post.id, { withUrl: url !== null }, now);
     return status;
   });
 }

@@ -6,12 +6,42 @@
 import { DateTime } from 'luxon';
 import type { PostStatus } from './status.ts';
 
+/** Ce qui retient un post : tant que ce blocage dure, aucune heure de départ n'est vraie. */
+export type PublicationBlock = 'paiement' | 'service_suspendu' | 'espace_en_pause' | 'compte_en_pause' | 'compte_a_reconnecter';
+
+const BLOCK_SENTENCES: Record<PublicationBlock, string> = {
+  paiement: 'En attente : publication suspendue jusqu’au règlement',
+  service_suspendu: 'En attente : service suspendu',
+  espace_en_pause: 'En attente : espace en pause',
+  compte_en_pause: 'En attente : compte en pause',
+  compte_a_reconnecter: 'En attente : reconnectez le compte pour qu’il parte',
+};
+
+/** Avec une connexion LinkedIn : seuls ces états permettent d'envoyer un post. */
+export const API_PUBLISHABLE_ACCOUNT_STATUSES = ['connected', 'expiring'] as const;
+/** Sans connexion LinkedIn (e-mail, scénario du client) : ces états arrêtent quand même l'envoi. */
+export const ALWAYS_BLOCKING_ACCOUNT_STATUSES = ['paused', 'revoked'] as const;
+
+/** Le compte peut-il publier ? Même règle pour la file, les relances et les écrans. */
+export function accountBlock(status: string, publishMode: string): PublicationBlock | null {
+  if (status === 'paused') return 'compte_en_pause';
+  if (status === 'revoked') return 'compte_a_reconnecter';
+  if (publishMode !== 'auto') return null;
+  return (API_PUBLISHABLE_ACCOUNT_STATUSES as readonly string[]).includes(status) ? null : 'compte_a_reconnecter';
+}
+
 export interface DepartureInput {
   readonly status: PostStatus;
   readonly scheduledAt: Date;
   readonly originalScheduledAt?: Date | null;
   readonly rescheduleCount?: number;
   readonly publishedAt?: Date | null;
+  /** Ce qui empêche le départ (compte, espace, abonnement), s'il y a lieu. */
+  readonly block?: PublicationBlock | null;
+  /** Erreur en cours de reprise : date du prochain essai automatique. */
+  readonly nextAttemptAt?: Date | null;
+  /** PUB-09 : le post part par e-mail au titulaire. */
+  readonly manual?: boolean;
 }
 
 /** « 12h », « 12h30 ». */
@@ -42,14 +72,18 @@ export function departureSentence(post: DepartureInput, nowInstant: Date, timeZo
     const original = DateTime.fromJSDate(post.originalScheduledAt, { zone: timeZone });
     missed = `Replanifié : créneau de ${original.setLocale('fr').toFormat('cccc')} ${hour(original)} manqué. `;
   }
+  const blocked = post.block ? BLOCK_SENTENCES[post.block] : null;
 
   switch (post.status) {
     case 'publie':
       return post.publishedAt ? `Publié ${when(post.publishedAt, now, timeZone)}` : 'Publié';
     case 'en_publication':
-      return 'Envoi à LinkedIn en cours';
+      if (blocked !== null) return blocked;
+      return post.manual === true ? 'Envoi par e-mail en cours' : 'Envoi à LinkedIn en cours';
     case 'erreur':
-      return 'Erreur de publication : voir le détail';
+      // Seule une erreur en cours de reprise repartira d'elle-même une fois le blocage levé.
+      if (post.nextAttemptAt == null) return 'Erreur de publication : voir le détail';
+      return blocked ?? `Pas encore parti : nouvel essai automatique ${when(post.nextAttemptAt, now, timeZone)}`;
     case 'modif':
       return 'Modification demandée : nouvelle version en préparation';
     case 'refuse':
@@ -61,9 +95,11 @@ export function departureSentence(post: DepartureInput, nowInstant: Date, timeZo
     case 'brouillon':
       return 'En préparation';
     case 'valide':
+      if (blocked !== null) return blocked;
       if (post.scheduledAt.getTime() <= nowInstant.getTime()) return `${missed}Part dans quelques minutes`;
       return `${missed}Part ${when(post.scheduledAt, now, timeZone)}`;
     case 'a_valider':
+      if (blocked !== null) return blocked;
       if (post.scheduledAt.getTime() <= nowInstant.getTime()) {
         return `Créneau ${when(post.scheduledAt, now, timeZone)} passé : partira dès validation, sinon sera replanifié`;
       }
