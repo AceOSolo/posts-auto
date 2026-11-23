@@ -470,6 +470,16 @@ try {
     // Le post de démonstration porte un marqueur : une retouche qui l'effacerait est refusée.
     const shortened = await submitForm(`/posts/${webinar.id}`, alexis, '>Raccourcir<', {});
     check('« Raccourcir » : un marqueur à compléter n’est jamais effacé (GEN-08)', (shortened.headers.get('location') ?? '').includes('retouche_marqueur') && (await revisionsOf()) === before, `HTTP ${shortened.status} → ${shortened.headers.get('location') ?? ''}`);
+    // Contrôle positif : sur un post de démonstration sans marqueur, la retouche crée une nouvelle révision.
+    const plainIds = posts.filter((p) => !/\[À (COMPLÉTER|VÉRIFIER)/.test(p.body)).map((p) => p.id);
+    const plain = plainIds.length === 0 ? undefined : await asSystem(db, (trx) => trx.selectFrom('posts').select('id').where('id', 'in', plainIds).where('status', '=', 'a_valider').orderBy('scheduled_at').executeTakeFirst());
+    check('données de démonstration : un post à valider sans marqueur', plain !== undefined);
+    if (plain !== undefined) {
+      const plainRevisions = async () => (await asSystem(db, (trx) => trx.selectFrom('post_versions').select('id').where('post_id', '=', plain.id).execute())).length;
+      const plainBefore = await plainRevisions();
+      const done = await submitForm(`/posts/${plain.id}`, alexis, '>Raccourcir<', {});
+      check('« Raccourcir » sur un post sans marqueur : nouvelle révision créée (GEN-08)', /retouche-(faite|a-verifier)/.test(done.headers.get('location') ?? '') && (await plainRevisions()) === plainBefore + 1, `HTTP ${done.status} → ${done.headers.get('location') ?? ''}`);
+    }
     await submitForm(`/posts/${webinar.id}`, alexis, 'Proposer 3 accroches', {});
     const withHooks = (await (await get(`/posts/${webinar.id}`, alexis)).text()).replace(/<!-- -->/g, '');
     check('« Proposer 3 accroches » : propositions affichées (GEN-08)', withHooks.includes('Utiliser cette accroche'));
