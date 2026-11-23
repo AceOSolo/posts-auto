@@ -45,7 +45,14 @@ test.describe('site vitrine (SIT-01 à SIT-09)', () => {
 
   test('version anglaise et pages légales', async ({ page }) => {
     await page.goto('/');
-    await page.getByRole('navigation', { name: 'Site' }).getByRole('link', { name: 'English' }).click();
+    // Sur téléphone, les liens du site sont rangés dans le menu.
+    const phoneMenu = page.locator('details.menu-tel');
+    if (await phoneMenu.locator('summary').isVisible()) {
+      await phoneMenu.locator('summary').click();
+      await phoneMenu.getByRole('link', { name: 'English' }).click();
+    } else {
+      await page.getByRole('navigation', { name: 'Site' }).getByRole('link', { name: 'English' }).click();
+    }
     await expect(page).toHaveURL(/\/en$/);
     await expect(page.getByRole('heading', { name: 'How it works' })).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Site' }).getByRole('link', { name: 'English' })).toBeHidden();

@@ -85,7 +85,8 @@ try {
   check('simulateur de prix : 6 comptes (SIT-03)', simulated.includes('Pour 6 comptes'));
   const sitemapXml = await (await get('/sitemap.xml')).text();
   const llms = await get('/llms.txt');
-  check('sitemap, robots et llms.txt (SIT-06)', sitemapXml.includes('/mentions-legales') && (await (await get('/robots.txt')).text()).includes('Disallow: /api/') && (await llms.text()).startsWith('# Rostra'));
+  // Les pages légales n'entrent au plan du site qu'une fois l'identité de l'éditeur renseignée.
+  check('sitemap, robots et llms.txt (SIT-06)', sitemapXml.includes('/tarifs') && !sitemapXml.includes('/mentions-legales') &&(await (await get('/robots.txt')).text()).includes('Disallow: /api/') && (await llms.text()).startsWith('# Rostra'));
   const legal = await Promise.all(['/mentions-legales', '/cgu', '/cgv', '/confidentialite', '/cookies', '/sous-traitants'].map(async (path) => (await get(path)).status));
   check('pages légales (SIT-04)', legal.every((s) => s === 200), legal.join(','));
   const demoEmail = `prospect-${Date.now()}@demo.example.test`;
@@ -466,8 +467,9 @@ try {
   if (webinar) {
     const revisionsOf = async () => (await asSystem(db, (trx) => trx.selectFrom('post_versions').select('id').where('post_id', '=', webinar.id).execute())).length;
     const before = await revisionsOf();
+    // Le post de démonstration porte un marqueur : une retouche qui l'effacerait est refusée.
     const shortened = await submitForm(`/posts/${webinar.id}`, alexis, '>Raccourcir<', {});
-    check('« Raccourcir » : nouvelle révision du post (GEN-08)', (shortened.headers.get('location') ?? '').includes('retouche-') && (await revisionsOf()) === before + 1, `HTTP ${shortened.status}`);
+    check('« Raccourcir » : un marqueur à compléter n’est jamais effacé (GEN-08)', (shortened.headers.get('location') ?? '').includes('retouche_marqueur') && (await revisionsOf()) === before, `HTTP ${shortened.status} → ${shortened.headers.get('location') ?? ''}`);
     await submitForm(`/posts/${webinar.id}`, alexis, 'Proposer 3 accroches', {});
     const withHooks = (await (await get(`/posts/${webinar.id}`, alexis)).text()).replace(/<!-- -->/g, '');
     check('« Proposer 3 accroches » : propositions affichées (GEN-08)', withHooks.includes('Utiliser cette accroche'));
@@ -590,7 +592,7 @@ try {
   const signupPage = await get('/inscription');
   check('page d’inscription publique (ONB-01)', signupPage.status === 200 && (await signupPage.text()).includes('Créer un compte'));
   const newcomer = `nouveau-${Date.now()}@demo.example.test`;
-  const signupForm = await submitForm('/inscription', '', 'Recevoir mon lien de confirmation', { email: newcomer, nom: 'Nouvelle Cliente', organisation: 'Atelier Démo', type: 'entreprise' });
+  const signupForm = await submitForm('/inscription', '', 'Recevoir mon lien de confirmation', { email: newcomer, nom: 'Nouvelle Cliente', organisation: 'Atelier Démo', type: 'entreprise', conditions: 'oui' });
   check('demande d’inscription par le formulaire : lien envoyé, rien de créé', (signupForm.headers.get('location') ?? '').includes('inscription-envoyee') && (await asSystem(db, (trx) => trx.selectFrom('users').select('id').where('email', '=', newcomer).execute())).length === 0, `HTTP ${signupForm.status}`);
   // Le lien est envoyé par e-mail ; ici, une seconde demande donne un jeton connu.
   const signup = await requestSignup(db, { termsAccepted: true, email: newcomer, fullName: 'Nouvelle Cliente', orgName: 'Atelier Démo', orgKind: 'entreprise' }, new Date());
@@ -623,7 +625,7 @@ try {
       `HTTP ${sample.status} → ${sample.headers.get('location') ?? ''}`,
     );
     const newHome = (await (await get('/', newSession)).text()).replace(/<!-- -->/g, '');
-    check('indicateur « prêt à publier » sur « Mes posts » (ONB-08)', newHome.includes('prêt à publier à 1 sur 5') && newHome.includes('Continuer le démarrage'));
+    check('indicateur « prêt à publier » sur « Mes posts » (ONB-08)', newHome.includes('démarrage, 1 étape sur 5') && newHome.includes('Continuer le démarrage'));
     check('pas d’indicateur pour l’espace déjà en place', !(await (await get('/', alexis)).text()).includes('Continuer le démarrage'));
     check('rappel d’essai gratuit : 14 jours, 0 post sur 10, 0 compte sur 3 (ONB-06)', newHome.includes('Essai gratuit : 14 jours restants') && newHome.includes('0 post sur 10, 0 compte LinkedIn sur 3.'));
     check('pas de bandeau d’essai pour Secutop', !(await (await get('/', alexis)).text()).includes('Essai gratuit'));
@@ -635,10 +637,10 @@ try {
       'post-lien': 'https://www.linkedin.com/posts/atelier-demo_chantier-activity-123-abcd',
     });
     const proposedAt = proposed.headers.get('location') ?? '';
-    const reviewPage = proposedAt.includes('proposition=') ? (await (await get(proposedAt.replace(/#.*$/, ''), newSession)).text()).replace(/<!-- -->/g, '') : '';
+    const reviewPage = proposedAt.endsWith(`/demarrage/${newWorkspace}/ligne`) ? (await (await get(proposedAt.replace(BASE, ''), newSession)).text()).replace(/<!-- -->/g, '') : '';
     check(
-      'ligne éditoriale proposée par l’IA : formulaire pré-rempli, site interne refusé, rien d’enregistré (ONB-04)',
-      reviewPage.includes('Proposition de l’IA, à relire') && reviewPage.includes('(Démonstration, sans IA) Atelier Démo') && reviewPage.includes('Adresse interdite'),
+      'ligne éditoriale proposée par l’IA : résumé à relire, site interne signalé, rien d’enregistré (ONB-04)',
+      reviewPage.includes('Relisez votre ligne éditoriale') && reviewPage.includes('(Démonstration, sans IA) Atelier Démo') && reviewPage.includes('Adresse interdite'),
       `HTTP ${proposed.status} → ${proposedAt}`,
     );
     check('la proposition n’enregistre aucune version de la ligne', (await asSystem(db, (trx) => trx.selectFrom('editorial_lines').select('id').where('workspace_id', '=', newWorkspace).execute())).length === 0);
@@ -664,7 +666,7 @@ try {
       billingHtml.includes('Essai gratuit en cours') && billingHtml.includes('Souscrire à Essentiel') && billingHtml.includes('29,00') && billingHtml.includes('Usage du mois'),
       billingHtml.includes('pas encore configuré') ? 'serveur lancé sans BILLING_MODE=fake' : '',
     );
-    const toCheckout = await submitForm(billingPath, newSession, 'Souscrire à Essentiel', { periodicite: 'month' });
+    const toCheckout = await submitForm(billingPath, newSession, 'Souscrire à Essentiel', { periodicite: 'month', cgv: 'oui' });
     const checkoutAt = toCheckout.headers.get('location') ?? '';
     check('« Souscrire » : redirection vers la page de paiement (FAC-01)', checkoutAt.includes('/abonnement/simulation?mode=subscription'), `HTTP ${toCheckout.status} → ${checkoutAt}`);
     const checkoutPath = checkoutAt.replace(BASE, '');
