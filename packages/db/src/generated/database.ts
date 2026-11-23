@@ -804,6 +804,12 @@ export interface SupportGrants {
   workspace_id: string;
 }
 
+export interface SystemHeartbeats {
+  beat_at: Timestamp;
+  name: string;
+  value: number | null;
+}
+
 export interface Templates {
   account_id: string | null;
   archived_at: Timestamp | null;
@@ -983,6 +989,7 @@ export interface DB {
   subject_bank: SubjectBank;
   subscriptions: Subscriptions;
   support_grants: SupportGrants;
+  system_heartbeats: SystemHeartbeats;
   templates: Templates;
   totp_recovery_codes: TotpRecoveryCodes;
   usage_alerts: UsageAlerts;

@@ -1,6 +1,7 @@
 /**
- * Stockage des images (photos, visuels rendus). En production : stockage objet compatible
- * S3 hébergé dans l'UE (section 8.1) ; en développement : un dossier local ; en test : la mémoire.
+ * Stockage des images (photos, visuels rendus). En production et en développement : un dossier
+ * (en production, le volume Docker « media » du serveur, copié chaque nuit par la sauvegarde) ;
+ * en test : la mémoire.
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';

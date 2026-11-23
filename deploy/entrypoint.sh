@@ -7,13 +7,15 @@ case "${1:-web}" in
     exec node node_modules/next/dist/bin/next start apps/web --port "${PORT:-3000}" --hostname 0.0.0.0
     ;;
   worker)
-    exec node_modules/.bin/tsx packages/worker/src/cli/run.ts
+    # Node directement (sans l'enveloppe tsx) : il reçoit lui-même SIGTERM et finit ses envois.
+    exec node --import tsx packages/worker/src/cli/run.ts
     ;;
   migrate)
     exec node_modules/.bin/tsx packages/db/src/cli/migrate.ts
     ;;
   verifier-integrations)
-    exec node_modules/.bin/tsx packages/worker/src/cli/verify-integrations.ts
+    shift
+    exec node_modules/.bin/tsx packages/worker/src/cli/verify-integrations.ts "$@"
     ;;
   admin-add)
     shift

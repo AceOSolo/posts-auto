@@ -59,6 +59,12 @@ describe('garde de mise en production', () => {
     expect(checkProductionConfig({ ...complete, IMAGE_MODE: 'higgsfield' }).errors).toHaveLength(2);
   });
 
+  it('images Higgsfield sans coût renseigné : alerte, le suivi des marges serait faux', () => {
+    const keys = { IMAGE_MODE: 'higgsfield', HIGGSFIELD_API_KEY_ID: 'id', HIGGSFIELD_API_KEY_SECRET: 'secret' };
+    expect(checkProductionConfig({ ...complete, ...keys }).warnings[0]).toContain('HIGGSFIELD_COST_USD');
+    expect(checkProductionConfig({ ...complete, ...keys, HIGGSFIELD_COST_USD: '0.04' }).warnings).toEqual([]);
+  });
+
   it('sans Stripe, le pilote démarre avec une alerte ; une clé sans webhook est refusée', () => {
     const pilot = checkProductionConfig({ ...complete, STRIPE_SECRET_KEY: '', STRIPE_WEBHOOK_SECRET: '' });
     expect(pilot.errors).toEqual([]);
