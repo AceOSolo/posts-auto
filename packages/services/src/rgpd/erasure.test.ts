@@ -2,6 +2,7 @@ import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { FakeBilling } from '../billing/stripe.ts';
 import { ForbiddenError } from '../errors.ts';
 import { notificationMail } from '../mail/templates.ts';
 import { describeNotification } from '../notifications/notification-center.ts';
@@ -363,7 +364,7 @@ describe('garde-fous de la suppression', () => {
     await db.schema.createTable('blocage_test').addColumn('org_id', 'uuid', (c) => c.references('organizations.id')).execute();
     await db.insertInto('blocage_test' as never).values({ org_id: stuck.orgId } as never).execute();
     await sql`grant all on blocage_test to app_worker`.execute(db);
-    const report = await runErasureTick(db, days(ORG_CLOSURE_GRACE_DAYS + 2));
+    const report = await runErasureTick(db, days(ORG_CLOSURE_GRACE_DAYS + 2), new FakeBilling('http://localhost'));
     await db.schema.dropTable('blocage_test').execute();
     expect(report.failed).toEqual([stuck.orgId]);
     expect(report.purgedOrganizations).toContain(next.orgId);

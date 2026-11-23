@@ -13,18 +13,23 @@
  * Garde-fous contre une purge par erreur :
  * - rien n'est supprimé sans préavis : le dernier avertissement part au moins 24 h avant, et la
  *   date recule s'il n'a pas pu partir à temps ;
- * - la situation est relue sous verrou juste avant de supprimer : un client qui s'est réabonné
- *   n'est plus concerné ;
+ * - la situation est relue sous verrou juste avant de supprimer, y compris pour une suppression
+ *   demandée : un client qui paie, ou dont le paiement est en cours, n'est jamais supprimé ;
+ * - l'abonnement est annulé chez le fournisseur avant la suppression ; si ce n'est pas possible,
+ *   rien n'est supprimé, la passe suivante réessaie et l'éditeur est alerté ;
  * - une suspension décidée par l'éditeur ne déclenche jamais de purge ;
  * - chaque suppression ne vise qu'une organisation, un espace ou une personne désignés.
  */
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { workspaceRole } from '../access.ts';
 import { stopAccountInTx } from '../accounts/accounts.ts';
 import { isOrgSuspended } from '../admin/suspension.ts';
 import { audit } from '../audit.ts';
 import { UNPAID_SUSPENSION_DAYS } from '../billing/allowance.ts';
+import type { BillingProvider, ProviderSubscription } from '../billing/stripe.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { alertEditor, firstWorkspace, liftOrgClosure, orgRecipients, orgStatusForSubscription, subscriptionContinues, subscriptionRunsUntil } from './closure.ts';
 
 /** Durée publiée : conservation après la fin de l'abonnement, de l'essai ou de la suspension. */
 export const RETENTION_DAYS = 90;
@@ -101,16 +106,6 @@ async function enqueueNotice(trx: Tx, userIds: readonly string[], workspaceId: s
     .execute();
 }
 
-/** Propriétaires de l'organisation ; à défaut, ses administrateurs. */
-async function orgRecipients(trx: Tx, orgId: string): Promise<string[]> {
-  const owners = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', orgId).where('role', '=', 'owner').execute();
-  if (owners.length > 0) return owners.map((o) => o.user_id);
-  const admins = await trx.selectFrom('workspace_members as m').innerJoin('workspaces as w', 'w.id', 'm.workspace_id').select('m.user_id').distinct().where('w.org_id', '=', orgId).where('m.role', '=', 'admin').execute();
-  return admins.map((a) => a.user_id);
-}
-
-const firstWorkspace = async (trx: Tx, orgId: string) => (await trx.selectFrom('workspaces').select('id').where('org_id', '=', orgId).orderBy('created_at').executeTakeFirst())?.id ?? null;
-
 async function requireOwner(db: Database, userId: string, workspaceId: string): Promise<{ orgId: string; workspaceName: string }> {
   return asUser(db, userId, async (trx) => {
     const role = await workspaceRole(trx, userId, workspaceId);
@@ -134,12 +129,12 @@ export interface OrgErasureStatus {
   readonly subscriptionBlocksClosure: boolean;
 }
 
-const BLOCKING_SUBSCRIPTION = ['active', 'past_due', 'unpaid'] as const;
-
-async function subscriptionBlocks(trx: Tx, orgId: string): Promise<boolean> {
-  const sub = await trx.selectFrom('subscriptions').select(['status', 'cancel_at_period_end']).where('org_id', '=', orgId).executeTakeFirst();
-  return sub !== undefined && (BLOCKING_SUBSCRIPTION as readonly string[]).includes(sub.status) && !sub.cancel_at_period_end;
+async function subscriptionFacts(trx: Tx, orgId: string) {
+  const sub = await trx.selectFrom('subscriptions').select(['status', 'cancel_at_period_end', 'current_period_end']).where('org_id', '=', orgId).executeTakeFirst();
+  return sub === undefined ? null : { status: sub.status, cancelAtPeriodEnd: sub.cancel_at_period_end, currentPeriodEnd: sub.current_period_end };
 }
+
+const subscriptionBlocks = async (trx: Tx, orgId: string): Promise<boolean> => subscriptionContinues(await subscriptionFacts(trx, orgId));
 
 export async function orgErasureStatus(db: Database, userId: string, workspaceId: string): Promise<OrgErasureStatus> {
   const { orgId } = await requireOwner(db, userId, workspaceId);
@@ -162,14 +157,19 @@ export async function requestOrgClosure(db: Database, userId: string, workspaceI
     const org = await trx.selectFrom('organizations').select(['name', 'status', 'erasure_due_at', 'erasure_reason']).where('id', '=', orgId).forUpdate().executeTakeFirstOrThrow();
     if (!sameName(confirmation, org.name)) throw new RefusedError('confirmation_incorrecte', 'Le nom saisi ne correspond pas.');
     if (org.erasure_reason === 'demande' && org.erasure_due_at !== null) return org.erasure_due_at;
-    if (await subscriptionBlocks(trx, orgId)) throw new RefusedError('abonnement_actif', 'Résiliez d’abord l’abonnement.');
-    const dueAt = inDays(now, ORG_CLOSURE_GRACE_DAYS);
+    const facts = await subscriptionFacts(trx, orgId);
+    if (subscriptionContinues(facts)) throw new RefusedError('abonnement_actif', 'Résiliez d’abord l’abonnement.');
+    // Résilié à l'échéance : la suppression attend la fin de la période payée.
+    const earliest = inDays(now, ORG_CLOSURE_GRACE_DAYS);
+    const paidUntil = subscriptionRunsUntil(facts, now);
+    const dueAt = paidUntil === null ? earliest : later(earliest, paidUntil);
     await trx
       .updateTable('organizations')
       .set({
         erasure_due_at: dueAt,
         erasure_reason: 'demande',
-        erasure_notices: ['j30'],
+        // Date au-delà de 30 jours : le préavis de J-30 repartira à son heure.
+        erasure_notices: dueAt.getTime() > earliest.getTime() ? [] : ['j30'],
         erasure_last_notice_at: now,
         closure_requested_by: userId,
         closure_previous_status: org.status === 'closed' ? 'active' : (org.status as 'active' | 'past_due' | 'suspended'),
@@ -256,8 +256,9 @@ async function blockingOrgs(trx: Tx, userId: string): Promise<{ orgId: string; n
     .execute();
   const blocking: { orgId: string; name: string; workspaceId: string | null }[] = [];
   for (const org of owned) {
-    if (org.erasure_reason === 'demande') continue;
-    const other = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', org.org_id).where('role', '=', 'owner').where('user_id', '<>', userId).executeTakeFirst();
+    // Une fermeture demandée libère le propriétaire, sauf si l'abonnement continue : elle sera levée.
+    if (org.erasure_reason === 'demande' && !(await subscriptionBlocks(trx, org.org_id))) continue;
+    const other =await trx.selectFrom('org_members').select('user_id').where('org_id', '=', org.org_id).where('role', '=', 'owner').where('user_id', '<>', userId).executeTakeFirst();
     if (other === undefined) blocking.push({ orgId: org.org_id, name: org.name, workspaceId: await firstWorkspace(trx, org.org_id) });
   }
   return blocking;
@@ -438,11 +439,74 @@ export interface ErasureReport {
   readonly failed: readonly string[];
 }
 
+/** Ce statut chez le fournisseur laisse-t-il supprimer l'organisation pour ce motif ? */
+function providerAllowsPurge(sub: ProviderSubscription, reason: ErasureReason, now: Date): boolean {
+  if (sub.cancelAtPeriodEnd && sub.currentPeriodEnd !== null && sub.currentPeriodEnd.getTime() <= now.getTime()) return true;
+  if (sub.status === 'active' || sub.status === 'incomplete') return false;
+  return reason === 'impaye';
+}
+
+/** Alerte l'éditeur d'une suppression reportée, au plus une fois par jour et par organisation. */
+async function alertDeferredPurge(trx: Tx, org: { readonly id: string; readonly name: string }, cause: string, now: Date): Promise<void> {
+  const recent = await trx
+    .selectFrom('notifications')
+    .select('id')
+    .where('kind', '=', 'purge_reportee')
+    .where(sql<string>`payload->>'orgId'`, '=', org.id)
+    .where('created_at', '>', new Date(now.getTime() - DAY))
+    .limit(1)
+    .executeTakeFirst();
+  if (recent === undefined) await alertEditor(trx, 'purge_reportee', { orgId: org.id, orgName: org.name, cause }, now);
+}
+
+/**
+ * Juste avant de supprimer : le fournisseur dit ce qui court vraiment (un événement a pu se
+ * perdre), puis tout abonnement restant est annulé. Renvoie false si la suppression doit attendre.
+ */
+async function settleSubscriptionsBeforePurge(
+  trx: Tx,
+  org: { readonly id: string; readonly name: string; readonly stripe_customer_id: string | null },
+  localSubscriptionId: string | null,
+  reason: ErasureReason,
+  provider: BillingProvider | null,
+  now: Date,
+  report: { failed: string[] },
+): Promise<boolean> {
+  if (org.stripe_customer_id === null && localSubscriptionId === null) return true;
+  const defer = async (cause: 'fournisseur_absent' | 'annulation_impossible' | 'abonnement_actif') => {
+    report.failed.push(org.id);
+    await alertDeferredPurge(trx, org, cause, now);
+    return false;
+  };
+  if (provider === null) return defer('fournisseur_absent');
+  let open: readonly ProviderSubscription[];
+  try {
+    open = org.stripe_customer_id === null ? [] : await provider.openSubscriptions(org.stripe_customer_id);
+  } catch (error) {
+    console.error(`Effacement : abonnements de ${org.id} illisibles`, error);
+    return defer('annulation_impossible');
+  }
+  const blocking = open.find((s) => !providerAllowsPurge(s, reason, now));
+  if (blocking !== undefined) {
+    // Paiement en cours chez le fournisseur : il aboutit ou expire, la passe suivante tranchera.
+    if (blocking.status === 'incomplete') return false;
+    if (reason === 'demande' && !blocking.cancelAtPeriodEnd) await liftOrgClosure(trx, org.id, orgStatusForSubscription(blocking.status), now);
+    return defer('abonnement_actif');
+  }
+  try {
+    for (const id of new Set([...open.map((s) => s.id), ...(localSubscriptionId === null ? [] : [localSubscriptionId])])) await provider.cancelSubscription(id);
+  } catch (error) {
+    console.error(`Effacement : annulation de l'abonnement de ${org.id} impossible`, error);
+    return defer('annulation_impossible');
+  }
+  return true;
+}
+
 /** Une organisation, sous verrou : programmation, préavis, puis suppression à la date. */
-async function processOrg(trx: Tx, orgId: string, now: Date, report: { notices: number; orgs: string[]; keys: string[] }): Promise<void> {
+async function processOrg(trx: Tx, orgId: string, now: Date, provider: BillingProvider | null, report: { notices: number; orgs: string[]; keys: string[]; failed: string[] }): Promise<void> {
   const org = await trx
     .selectFrom('organizations')
-    .select(['id', 'name', 'status', 'trial_ends_at', 'erasure_due_at', 'erasure_reason', 'erasure_notices'])
+    .select(['id', 'name', 'status', 'trial_ends_at', 'erasure_due_at', 'erasure_reason', 'erasure_notices', 'stripe_customer_id', 'payment_pending_until'])
     .where('id', '=', orgId)
     .forUpdate()
     .executeTakeFirst();
@@ -451,9 +515,23 @@ async function processOrg(trx: Tx, orgId: string, now: Date, report: { notices: 
   let dueAt = org.erasure_due_at;
   let reason = org.erasure_reason as ErasureReason | null;
   let sent: readonly string[] = org.erasure_notices;
+  const sub = await trx.selectFrom('subscriptions').select(['status', 'current_period_end', 'past_due_since', 'cancel_at_period_end', 'stripe_subscription_id']).where('org_id', '=', orgId).executeTakeFirst();
+  const facts = sub === undefined ? null : { status: sub.status, cancelAtPeriodEnd: sub.cancel_at_period_end, currentPeriodEnd: sub.current_period_end };
 
-  if (reason !== 'demande') {
-    const sub = await trx.selectFrom('subscriptions').select(['status', 'current_period_end', 'past_due_since']).where('org_id', '=', orgId).executeTakeFirst();
+  if (reason === 'demande') {
+    // Le client paie de nouveau : la fermeture tombe, quel que soit le chemin par lequel c'est arrivé.
+    if (subscriptionContinues(facts)) {
+      await liftOrgClosure(trx, orgId, orgStatusForSubscription(facts?.status ?? 'active'), now);
+      return;
+    }
+    // Période déjà payée : la suppression attend sa fin, avec un nouveau préavis.
+    const paidUntil = subscriptionRunsUntil(facts, now);
+    if (paidUntil !== null && dueAt !== null && dueAt.getTime() < paidUntil.getTime()) {
+      dueAt = paidUntil;
+      sent = [];
+      await trx.updateTable('organizations').set({ erasure_due_at: dueAt, erasure_notices: [], erasure_last_notice_at: null }).where('id', '=', orgId).execute();
+    }
+  } else {
     const rule = retentionRule(
       {
         orgStatus: org.status,
@@ -468,12 +546,16 @@ async function processOrg(trx: Tx, orgId: string, now: Date, report: { notices: 
       if (dueAt !== null) await trx.updateTable('organizations').set({ erasure_due_at: null, erasure_reason: null, erasure_notices: [], erasure_last_notice_at: null }).where('id', '=', orgId).execute();
       return;
     }
-    if (dueAt === null || rule.reason !== reason || rule.dueAt.getTime() > dueAt.getTime()) {
-      // Première programmation : toujours au moins 30 jours de préavis, même pour un cas ancien.
+    if (dueAt === null || rule.dueAt.getTime() > dueAt.getTime()) {
+      // Première programmation, ou date repoussée : toujours au moins 30 jours de préavis.
       dueAt = later(rule.dueAt, inDays(now, ERASURE_NOTICE_STEPS[0].days));
       reason = rule.reason;
       sent = [];
       await trx.updateTable('organizations').set({ erasure_due_at: dueAt, erasure_reason: reason, erasure_notices: [], erasure_last_notice_at: null }).where('id', '=', orgId).execute();
+    } else if (rule.reason !== reason) {
+      // Le motif change, la date annoncée ne se rapproche jamais.
+      reason = rule.reason;
+      await trx.updateTable('organizations').set({ erasure_reason: reason }).where('id', '=', orgId).execute();
     }
   }
   if (dueAt === null || reason === null) return;
@@ -489,6 +571,10 @@ async function processOrg(trx: Tx, orgId: string, now: Date, report: { notices: 
     return;
   }
   if (dueAt.getTime() > now.getTime() || !sent.includes(FINAL_STEP)) return;
+  // Un paiement commencé retient la suppression jusqu'à son issue.
+  if (org.payment_pending_until !== null && org.payment_pending_until.getTime() > now.getTime()) return;
+  const localSubscription = sub?.stripe_subscription_id != null && sub.status !== 'canceled' ? sub.stripe_subscription_id : null;
+  if (!(await settleSubscriptionsBeforePurge(trx, org, localSubscription, reason, provider, now, report))) return;
   report.keys.push(...(await purgeOrg(trx, orgId, now)));
   report.orgs.push(orgId);
 }
@@ -532,14 +618,15 @@ async function processUser(trx: Tx, userId: string, now: Date, report: { notices
 /**
  * Tâche de fond : programme les suppressions dues, envoie les préavis, supprime ce qui est
  * arrivé à échéance. Chaque cible est traitée dans sa propre transaction : un échec n'en
- * bloque pas une autre et ne laisse aucune suppression à moitié faite.
+ * bloque pas une autre et ne laisse aucune suppression à moitié faite. Sans fournisseur de
+ * paiement, une organisation qui a un client Stripe n'est pas supprimée.
  */
-export async function runErasureTick(db: Database, now: Date): Promise<ErasureReport> {
-  const report = { notices: 0, orgs: [] as string[], workspaces: [] as string[], users: [] as string[], keys: [] as string[] };
+export async function runErasureTick(db: Database, now: Date, provider: BillingProvider | null = null): Promise<ErasureReport> {
+  const report = { notices: 0, orgs: [] as string[], workspaces: [] as string[], users: [] as string[], keys: [] as string[], failed: [] as string[] };
   const failed: string[] = [];
   /** Une transaction par cible. Le compte rendu n'est gardé que si elle a été validée. */
   const each = async (id: string, work: (trx: Tx, partial: typeof report) => Promise<void>) => {
-    const partial = { notices: 0, orgs: [] as string[], workspaces: [] as string[], users: [] as string[], keys: [] as string[] };
+    const partial = { notices: 0, orgs: [] as string[], workspaces: [] as string[], users: [] as string[], keys: [] as string[], failed: [] as string[] };
     try {
       await asSystem(db, (trx) => work(trx, partial));
     } catch (error) {
@@ -552,6 +639,7 @@ export async function runErasureTick(db: Database, now: Date): Promise<ErasureRe
     report.workspaces.push(...partial.workspaces);
     report.users.push(...partial.users);
     report.keys.push(...partial.keys);
+    failed.push(...partial.failed);
   };
   // Seules les organisations que la règle peut concerner : la tâche tourne toutes les heures.
   const orgs = await asSystem(db, (trx) =>
@@ -569,7 +657,7 @@ export async function runErasureTick(db: Database, now: Date): Promise<ErasureRe
       )
       .execute(),
   );
-  for (const org of orgs) await each(org.id, (trx, partial) => processOrg(trx, org.id, now, partial));
+  for (const org of orgs) await each(org.id, (trx, partial) => processOrg(trx, org.id, now, provider, partial));
   const workspaces = await asSystem(db, (trx) => trx.selectFrom('workspaces').select('id').where('deletion_due_at', 'is not', null).execute());
   for (const ws of workspaces) await each(ws.id, (trx, partial) => processWorkspace(trx, ws.id, now, partial));
   const users = await asSystem(db, (trx) => trx.selectFrom('users').select('id').where('deletion_due_at', 'is not', null).execute());

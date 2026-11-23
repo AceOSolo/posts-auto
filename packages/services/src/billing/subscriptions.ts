@@ -13,6 +13,7 @@ import { sql } from 'kysely';
 import { workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { alertEditor, liftOrgClosure, paymentPendingUntil, subscriptionContinues } from '../rgpd/closure.ts';
 import { loadLegalIdentity } from '../site/legal.ts';
 import { type Allowance, BILLABLE_ACCOUNT_STATUSES, UNPAID_SUSPENSION_DAYS, allowanceForWorkspace, quotaWindow } from './allowance.ts';
 import type { BillingEvent, BillingProvider } from './stripe.ts';
@@ -47,6 +48,8 @@ export interface BillingOverview {
   /** Seul le propriétaire gère l'abonnement. */
   readonly canManage: boolean;
   readonly trialEndsAt: Date | null;
+  /** Fermeture demandée en cours : souscrire l'annule. */
+  readonly closureDueAt: Date | null;
   readonly subscription: {
     readonly planKey: string;
     readonly planName: string;
@@ -87,7 +90,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
   const { orgId, owner } = await asUser(db, userId, (trx) => orgOf(trx, userId, workspaceId));
   // Membre vérifié ci-dessus ; les compteurs portent sur toute l'organisation.
   return asSystem(db, async (trx) => {
-    const org = await trx.selectFrom('organizations').select(['name', 'kind', 'trial_ends_at']).where('id', '=', orgId).executeTakeFirstOrThrow();
+    const org = await trx.selectFrom('organizations').select(['name', 'kind', 'trial_ends_at', 'erasure_due_at', 'erasure_reason']).where('id', '=', orgId).executeTakeFirstOrThrow();
     const sub = await trx.selectFrom('subscriptions as s').innerJoin('plans as p', 'p.key', 's.plan_key').selectAll('s').select('p.name as plan_name').where('s.org_id', '=', orgId).executeTakeFirst();
     const plans = await trx.selectFrom('plans').selectAll().where('active', '=', true).orderBy('position').execute();
     const packs = await trx.selectFrom('quota_pack_offers').selectAll().where('active', '=', true).orderBy('key').execute();
@@ -110,6 +113,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
       orgKind: org.kind as 'entreprise' | 'agence',
       canManage: owner,
       trialEndsAt: org.trial_ends_at,
+      closureDueAt: org.erasure_reason === 'demande' ? org.erasure_due_at : null,
       subscription:
         sub === undefined
           ? null
@@ -187,6 +191,8 @@ export async function startSubscription(
   }
   const quantity = Math.max(1, await asSystem(db, (trx) => billableAccounts(trx, orgId)));
   const customerId = await customerFor(db, provider, orgId, userId);
+  // Paiement commencé : aucune suppression ne part pendant qu'il aboutit.
+  await asSystem(db, (trx) => trx.updateTable('organizations').set({ payment_pending_until: paymentPendingUntil(now) }).where('id', '=', orgId).execute());
   const { url } = await provider.createCheckout({
     mode: 'subscription',
     customerId,
@@ -252,11 +258,18 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
     if (fresh === undefined) return false;
     switch (event.kind) {
       case 'subscription': {
+        // Verrou de l'organisation : une purge en cours se termine d'abord, ou n'a pas lieu.
         const org =
           event.orgId !== null
-            ? await trx.selectFrom('organizations').select('id').where('id', '=', event.orgId).executeTakeFirst()
-            : await trx.selectFrom('organizations').select('id').where('stripe_customer_id', '=', event.customerId).executeTakeFirst();
-        if (org === undefined) return true;
+            ? await trx.selectFrom('organizations').select(['id', 'erasure_reason']).where('id', '=', event.orgId).forUpdate().executeTakeFirst()
+            : await trx.selectFrom('organizations').select(['id', 'erasure_reason']).where('stripe_customer_id', '=', event.customerId).forUpdate().executeTakeFirst();
+        if (org === undefined) {
+          // Un abonnement qui court pour une organisation disparue continuerait d'être prélevé.
+          if (event.status === 'active' || event.status === 'past_due' || event.status === 'unpaid') {
+            await alertEditor(trx, 'paiement_orphelin', { cause: 'abonnement', subscriptionId: event.subscriptionId, customerId: event.customerId, status: event.status }, now);
+          }
+          return true;
+        }
         const plan = await trx
           .selectFrom('plans')
           .select('key')
@@ -264,16 +277,21 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
           .executeTakeFirst();
         const current = await trx
           .selectFrom('subscriptions')
-          .select(['plan_key', 'past_due_since', 'stripe_subscription_id', 'status', 'current_period_start', 'quantity', 'paid_quantity'])
+          .select(['plan_key', 'past_due_since', 'stripe_subscription_id', 'status', 'current_period_start', 'quantity', 'paid_quantity', 'last_event_at'])
           .where('org_id', '=', org.id)
           .executeTakeFirst();
+        if (event.status === 'incomplete') await trx.updateTable('organizations').set({ payment_pending_until: paymentPendingUntil(now) }).where('id', '=', org.id).execute();
+        // Stripe ne garantit pas l'ordre : un état ancien de cet abonnement n'écrase pas un état récent.
+        if (current?.stripe_subscription_id === event.subscriptionId && event.occurredAt !== undefined && current.last_event_at !== null && event.occurredAt.getTime() < current.last_event_at.getTime()) return true;
         // Stripe ne garantit pas l'ordre des événements : celui d'un autre abonnement ne remplace
         // le courant que s'il s'agit d'un abonnement plus récent.
         if (current?.stripe_subscription_id != null && current.stripe_subscription_id !== event.subscriptionId) {
           const currentEnded = current.status === 'canceled' || current.status === 'incomplete';
           const start = event.periodStart.getTime();
           const currentStart = current.current_period_start.getTime();
-          const replaces = currentEnded ? event.status !== 'canceled' && start >= currentStart : event.status === 'active' && start > currentStart;
+          // Une tentative non aboutie n'efface pas la fin de l'abonnement : la durée de conservation en part.
+          const failedAttempt = event.status === 'incomplete' && current.status === 'canceled';
+          const replaces = currentEnded ? event.status !== 'canceled' && !failedAttempt && start >= currentStart : event.status === 'active' && start > currentStart;
           if (!replaces) return true;
         }
         const planKey = plan?.key ?? current?.plan_key;
@@ -293,16 +311,22 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
           // Une résiliation pendant un impayé garde la date de l'impayé : la suspension continue.
           past_due_since:
             event.status === 'past_due' || event.status === 'unpaid' ? (current?.past_due_since ?? now) : event.status === 'canceled' ? (current?.past_due_since ?? null) : null,
+          last_event_at: event.occurredAt ?? now,
           updated_at: now,
           ...(event.status === 'active' && { reminders_sent: [] as string[] }),
         };
         await trx.insertInto('subscriptions').values({ org_id: org.id, ...values }).onConflict((oc) => oc.column('org_id').doUpdateSet(values)).execute();
         const unpaidCancel = event.status === 'canceled' && values.past_due_since !== null;
+        const status = event.status === 'past_due' ? 'past_due' : event.status === 'unpaid' || unpaidCancel ? 'suspended' : 'active';
         await trx
           .updateTable('organizations')
-          .set({ status: event.status === 'past_due' ? 'past_due' : event.status === 'unpaid' || unpaidCancel ? 'suspended' : 'active', stripe_customer_id: event.customerId })
+          .set({ status, stripe_customer_id: event.customerId, ...(event.status === 'active' && { payment_pending_until: null }) })
           .where('id', '=', org.id)
           .execute();
+        // Un abonnement qui continue annule la fermeture, quel que soit le chemin.
+        if (org.erasure_reason === 'demande' && subscriptionContinues({ status: event.status, cancelAtPeriodEnd: event.cancelAtPeriodEnd, currentPeriodEnd: event.periodEnd })) {
+          await liftOrgClosure(trx, org.id, status, now);
+        }
         return true;
       }
       case 'payment_failed': {
@@ -317,21 +341,36 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
         return true;
       }
       case 'payment_succeeded': {
+        const owner = await trx.selectFrom('subscriptions').select('org_id').where('stripe_subscription_id', '=', event.subscriptionId).executeTakeFirst();
+        const org = owner === undefined ? undefined : await trx.selectFrom('organizations').select(['id', 'erasure_reason']).where('id', '=', owner.org_id).forUpdate().executeTakeFirst();
+        if (org === undefined) {
+          // Client connu : l'événement d'abonnement arrive simplement après. Sinon, de l'argent reçu pour personne.
+          const known = event.customerId === undefined ? undefined : await trx.selectFrom('organizations').select('id').where('stripe_customer_id', '=', event.customerId).executeTakeFirst();
+          if (known === undefined) await alertEditor(trx, 'paiement_orphelin', { cause: 'paiement', subscriptionId: event.subscriptionId, customerId: event.customerId ?? null }, now);
+          return true;
+        }
         const paid = await trx
           .updateTable('subscriptions')
           .set({ status: 'active', past_due_since: null, reminders_sent: [], updated_at: now })
           .where('stripe_subscription_id', '=', event.subscriptionId)
           .where('status', 'in', ['past_due', 'unpaid', 'incomplete', 'active'])
-          .returning('org_id')
+          .returning(['org_id', 'cancel_at_period_end', 'current_period_end'])
           .executeTakeFirst();
-        // Le règlement lève la suspension (FAC-06) : rédaction et publication reprennent.
-        if (paid !== undefined) await trx.updateTable('organizations').set({ status: 'active' }).where('id', '=', paid.org_id).execute();
+        if (paid !== undefined) {
+          // Le règlement lève la suspension (FAC-06) : rédaction et publication reprennent.
+          await trx.updateTable('organizations').set({ status: 'active', payment_pending_until: null }).where('id', '=', paid.org_id).execute();
+          if (org.erasure_reason === 'demande' && subscriptionContinues({ status: 'active', cancelAtPeriodEnd: paid.cancel_at_period_end, currentPeriodEnd: paid.current_period_end })) {
+            await liftOrgClosure(trx, paid.org_id, 'active', now);
+          }
+        }
         return true;
       }
       case 'pack_paid': {
         const offer = await trx.selectFrom('quota_pack_offers').selectAll().where('key', '=', event.offerKey).executeTakeFirst();
         const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', event.workspaceId).executeTakeFirst();
         const sub = ws === undefined ? undefined : await trx.selectFrom('subscriptions').select(['current_period_start', 'current_period_end']).where('org_id', '=', ws.org_id).executeTakeFirst();
+        // Un pack payé pour un espace disparu : à rembourser, l'éditeur doit le savoir.
+        if (ws === undefined) await alertEditor(trx, 'paiement_orphelin', { cause: 'pack', workspaceId: event.workspaceId, ref: event.ref }, now);
         if (offer === undefined || sub === undefined) return true;
         // Le pack vaut pour le mois de quota en cours (RÈG-20).
         const window = quotaWindow(sub.current_period_start, sub.current_period_end, now);

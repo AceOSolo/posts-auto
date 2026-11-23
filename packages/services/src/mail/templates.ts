@@ -117,13 +117,20 @@ export function signupMail(ctx: TemplateContext, url: string): RenderedMail {
 }
 
 /** ONB-07 : invitation dans un espace ; `validDays` : durée du lien, null pour un lien de 15 minutes. */
-export function invitationMail(ctx: TemplateContext, url: string, workspaceName: string, inviterName: string | null, validDays: number | null = null): RenderedMail {
+export function invitationMail(ctx: TemplateContext, url: string, workspaceName: string, inviterName: string | null, validDays: number | null = null, role: string | null = null): RenderedMail {
+  // Chacun lit ce qu'il fera vraiment : la com' pilote, le lecteur suit, le titulaire valide.
+  const mission =
+    role === 'admin' || role === 'editor'
+      ? 'Vous y pilotez la communication : planning, rédaction et suivi des validations de chaque compte.'
+      : role === 'viewer'
+        ? 'Vous y suivez le planning et les posts de l’équipe.'
+        : 'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans votre accord.';
   return compose(
     ctx,
     `Invitation : posts LinkedIn de ${workspaceName}`,
     [
       `${inviterName ?? 'Un administrateur'} vous invite à rejoindre l’espace « ${workspaceName} », où sont préparés les posts LinkedIn de votre entreprise.`,
-      'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans votre accord.',
+      mission,
       validDays === null
         ? 'Ce lien de connexion est valable 15 minutes. Passé ce délai, demandez-en un nouveau sur la page de connexion, avec cette adresse e-mail.'
         : `Ce lien est valable ${validDays} jours et ne sert qu’une fois. Passé ce délai, demandez-en un nouveau sur la page de connexion, avec cette adresse e-mail.`,
@@ -440,11 +447,64 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       return compose(
         ctx,
         `Suppression définitive prévue le ${date}`,
-        [`${what} seront définitivement supprimés le ${date}.`, why, avoid],
+        [`${what} seront définitivement ${scope === 'compte' || scope === 'espace' ? 'supprimés' : 'supprimées'} le ${date}.`, why, avoid],
         { label: reason === 'demande' ? 'Annuler ou exporter' : 'Conserver mes données', url: target },
         null,
       );
     }
+    case 'fermeture_levee':
+      return compose(
+        ctx,
+        'Votre organisation reste ouverte',
+        [`Votre abonnement est actif : la fermeture de « ${str(payload['name'], 'votre organisation')} » est annulée et vos données sont conservées. La rédaction et la publication reprennent.`],
+        { label: 'Voir l’abonnement', url: workspaceId ? `${ctx.appUrl}/abonnement/${encodeURIComponent(workspaceId)}` : `${ctx.appUrl}/` },
+        null,
+      );
+    case 'mfa_rappel': {
+      const deadline = longDate(payload['deadline']);
+      const open = 'Votre abonnement, vos paiements et l’export de vos données restent accessibles dans tous les cas.';
+      return payload['step'] === 'fin'
+        ? compose(
+            ctx,
+            'Activez la double authentification pour continuer',
+            ['Depuis cette date, la rédaction et la validation dans l’application attendent que la double authentification soit activée. Cela prend deux minutes avec une application gratuite sur votre téléphone.', open],
+            { label: 'L’activer', url: `${ctx.appUrl}/securite` },
+            null,
+          )
+        : compose(
+            ctx,
+            payload['step'] === 'j1' ? 'Double authentification : à activer avant demain' : 'Double authentification : plus que 3 jours',
+            [`Pour protéger les comptes LinkedIn de votre entreprise, la double authentification est obligatoire pour votre rôle à partir du ${deadline}. Cela prend deux minutes avec une application gratuite sur votre téléphone.`, `Sans elle, la rédaction et la validation dans l’application attendront son activation. ${open}`],
+            { label: 'L’activer', url: `${ctx.appUrl}/securite` },
+            null,
+          );
+    }
+    case 'paiement_orphelin':
+      return compose(
+        ctx,
+        'Rostra : paiement reçu pour une organisation disparue',
+        [
+          `Stripe signale un paiement ou un abonnement actif sans organisation correspondante (${str(payload['cause'], 'paiement')}).`,
+          `Abonnement : ${str(payload['subscriptionId'], 'inconnu')}. Client Stripe : ${str(payload['customerId'], 'inconnu')}. Référence : ${str(payload['ref'], 'aucune')}.`,
+          'Vérifiez dans Stripe, annulez l’abonnement s’il court encore et remboursez si nécessaire.',
+        ],
+        { label: 'Ouvrir la supervision', url: `${ctx.appUrl}/admin/supervision` },
+        null,
+      );
+    case 'purge_reportee':
+      return compose(
+        ctx,
+        `Rostra : suppression reportée pour ${str(payload['orgName'], 'une organisation')}`,
+        [
+          payload['cause'] === 'abonnement_actif'
+            ? 'Stripe indique un abonnement encore en cours alors que la suppression était due : rien n’a été supprimé. Vérifiez l’abonnement dans Stripe.'
+            : payload['cause'] === 'fournisseur_absent'
+              ? 'Le paiement n’est pas configuré sur le serveur : l’abonnement ne peut pas être annulé, donc rien n’a été supprimé.'
+              : 'L’abonnement n’a pas pu être annulé chez Stripe : rien n’a été supprimé. La tâche réessaie à chaque passage.',
+        ],
+        { label: 'Ouvrir la supervision', url: `${ctx.appUrl}/admin/supervision` },
+        null,
+      );
     case 'quota_alerte': {
       // FAC-04, RÈG-20 : alerte à 80 %, puis au plafond.
       const full = String(payload['kind']).endsWith('_100');

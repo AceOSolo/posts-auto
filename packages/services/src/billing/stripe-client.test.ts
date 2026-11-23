@@ -32,6 +32,49 @@ describe('client Stripe', () => {
     expect(calls.every((call) => call.version === STRIPE_API_VERSION)).toBe(true);
   });
 
+  it('abonnements ouverts d’un client : terminés écartés, toutes les pages lues', async () => {
+    const { client, calls } = stripe((url) =>
+      url.includes('starting_after=sub_2')
+        ? json({ has_more: false, data: [{ id: 'sub_3', status: 'incomplete', items: { data: [{ current_period_end: 1_900_000_000 }] } }] })
+        : json({
+            has_more: true,
+            data: [
+              { id: 'sub_1', status: 'canceled' },
+              { id: 'sub_0', status: 'incomplete_expired' },
+              { id: 'sub_2', status: 'trialing', cancel_at_period_end: true, current_period_end: 1_800_000_000 },
+            ],
+          }),
+    );
+    expect(await client.openSubscriptions('cus_1')).toEqual([
+      { id: 'sub_2', status: 'active', cancelAtPeriodEnd: true, currentPeriodEnd: new Date(1_800_000_000_000) },
+      { id: 'sub_3', status: 'incomplete', cancelAtPeriodEnd: false, currentPeriodEnd: new Date(1_900_000_000_000) },
+    ]);
+    expect(calls[0]?.url).toContain('customer=cus_1');
+    expect(calls[0]?.url).toContain('status=all');
+  });
+
+  it('annulation : immédiate, sans effet sur un abonnement déjà terminé ou inconnu, en échec si Stripe refuse', async () => {
+    const methods: string[] = [];
+    const running = stripe((_url, init) => {
+      methods.push(String(init.method));
+      return json({ id: 'sub_1', status: init.method === 'DELETE' ? 'canceled' : 'active' });
+    });
+    await running.client.cancelSubscription('sub_1');
+    expect(methods).toEqual(['GET', 'DELETE']);
+    expect(running.calls[1]?.url).toBe('https://api.stripe.com/v1/subscriptions/sub_1');
+
+    for (const response of [() => json({ id: 'sub_1', status: 'canceled' }), () => json({ error: { message: 'No such subscription' } }, 404)]) {
+      const done = stripe(response);
+      await done.client.cancelSubscription('sub_1');
+      expect(done.calls).toHaveLength(1);
+    }
+
+    const refused = stripe((_url, init) => (init.method === 'DELETE' ? json({ error: { message: 'Refus' } }, 402) : json({ id: 'sub_1', status: 'active' })));
+    await expect(refused.client.cancelSubscription('sub_1')).rejects.toBeInstanceOf(BillingError);
+    const down = stripe(() => json({ error: { message: 'Panne' } }, 500));
+    await expect(down.client.cancelSubscription('sub_1')).rejects.toBeInstanceOf(BillingError);
+  });
+
   it('portail, quantité au prorata ou non, refus et panne', async () => {
     const { client, calls } = stripe((url) =>
       url.includes('billing_portal') ? json({ url: 'https://portal.stripe.test' }) : url.includes('/v1/subscriptions/') ? json({ items: { data: [{ id: 'si_1' }] } }) : json({}),

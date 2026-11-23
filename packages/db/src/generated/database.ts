@@ -459,6 +459,7 @@ export interface Organizations {
   id: Generated<string>;
   kind: string;
   name: string;
+  payment_pending_until: Timestamp | null;
   status: Generated<string>;
   stripe_customer_id: string | null;
   stripe_email_pending: string | null;
@@ -824,6 +825,7 @@ export interface Subscriptions {
   cancel_at_period_end: Generated<boolean>;
   current_period_end: Timestamp;
   current_period_start: Timestamp;
+  last_event_at: Timestamp | null;
   org_id: string;
   overage_policy: Generated<string>;
   paid_quantity: number | null;
@@ -903,6 +905,7 @@ export interface Users {
   id: Generated<string>;
   last_login_at: Timestamp | null;
   locale: Generated<string>;
+  mfa_reminders: Generated<string[]>;
   updated_at: Generated<Timestamp>;
 }
 

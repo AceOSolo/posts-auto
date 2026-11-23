@@ -6,12 +6,13 @@
  * 3. fin d'essai annoncée trois jours avant, la veille et le jour même (propriétaires) ;
  * 4. alerte à 80 % et à 100 % du quota du mois (administrateurs et propriétaires) ;
  * 5. effacement des données aux durées publiées (résiliation, essai, impayé) et à la demande,
- *    avec préavis, médias compris (rgpd/erasure.ts).
+ *    avec préavis, médias compris (rgpd/erasure.ts) ; un client qui paie n'est jamais supprimé ;
+ * 6. double authentification : rappels par e-mail avant l'échéance (auth/totp.ts).
  *
  * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueTrialReminders, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialReminders, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
@@ -67,7 +68,9 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
     );
   }
 
-  const erasure = await runErasureTick(db, now);
+  await dueMfaReminders(db, now);
+
+  const erasure = await runErasureTick(db, now, deps.provider);
   for (const key of erasure.storageKeys) await deps.media.remove(key).catch(() => undefined);
 
   return { quantities: quantities.updated.length, dunning: dunning.length, trialReminders: trialReminders.length, usageAlerts: alerts.length, purged: erasure.purgedOrganizations };
