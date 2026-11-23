@@ -12,7 +12,10 @@
  * à LinkedIn ; une tentative à l'issue incertaine n'est jamais rejouée automatiquement.
  */
 import {
+  type AbandonReason,
   type Actor,
+  ALWAYS_BLOCKING_ACCOUNT_STATUSES,
+  API_PUBLISHABLE_ACCOUNT_STATUSES,
   type PostCommand,
   type PostStatus,
   SLOT_OCCUPYING_STATUSES,
@@ -21,22 +24,29 @@ import {
   departureForValidatedPost,
 } from '@posts-auto/core';
 import { type DB, type Database, type Tx, asSystem, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
-import type { Updateable } from 'kysely';
+import { type Updateable, sql } from 'kysely';
 import {
   type LinkedInImageMime,
   type LinkedInPublisher,
   type PublishImage,
   LinkedInError,
+  afterRateLimitReset,
+  describeFinalFailure,
   describeForUser,
+  describeRecovery,
 } from '@posts-auto/linkedin';
 import { createHmac } from 'node:crypto';
 import type { MediaStore } from '../media/media-store.ts';
 import { enqueueTeamChat, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
-import { alertRecipients, notify } from '../notifications/recipients.ts';
+import { alertRecipients, deciders, notify } from '../notifications/recipients.ts';
+import { describeSlot } from '../scheduling/reschedule-job.ts';
 import type { TokenCipher } from '../secrets/token-cipher.ts';
 
 /** PUB-04 : 3 nouvelles tentatives, à 1, 5 puis 15 minutes. */
 export const RETRY_DELAYS_MINUTES = [1, 5, 15] as const;
+/** Après ces essais, un échec certain repart seul chaque heure, pendant cette durée au plus. */
+export const RECOVERY_WINDOW_HOURS = 26;
+const RECOVERY_EVERY_MINUTES = 60;
 /** Au-delà de ce retard, un post validé suit RÈG-06 (départ immédiat ou nouveau créneau). */
 export const LATE_GRACE_MINUTES = 15;
 /**
@@ -48,6 +58,17 @@ const START_BATCH = 50;
 const ATTEMPTS_PER_TICK = 20;
 
 const SYSTEM: Actor = { kind: 'system' };
+
+const quoted = (values: readonly string[]) => sql.join(values.map((value) => sql.lit(value)));
+
+/**
+ * RÈG-22 : seul un compte publiable entre dans la file. Le filtre est dans la requête, avant
+ * sa limite : les posts d'un compte bloqué ne prennent jamais la place de ceux des autres.
+ */
+const accountIsPublishable = sql<boolean>`(
+  (a.publish_mode = 'auto' and a.status in (${quoted(API_PUBLISHABLE_ACCOUNT_STATUSES)}))
+  or (a.publish_mode <> 'auto' and a.status not in (${quoted(ALWAYS_BLOCKING_ACCOUNT_STATUSES)}))
+)`;
 
 export interface PublicationDeps {
   readonly db: Database;
@@ -87,8 +108,10 @@ export async function runPublicationTick(deps: PublicationDeps): Promise<Publica
   const clock = deps.clock ?? (() => new Date());
   const report = emptyReport();
   await recoverInterruptedSends(deps, clock(), report);
+  await abandonPastEvents(deps, clock(), report);
   await startDuePosts(deps, clock(), report);
   await stopRetriesAfterEvent(deps, clock(), report);
+  await resumeFailedPosts(deps, clock(), report);
   for (let i = 0; i < ATTEMPTS_PER_TICK; i += 1) {
     const processed = await processNextAttempt(deps, clock, report);
     if (!processed) break;
@@ -113,7 +136,7 @@ async function transition(
   command: PostCommand,
   at: Date,
   extra: Updateable<DB['posts']> = {},
-  hasBlockingMarkers = false,
+  { hasBlockingMarkers = false, recordHistory = true }: { readonly hasBlockingMarkers?: boolean; readonly recordHistory?: boolean } = {},
 ): Promise<void> {
   const result = applyPostCommand({ status: post.status, hasBlockingMarkers }, command, SYSTEM, at);
   if (!result.ok) throw new Error(`Transition refusée (${command.type} depuis ${post.status}) : ${result.error}`);
@@ -124,6 +147,7 @@ async function transition(
     .where('status', '=', post.status)
     .executeTakeFirst();
   if (updated.numUpdatedRows !== 1n) throw new Error(`Le post ${post.id} a changé de statut pendant la transition`);
+  if (!recordHistory) return;
   await trx
     .insertInto('post_status_history')
     .values({
@@ -194,6 +218,44 @@ async function recoverInterruptedSends(deps: PublicationDeps, now: Date, report:
 
 const BLOCKING_MARKER_REASON = 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] présent : nouvelle validation nécessaire (RÈG-05)';
 
+/** Sortie du circuit décidée par la file : le titulaire et les administrateurs savent pourquoi. */
+async function abandonWithAlert(
+  trx: Tx,
+  post: PostRef & { readonly account_id: string; readonly display_name: string | null },
+  reason: AbandonReason,
+  now: Date,
+  report: PublicationReport,
+) {
+  await transition(trx, post, { type: 'abandon', reason }, now);
+  const recipients = await alertRecipients(trx, post.workspace_id, post.account_id);
+  await notify(trx, recipients, post.workspace_id, 'post_abandonne', { postId: post.id, reason, accountName: post.display_name, validated: true }, ['email', 'in_app']);
+  await audit(trx, post.workspace_id, 'post.abandonne', post.id, { reason }, now);
+  report.abandoned.push(post.id);
+}
+
+/**
+ * RÈG-11 : l'événement est passé, le post validé ne partira plus. L'alerte part tout de suite,
+ * même si le compte est encore à reconnecter : personne ne doit le croire parti.
+ */
+async function abandonPastEvents(deps: PublicationDeps, now: Date, report: PublicationReport) {
+  await asSystem(deps.db, async (trx) => {
+    const posts = await trx
+      .selectFrom('posts as p')
+      .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
+      .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.status', 'a.display_name'])
+      .where('p.status', '=', 'valide')
+      .where('p.must_publish_by', '<', now)
+      .where(workspaceNotSuspended('p.workspace_id'))
+      .where(workspaceNotBlockedByPayment('p.workspace_id', now))
+      .orderBy('p.must_publish_by')
+      .limit(START_BATCH)
+      .forUpdate('p')
+      .skipLocked()
+      .execute();
+    for (const post of posts) await abandonWithAlert(trx, post, 'evenement_passe', now, report);
+  });
+}
+
 async function startDuePosts(deps: PublicationDeps, now: Date, report: PublicationReport) {
   await asSystem(deps.db, async (trx) => {
     const due = await trx
@@ -209,14 +271,13 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
         'p.status',
         'p.scheduled_at',
         'p.must_publish_by',
+        'p.week_start',
+        'p.first_comment',
         'v.has_blocking_markers',
-        'a.status as account_status',
         'a.publish_mode',
         'a.display_name',
         'a.holder_user_id',
         'v.body',
-        'w.status as workspace_status',
-        'o.status as org_status',
         'w.timezone',
         'w.allowed_hours',
         'w.holidays_calendar',
@@ -227,6 +288,11 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
       ])
       .where('p.status', '=', 'valide')
       .where('p.scheduled_at', '<=', now)
+      // Abonnement suspendu (FAC-06), espace en pause, compte non connecté (RÈG-22) : le post
+      // reste validé, hors de la file, et partira quand la situation sera rétablie.
+      .where('w.status', '=', 'active')
+      .where('o.status', 'in', ['active', 'past_due'])
+      .where(accountIsPublishable)
       .where(workspaceNotSuspended('p.workspace_id'))
       .where(workspaceNotBlockedByPayment('p.workspace_id', now))
       .orderBy('p.scheduled_at')
@@ -236,26 +302,20 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
       .execute();
 
     for (const post of due) {
-      // Abonnement suspendu (FAC-06), espace en pause, compte non connecté (RÈG-22) :
-      // le post reste validé et partira quand la situation sera rétablie.
-      if (post.workspace_status !== 'active') continue;
-      if (post.org_status !== 'active' && post.org_status !== 'past_due') continue;
-      // PUB-09, LNK-08 : publication manuelle ou par webhook : pas besoin d'une connexion valable.
+      // PUB-09 : publication manuelle : le post part par e-mail au titulaire.
       const manual = post.publish_mode === 'manual';
-      const viaApi = post.publish_mode === 'auto';
-      if (viaApi && post.account_status !== 'connected' && post.account_status !== 'expiring') continue;
-      if (!viaApi && (post.account_status === 'paused' || post.account_status === 'revoked')) continue;
 
       // RÈG-11 : jamais après l'événement.
       if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
-        await transition(trx, post, { type: 'abandon', reason: 'evenement_passe' }, now);
-        report.abandoned.push(post.id);
+        await abandonWithAlert(trx, post, 'evenement_passe', now, report);
         continue;
       }
 
       // RÈG-05 : un marqueur bloquant (réapparu après une correction) renvoie en validation.
       if (post.has_blocking_markers !== false) {
         await transition(trx, post, { type: 'withdraw', reason: BLOCKING_MARKER_REASON }, now);
+        await trx.updateTable('posts').set({ reminders_sent: [] }).where('id', '=', post.id).execute();
+        await notify(trx, await deciders(trx, post.account_id), post.workspace_id, 'post_a_revalider', { postId: post.id, accountName: post.display_name, cause: 'marqueur' }, ['email', 'in_app']);
         report.withdrawn.push(post.id);
         continue;
       }
@@ -282,16 +342,33 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
           { calendar, rules: slotRulesOf(post), occupied },
         );
         if (decision.kind === 'abandon') {
-          await transition(trx, post, { type: 'abandon', reason: decision.reason }, now);
-          report.abandoned.push(post.id);
+          await abandonWithAlert(trx, post, decision.reason, now, report);
           continue;
         }
         if (decision.kind === 'move') {
+          const weekStart = weekStartOf(decision.at, calendar);
+          await trx.updateTable('posts').set({ scheduled_at: decision.at, week_start: weekStart }).where('id', '=', post.id).execute();
+          // VAL-09, RÈG-22 : le déplacement est tracé et annoncé (statut inchangé).
           await trx
-            .updateTable('posts')
-            .set({ scheduled_at: decision.at, week_start: weekStartOf(decision.at, calendar) })
-            .where('id', '=', post.id)
+            .insertInto('post_status_history')
+            .values({
+              workspace_id: post.workspace_id,
+              post_id: post.id,
+              from_status: 'valide',
+              to_status: 'valide',
+              actor_kind: 'system',
+              reason: `Départ manqué : ${describeSlot(post.scheduled_at, post.timezone)} → ${describeSlot(decision.at, post.timezone)}`,
+              at: now,
+            })
             .execute();
+          await notify(
+            trx,
+            await deciders(trx, post.account_id),
+            post.workspace_id,
+            'post_replanifie',
+            { postId: post.id, accountName: post.display_name, from: post.scheduled_at.toISOString(), to: decision.at.toISOString(), movedToAnotherWeek: weekStart !== post.week_start, late: true },
+            ['email', 'in_app'],
+          );
           report.moved.push(post.id);
           continue;
         }
@@ -314,17 +391,25 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
   });
 }
 
+interface ManualPost extends PostRef {
+  readonly account_id: string;
+  readonly scheduled_at: Date;
+  readonly body: string | null;
+  readonly first_comment: string | null;
+  readonly display_name: string | null;
+  readonly holder_user_id: string | null;
+}
+
 /**
  * PUB-09 : au créneau, le post validé part par e-mail au titulaire (texte et images) au lieu
- * de l'API ; il quitte la file comme publié, marqué « publication manuelle ».
+ * de l'API. Il reste « en cours d'envoi » jusqu'à la confirmation de l'e-mail.
  */
-async function sendForManualPublication(
-  trx: Tx,
-  post: PostRef & { readonly account_id: string; readonly scheduled_at: Date; readonly body: string | null; readonly display_name: string | null; readonly holder_user_id: string | null },
-  now: Date,
-) {
-  await transition(trx, post, { type: 'startPublishing' }, now, { publish_lease_until: null, last_error: null });
-  await transition(trx, { ...post, status: 'en_publication' }, { type: 'markPublished' }, now, { published_at: now, published_manually: true });
+async function sendForManualPublication(trx: Tx, post: ManualPost, now: Date) {
+  await transition(trx, post, { type: 'startPublishing' }, now, { publish_lease_until: null, next_publish_attempt_at: null, last_error: null, published_manually: true });
+  await queueManualEmail(trx, post, now);
+}
+
+async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
   const images = await trx.selectFrom('post_media').select('asset_id').where('post_id', '=', post.id).execute();
   const recipients = post.holder_user_id !== null ? [post.holder_user_id] : await alertRecipients(trx, post.workspace_id, post.account_id);
   await notify(
@@ -332,10 +417,51 @@ async function sendForManualPublication(
     recipients,
     post.workspace_id,
     'publication_manuelle',
-    { postId: post.id, accountName: post.display_name ?? 'votre compte LinkedIn', scheduledAt: post.scheduled_at.toISOString(), body: post.body ?? '', images: images.length },
+    {
+      postId: post.id,
+      accountName: post.display_name ?? 'votre compte LinkedIn',
+      scheduledAt: post.scheduled_at.toISOString(),
+      body: post.body ?? '',
+      firstComment: post.first_comment,
+      images: images.length,
+    },
     ['email', 'in_app'],
   );
   await audit(trx, post.workspace_id, 'post.envoye_publication_manuelle', post.id, { recipients: recipients.length }, now);
+  // Personne à prévenir : le post ne reste pas « en cours d'envoi » pour toujours.
+  if (recipients.length === 0) await settleManualPublication(trx, post.id, now);
+}
+
+const MANUAL_EMAIL_FAILED = 'L’e-mail de publication n’a pas pu être envoyé : le post n’est pas parti. Utilisez « Réessayer la publication ».';
+
+/**
+ * PUB-09 : le sort de l'e-mail décide du sort du post. Un seul e-mail reçu suffit ; tant qu'un
+ * envoi reste possible, le post attend ; sinon il passe en erreur et l'équipe est alertée.
+ */
+export async function settleManualPublication(trx: Tx, postId: string, now: Date): Promise<void> {
+  const post = await trx
+    .selectFrom('posts')
+    .select(['id', 'workspace_id', 'account_id', 'status', 'published_manually'])
+    .where('id', '=', postId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (post === undefined || post.status !== 'en_publication' || !post.published_manually) return;
+  const mails = await trx
+    .selectFrom('notifications')
+    .select('delivery_status')
+    .where('kind', '=', 'publication_manuelle')
+    .where('channel', '=', 'email')
+    .where(sql<string>`payload ->> 'postId'`, '=', postId)
+    .execute();
+  if (mails.some((mail) => mail.delivery_status === 'sent')) {
+    await transition(trx, post, { type: 'markPublished' }, now, { published_at: now, last_error: null });
+    return;
+  }
+  if (mails.some((mail) => mail.delivery_status === null)) return;
+  await transition(trx, post, { type: 'markFailed', message: MANUAL_EMAIL_FAILED }, now, { last_error: MANUAL_EMAIL_FAILED });
+  const recipients = await alertRecipients(trx, post.workspace_id, post.account_id);
+  await notify(trx, recipients, post.workspace_id, 'publication_erreur', { postId: post.id, message: MANUAL_EMAIL_FAILED, uncertain: false }, ['email', 'in_app']);
+  await audit(trx, post.workspace_id, 'post.publication_echec', post.id, { cause: 'email_manuel' }, now);
 }
 
 // ---------------------------------------------------------------------------
@@ -376,6 +502,117 @@ async function stopRetriesAfterEvent(deps: PublicationDeps, now: Date, report: P
   });
 }
 
+/**
+ * PUB-04 : un échec certain, après les essais rapprochés, repart seul à l'heure prévue. Au
+ * moment de repartir, RÈG-06 s'applique comme à tout post en retard : jamais hors des plages
+ * autorisées, jamais sur le créneau d'un autre post, jamais après l'événement.
+ */
+async function resumeFailedPosts(deps: PublicationDeps, now: Date, report: PublicationReport) {
+  await asSystem(deps.db, async (trx) => {
+    const due = await trx
+      .selectFrom('posts as p')
+      .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
+      .innerJoin('workspaces as w', 'w.id', 'p.workspace_id')
+      .leftJoin('post_versions as v', 'v.id', 'p.current_version_id')
+      .select([
+        'p.id',
+        'p.workspace_id',
+        'p.account_id',
+        'p.status',
+        'p.scheduled_at',
+        'p.must_publish_by',
+        'p.publish_resume_until',
+        'v.has_blocking_markers',
+        'w.timezone',
+        'w.allowed_hours',
+        'w.holidays_calendar',
+        'w.slot_step_minutes',
+        'w.max_posts_per_account_per_day',
+        'w.min_gap_minutes',
+        'w.max_posts_per_slot',
+      ])
+      .where('p.status', '=', 'erreur')
+      .where('p.publish_resume_until', 'is not', null)
+      .where('p.next_publish_attempt_at', '<=', now)
+      .where('w.status', '=', 'active')
+      .where(accountIsPublishable)
+      .where(workspaceNotSuspended('p.workspace_id'))
+      .where(workspaceNotBlockedByPayment('p.workspace_id', now))
+      .orderBy('p.next_publish_attempt_at')
+      .limit(ATTEMPTS_PER_TICK)
+      .forUpdate('p')
+      .skipLocked()
+      .execute();
+
+    for (const post of due) {
+      const deadline = post.publish_resume_until as Date;
+      if (post.has_blocking_markers !== false) {
+        await stopRecovery(trx, post, 'Le texte contient un passage à compléter : complétez-le, puis réessayez la publication.', now, report);
+        continue;
+      }
+      if (now.getTime() > deadline.getTime()) {
+        await stopRecovery(trx, post, 'LinkedIn est resté indisponible : le post n’est pas parti. Utilisez « Réessayer la publication ».', now, report);
+        continue;
+      }
+      const calendar = calendarOf(post);
+      const occupied = await trx
+        .selectFrom('posts')
+        .select(['id as postId', 'account_id as accountId', 'scheduled_at as at'])
+        .where('workspace_id', '=', post.workspace_id)
+        .where('status', 'in', [...SLOT_OCCUPYING_STATUSES])
+        .where('scheduled_at', '>=', addMinutes(now, -24 * 60))
+        .where('scheduled_at', '<=', addMinutes(now, 35 * 24 * 60))
+        .execute();
+      const decision = departureForValidatedPost(
+        {
+          postId: post.id,
+          accountId: post.account_id,
+          scheduledAt: post.scheduled_at,
+          ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
+        },
+        now,
+        { calendar, rules: slotRulesOf(post), occupied },
+      );
+      if (decision.kind === 'abandon') {
+        await stopRecovery(trx, post, decision.reason === 'evenement_passe' ? EVENT_PASSED_MESSAGE : 'Aucun créneau libre n’a été trouvé pour ce post : choisissez-en un, puis réessayez la publication.', now, report);
+        continue;
+      }
+      if (decision.kind === 'move') {
+        // Nuit ou week-end : le premier créneau permis garde son essai, sans rallonger la reprise au-delà.
+        const until = new Date(Math.max(deadline.getTime(), decision.at.getTime()));
+        await trx
+          .updateTable('posts')
+          .set({ scheduled_at: decision.at, week_start: weekStartOf(decision.at, calendar), next_publish_attempt_at: decision.at, publish_resume_until: until })
+          .where('id', '=', post.id)
+          .execute();
+        report.moved.push(post.id);
+        continue;
+      }
+      await transition(
+        trx,
+        post,
+        { type: 'autoRetry' },
+        now,
+        { scheduled_at: decision.at, week_start: weekStartOf(decision.at, calendar), publish_retries_left: 0, next_publish_attempt_at: now, publish_lease_until: null },
+        { recordHistory: false },
+      );
+    }
+  });
+}
+
+/** Fin de la reprise automatique : le message dit quoi faire et l'équipe est alertée. */
+async function stopRecovery(trx: Tx, post: PostRef & { readonly account_id: string }, message: string, now: Date, report: PublicationReport) {
+  await trx.updateTable('posts').set({ next_publish_attempt_at: null, publish_resume_until: null, last_error: message }).where('id', '=', post.id).execute();
+  await trx
+    .insertInto('post_status_history')
+    .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: 'erreur', to_status: 'erreur', actor_kind: 'system', reason: message, at: now })
+    .execute();
+  const recipients = await alertRecipients(trx, post.workspace_id, post.account_id);
+  await notify(trx, recipients, post.workspace_id, 'publication_erreur', { postId: post.id, message, uncertain: false }, ['email', 'in_app']);
+  await audit(trx, post.workspace_id, 'post.publication_echec', post.id, { cause: 'reprise_terminee' }, now);
+  report.failed.push(post.id);
+}
+
 interface ClaimedAttempt {
   readonly attemptId: string;
   readonly post: PostRef & { readonly account_id: string };
@@ -388,26 +625,51 @@ interface ClaimedAttempt {
   readonly media: readonly { storage_key: string; mime: string; alt_text: string | null }[];
 }
 
-async function claimNextAttempt(deps: PublicationDeps, now: Date): Promise<ClaimedAttempt | null> {
+async function claimNextAttempt(deps: PublicationDeps, now: Date): Promise<ClaimedAttempt | { readonly manualPostId: string } | null> {
   const lease = deps.leaseMinutes ?? DEFAULT_LEASE_MINUTES;
   return asSystem(deps.db, async (trx) => {
     const post = await trx
-      .selectFrom('posts')
-      .select(['id', 'workspace_id', 'account_id', 'status', 'current_version_id'])
-      .where('status', '=', 'en_publication')
-      .where('next_publish_attempt_at', '<=', now)
-      .where((eb) => eb.or([eb('publish_lease_until', 'is', null), eb('publish_lease_until', '<', now)]))
+      .selectFrom('posts as p')
+      .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
+      .innerJoin('workspaces as w', 'w.id', 'p.workspace_id')
+      .leftJoin('post_versions as cv', 'cv.id', 'p.current_version_id')
+      .select([
+        'p.id',
+        'p.workspace_id',
+        'p.account_id',
+        'p.status',
+        'p.current_version_id',
+        'p.scheduled_at',
+        'p.first_comment',
+        'a.publish_mode as account_mode',
+        'a.display_name as account_display_name',
+        'a.holder_user_id',
+        'cv.body as current_body',
+      ])
+      .where('p.status', '=', 'en_publication')
+      .where('p.next_publish_attempt_at', '<=', now)
+      .where((eb) => eb.or([eb('p.publish_lease_until', 'is', null), eb('p.publish_lease_until', '<', now)]))
+      // Compte en pause ou déconnecté, espace en pause : la tentative attend la reprise (RÈG-22).
+      .where('w.status', '=', 'active')
+      .where(accountIsPublishable)
       // Suspension de l'éditeur : les nouvelles tentatives attendent la réactivation.
-      .where(workspaceNotSuspended('posts.workspace_id'))
+      .where(workspaceNotSuspended('p.workspace_id'))
       // FAC-06 : idem pendant un impayé. RÈG-11 : jamais après l'événement.
-      .where(workspaceNotBlockedByPayment('posts.workspace_id', now))
-      .where((eb) => eb.or([eb('must_publish_by', 'is', null), eb('must_publish_by', '>=', now)]))
-      .orderBy('next_publish_attempt_at')
+      .where(workspaceNotBlockedByPayment('p.workspace_id', now))
+      .where((eb) => eb.or([eb('p.must_publish_by', 'is', null), eb('p.must_publish_by', '>=', now)]))
+      .orderBy('p.next_publish_attempt_at')
       .limit(1)
-      .forUpdate()
+      .forUpdate('p')
       .skipLocked()
       .executeTakeFirst();
     if (post === undefined) return null;
+
+    // PUB-09 : relance d'un compte passé en manuel : un nouvel e-mail, jamais l'API.
+    if (post.account_mode === 'manual') {
+      await trx.updateTable('posts').set({ next_publish_attempt_at: null, publish_lease_until: null, published_manually: true }).where('id', '=', post.id).execute();
+      await queueManualEmail(trx, { ...post, body: post.current_body, display_name: post.account_display_name }, now);
+      return { manualPostId: post.id };
+    }
 
     const last = await trx
       .selectFrom('publish_attempts')
@@ -472,6 +734,10 @@ function localFailure(message: string, retryable: boolean, kind: LinkedInError['
 async function processNextAttempt(deps: PublicationDeps, clock: () => Date, report: PublicationReport): Promise<boolean> {
   const claimed = await claimNextAttempt(deps, clock());
   if (claimed === null) return false;
+  if ('manualPostId' in claimed) {
+    report.manual.push(claimed.manualPostId);
+    return true;
+  }
 
   let outcome: { ok: true; postUrn: string | null; url: string | null } | { ok: false; error: LinkedInError };
   const prepared = claimed.webhook === null ? await prepare(deps, claimed) : await prepareWebhook(deps, claimed);
@@ -504,20 +770,22 @@ async function processNextAttempt(deps: PublicationDeps, clock: () => Date, repo
   if (outcome.ok) {
     await recordSuccess(deps, claimed, outcome, finishedAt, report);
     // PUB-07 : premier commentaire, par l'API seulement ; son échec ne touche pas au post.
-    if (claimed.webhook === null && outcome.postUrn !== null && prepared.ok && 'token' in prepared) await postFirstComment(deps, claimed, String(prepared.token), outcome.postUrn);
+    const token = claimed.webhook === null && prepared.ok && 'token' in prepared ? String(prepared.token) : null;
+    await postFirstComment(deps, claimed, token, outcome.postUrn, outcome.url);
   } else await recordFailure(deps, claimed, outcome.error, finishedAt, report);
   return true;
 }
 
-async function postFirstComment(deps: PublicationDeps, claimed: ClaimedAttempt, token: string, postUrn: string): Promise<void> {
+/** PUB-07 : un commentaire qui n'a pas pu partir est signalé, avec le texte à poster à la main. */
+async function postFirstComment(deps: PublicationDeps, claimed: ClaimedAttempt, token: string | null, postUrn: string | null, url: string | null): Promise<void> {
   const row = await asSystem(deps.db, (trx) => trx.selectFrom('posts').select('first_comment').where('id', '=', claimed.post.id).executeTakeFirst());
   const text = row?.first_comment?.trim();
   if (!text) return;
   let status: 'posted' | 'failed' | 'skipped' = 'posted';
   let error: string | null = null;
-  if (deps.linkedin.comment === undefined) {
+  if (deps.linkedin.comment === undefined || token === null || postUrn === null) {
     status = 'skipped';
-    error = 'Commentaires non pris en charge';
+    error = 'Le commentaire ne peut pas partir automatiquement pour ce compte.';
   } else {
     try {
       await deps.linkedin.comment(token, { postUrn, actorUrn: claimed.authorUrn, text });
@@ -526,7 +794,18 @@ async function postFirstComment(deps: PublicationDeps, claimed: ClaimedAttempt, 
       error = e instanceof LinkedInError ? describeForUser(e) : String(e);
     }
   }
-  await asSystem(deps.db, (trx) => trx.updateTable('posts').set({ first_comment_status: status, first_comment_error: error }).where('id', '=', claimed.post.id).execute());
+  await asSystem(deps.db, async (trx) => {
+    await trx.updateTable('posts').set({ first_comment_status: status, first_comment_error: error }).where('id', '=', claimed.post.id).execute();
+    if (status === 'posted') return;
+    await notify(
+      trx,
+      await deciders(trx, claimed.post.account_id),
+      claimed.post.workspace_id,
+      'commentaire_echec',
+      { postId: claimed.post.id, accountName: claimed.accountName, comment: text, url },
+      ['email', 'in_app'],
+    );
+  });
 }
 
 async function prepare(
@@ -660,6 +939,8 @@ async function recordSuccess(
       // LNK-08 : publié par le scénario du client, sans identifiant LinkedIn connu.
       published_manually: result.postUrn === null,
       publish_lease_until: null,
+      next_publish_attempt_at: null,
+      publish_resume_until: null,
       last_error: null,
     });
     const holder = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', '=', claimed.post.account_id).executeTakeFirst();
@@ -680,7 +961,6 @@ async function recordFailure(
   at: Date,
   report: PublicationReport,
 ) {
-  const message = describeForUser(error);
   await asSystem(deps.db, async (trx) => {
     await trx
       .updateTable('publish_attempts')
@@ -696,12 +976,13 @@ async function recordFailure(
 
     const current = await trx
       .selectFrom('posts')
-      .select(['id', 'workspace_id', 'status', 'publish_retries_left'])
+      .select(['id', 'workspace_id', 'status', 'publish_retries_left', 'publish_resume_until', 'must_publish_by'])
       .where('id', '=', claimed.post.id)
       .forUpdate()
       .executeTakeFirstOrThrow();
 
-    const delay = RETRY_DELAYS_MINUTES[RETRY_DELAYS_MINUTES.length - current.publish_retries_left];
+    // Limite d'appels : les quotas repartent à minuit UTC, inutile d'insister avant.
+    const delay = error.kind === 'rate_limit' ? undefined : RETRY_DELAYS_MINUTES[RETRY_DELAYS_MINUTES.length - current.publish_retries_left];
     if (error.retryable && current.publish_retries_left > 0 && delay !== undefined) {
       await trx
         .updateTable('posts')
@@ -709,7 +990,7 @@ async function recordFailure(
           publish_retries_left: current.publish_retries_left - 1,
           next_publish_attempt_at: addMinutes(at, delay),
           publish_lease_until: null,
-          last_error: message,
+          last_error: describeForUser(error),
         })
         .where('id', '=', current.id)
         .execute();
@@ -717,14 +998,54 @@ async function recordFailure(
       return;
     }
 
+    // Échec certain et passager : le post repart seul, l'alerte n'est envoyée qu'une fois.
+    if (error.retryable) {
+      const windowEnd = addMinutes(at, RECOVERY_WINDOW_HOURS * 60);
+      const eventEnd = current.must_publish_by ?? windowEnd;
+      const deadline = current.publish_resume_until ?? new Date(Math.min(windowEnd.getTime(), eventEnd.getTime()));
+      const next = error.kind === 'rate_limit' ? afterRateLimitReset(at) : addMinutes(at, RECOVERY_EVERY_MINUTES);
+      if (next.getTime() <= deadline.getTime()) {
+        const recovery = describeRecovery(error);
+        const firstFailure = current.publish_resume_until === null;
+        await transition(
+          trx,
+          current,
+          { type: 'markFailed', message: recovery },
+          at,
+          { publish_lease_until: null, next_publish_attempt_at: next, publish_resume_until: deadline, last_error: recovery },
+          { recordHistory: firstFailure },
+        );
+        if (firstFailure) {
+          const recipients = await alertRecipients(trx, current.workspace_id, claimed.post.account_id);
+          await notify(trx, recipients, current.workspace_id, 'publication_erreur', { postId: current.id, message: recovery, uncertain: false, resumes: true }, ['email', 'in_app']);
+          await audit(trx, current.workspace_id, 'post.publication_reprise_programmee', current.id, { kind: error.kind, status: error.status, next: next.toISOString() }, at);
+        }
+        report.failed.push(current.id);
+        return;
+      }
+    }
+
+    const message = describeFinalFailure(error);
     await transition(trx, current, { type: 'markFailed', message }, at, {
       publish_lease_until: null,
       next_publish_attempt_at: null,
+      publish_resume_until: null,
       last_error: message,
     });
     if (error.kind === 'auth') {
-      // Le jeton ne fonctionne plus : les autres posts du compte attendront la reconnexion.
+      // Le jeton ne fonctionne plus : les autres posts du compte attendront la reconnexion, et le
+      // refus reste mémorisé : seule une reconnexion le lève (LNK-04).
       await trx.updateTable('social_accounts').set({ status: 'expired' }).where('id', '=', claimed.post.account_id).execute();
+      const revoked = await trx
+        .updateTable('social_tokens')
+        .set({ revoked_at: at, expiry_alerts_sent: ['j14', 'j3', 'j0'] })
+        .where('account_id', '=', claimed.post.account_id)
+        .where('revoked_at', 'is', null)
+        .executeTakeFirst();
+      if (revoked.numUpdatedRows > 0n) {
+        const recipients = await alertRecipients(trx, current.workspace_id, claimed.post.account_id);
+        await notify(trx, recipients, current.workspace_id, 'connexion_expiree', { accountId: claimed.post.account_id, accountName: claimed.accountName, revoked: true }, ['email', 'in_app']);
+      }
     }
     const uncertain = error.outcome === 'unknown';
     const recipients = await alertRecipients(trx, current.workspace_id, claimed.post.account_id);

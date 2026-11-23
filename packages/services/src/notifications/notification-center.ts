@@ -5,20 +5,24 @@
  */
 import { type Database, asUser } from '@posts-auto/db';
 import { RefusedError } from '../errors.ts';
+import { abandonReasonText, deadlineLabel } from '../mail/templates.ts';
 
-/** Types de notification, dans l'ordre d'affichage des réglages. */
+/**
+ * Types de notification qui peuvent partir par e-mail, dans l'ordre d'affichage des réglages.
+ * « Post publié », « Nouveaux posts » et « Demande traitée » restent dans l'application : aucun
+ * e-mail n'y correspond, donc aucun réglage.
+ */
 export const NOTIFICATION_KINDS = {
   rappel_validation: 'Rappel avant le créneau d’un post à valider (24 h et 3 h avant)',
   recap_hebdo: 'Récapitulatif du lundi matin',
-  post_replanifie: 'Post replanifié faute de validation',
+  post_a_revalider: 'Post validé qui doit de nouveau être validé',
+  post_replanifie: 'Post reporté à un autre créneau ou à la semaine suivante',
   post_abandonne: 'Post sorti du circuit',
   publication_erreur: 'Erreur de publication',
-  post_publie: 'Post publié',
+  commentaire_echec: 'Premier commentaire non publié',
   connexion_expire_bientot: 'Connexion LinkedIn qui expire bientôt',
   connexion_expiree: 'Connexion LinkedIn expirée',
-  posts_prets: 'Nouveaux posts à valider (après une rédaction)',
   nouvelle_version: 'Nouvelle version d’un post après votre demande de modification ou votre refus',
-  demande_traitee: 'Demande de post traitée',
   generation_terminee: 'Rédaction de la semaine terminée (équipe de rédaction)',
   reprise_manuelle: 'Post à reprendre à la main après 3 reprises (équipe de rédaction)',
 } as const;
@@ -40,14 +44,20 @@ export function describeNotification(kind: string, payload: Record<string, unkno
   const account = str(payload['accountName']) || 'un compte LinkedIn';
   switch (kind) {
     case 'rappel_validation':
-      return { title: `Un post de ${account} attend votre validation (départ dans ${String(payload['hours'])} h)`, href: post };
+      return { title: `Un post de ${account} attend votre validation, avant ${deadlineLabel(payload['scheduledAt'], str(payload['timeZone']) || 'Europe/Paris')}`, href: post };
     case 'recap_hebdo':
       return { title: `${String(payload['count'])} post(s) à valider cette semaine`, href: '/' };
     case 'post_replanifie':
+      if (payload['late'] === true) return { title: `Un post validé de ${account} n’a pas pu partir à l’heure : nouveau créneau prévu`, href: post };
       return { title: payload['movedToAnotherWeek'] === true ? 'Un post a été replanifié la semaine prochaine faute de validation' : 'Un post a été replanifié faute de validation', href: post };
     case 'post_abandonne':
-      return { title: 'Un post est sorti du circuit', href: post };
+      return { title: `Un post est sorti du circuit. ${abandonReasonText(payload['reason'])}`, href: post };
+    case 'post_a_revalider':
+      return { title: `Un post validé de ${account} attend de nouveau votre validation`, href: post };
+    case 'commentaire_echec':
+      return { title: `Le premier commentaire d’un post de ${account} n’est pas parti : à ajouter à la main`, href: post };
     case 'publication_erreur':
+      if (payload['resumes'] === true) return { title: 'Un post est retardé : il repartira seul', href: post };
       return { title: payload['uncertain'] === true ? 'Publication incertaine : vérification nécessaire' : 'Un post n’a pas pu être publié', href: post };
     case 'post_publie':
       return { title: 'Votre post a été publié sur LinkedIn', href: post };

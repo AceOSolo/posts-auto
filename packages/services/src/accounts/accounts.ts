@@ -118,6 +118,7 @@ export async function connectProfile(
       connected_by: input.userId,
       // Nouvelle connexion : les alertes d'expiration repartent de zéro (LNK-04).
       expiry_alerts_sent: [] as string[],
+      revoked_at: null,
     };
     await trx
       .insertInto('social_tokens')

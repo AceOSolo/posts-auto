@@ -217,8 +217,9 @@ export async function setAccountPaused(db: Database, userId: string, accountId: 
     let status: 'paused' | 'connected' | 'expired' = 'paused';
     if (!paused) {
       // À la reprise, l'état réel de la connexion décide (la surveillance quotidienne affinera).
-      const token = await trx.selectFrom('social_tokens').select(['expires_at', 'refresh_expires_at']).where('account_id', '=', accountId).executeTakeFirst();
-      const valid = token !== undefined && (token.refresh_expires_at ?? token.expires_at).getTime() > now.getTime();
+      const token = await trx.selectFrom('social_tokens').select(['expires_at', 'refresh_expires_at', 'revoked_at']).where('account_id', '=', accountId).executeTakeFirst();
+      // Un jeton refusé par LinkedIn le reste jusqu'à la reconnexion, quelle que soit sa date.
+      const valid = token !== undefined && token.revoked_at === null && (token.refresh_expires_at ?? token.expires_at).getTime() > now.getTime();
       status = valid ? 'connected' : 'expired';
     }
     await trx.updateTable('social_accounts').set({ status }).where('id', '=', accountId).execute();

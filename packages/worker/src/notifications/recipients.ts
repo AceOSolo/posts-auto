@@ -5,9 +5,16 @@
 import type { Tx } from '@posts-auto/db';
 import { enqueueTeamChat } from '@posts-auto/services';
 
-/** Titulaire du compte, administrateurs de l'espace, propriétaires de l'organisation. */
-export async function alertRecipients(trx: Tx, workspaceId: string, accountId: string): Promise<string[]> {
+/** Titulaire du compte et validateurs délégués (ROL-01) : ceux qui décident de ses posts. */
+export async function deciders(trx: Tx, accountId: string): Promise<string[]> {
   const holder = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', '=', accountId).executeTakeFirst();
+  const delegates = await trx.selectFrom('account_delegates').select('user_id').where('account_id', '=', accountId).execute();
+  return [...new Set([holder?.holder_user_id, ...delegates.map((d) => d.user_id)].filter((id): id is string => typeof id === 'string'))];
+}
+
+/** Titulaire du compte, délégués, administrateurs de l'espace, propriétaires de l'organisation. */
+export async function alertRecipients(trx: Tx, workspaceId: string, accountId: string): Promise<string[]> {
+  const decidingUsers = await deciders(trx, accountId);
   const admins = await trx
     .selectFrom('workspace_members')
     .select('user_id')
@@ -21,8 +28,7 @@ export async function alertRecipients(trx: Tx, workspaceId: string, accountId: s
     .where('w.id', '=', workspaceId)
     .where('o.role', '=', 'owner')
     .execute();
-  const ids = [holder?.holder_user_id, ...admins.map((r) => r.user_id), ...owners.map((r) => r.user_id)];
-  return [...new Set(ids.filter((id): id is string => typeof id === 'string'))];
+  return [...new Set([...decidingUsers, ...admins.map((r) => r.user_id), ...owners.map((r) => r.user_id)])];
 }
 
 export async function notify(

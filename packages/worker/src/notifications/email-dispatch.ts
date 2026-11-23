@@ -11,6 +11,7 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { MailError, type MailMessage, type Mailer, createApprovalLink, monthlyReportData, notificationMail, parisMonth, renderMonthlyReportPdf } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
+import { settleManualPublication } from '../publication/publication.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_DELIVERY_ATTEMPTS = 5;
@@ -38,16 +39,23 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
   const now = (deps.clock ?? (() => new Date()))();
   const staleBefore = new Date(now.getTime() - STALE_AFTER_DAYS * 86_400_000);
 
-  const stale = await asSystem(deps.db, (trx) =>
-    trx
+  const stale = await asSystem(deps.db, async (trx) => {
+    const rows = await trx
       .updateTable('notifications')
       .set({ delivery_status: 'skipped', last_error: 'Périmée : non envoyée' })
       .where('channel', '=', 'email')
       .where('delivery_status', 'is', null)
       .where('created_at', '<', staleBefore)
-      .executeTakeFirst(),
-  );
-  const report: EmailDispatchReport = { sent: [], skipped: [], retrying: [], failed: [], stale: Number(stale.numUpdatedRows) };
+      .returning(['kind', 'payload'])
+      .execute();
+    // PUB-09 : un e-mail de publication jamais parti ne laisse pas le post « en cours d'envoi ».
+    for (const row of rows) {
+      const postId = (row.payload as Record<string, unknown> | null)?.['postId'];
+      if (row.kind === 'publication_manuelle' && typeof postId === 'string' && UUID.test(postId)) await settleManualPublication(trx, postId, now);
+    }
+    return rows.length;
+  });
+  const report: EmailDispatchReport = { sent: [], skipped: [], retrying: [], failed: [], stale };
 
   const done: string[] = [];
   for (let i = 0; i < BATCH; i += 1) {
@@ -77,19 +85,24 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
         .executeTakeFirst();
       // L'espace de la notification sert aux liens (ex. page des comptes pour reconnecter, REC-09).
       const payload: Record<string, unknown> = { ...((row.payload ?? {}) as Record<string, unknown>), ...(row.workspace_id ? { workspaceId: row.workspace_id } : {}) };
-      // VAL-06 : lien « Valider maintenant » créé à l'envoi (le jeton n'existe en clair que dans l'e-mail),
-      // seulement si le post attend encore une décision.
+      const manualPostId = row.kind === 'publication_manuelle' && typeof payload['postId'] === 'string' && UUID.test(payload['postId']) ? payload['postId'] : null;
+      // VAL-06 : lien « Valider maintenant » créé à l'envoi (le jeton n'existe en clair que dans l'e-mail).
+      // Un rappel n'a plus d'objet si le post a été décidé ou déplacé depuis : il est écarté.
+      let outdated = false;
       if (row.kind === 'rappel_validation' && pref?.email !== false && typeof payload['postId'] === 'string' && UUID.test(payload['postId'])) {
-        const post = await trx.selectFrom('posts').select('status').where('id', '=', payload['postId']).executeTakeFirst();
-        if (post?.status === 'a_valider') {
+        const post = await trx.selectFrom('posts').select(['status', 'scheduled_at']).where('id', '=', payload['postId']).executeTakeFirst();
+        const slot = payload['scheduledAt'];
+        outdated = post?.status !== 'a_valider' || (typeof slot === 'string' && post.scheduled_at.getTime() !== new Date(slot).getTime());
+        if (!outdated) {
           const token = await createApprovalLink(deps.db, payload['postId'], row.user_id, now);
           payload['approvalUrl'] = `${deps.appUrl}/valider/${token}`;
         }
       }
       const mail =
-        pref?.email === false ? null : notificationMail(row.kind, payload, { appUrl: deps.appUrl, recipientName: row.full_name, timeZone: row.timezone ?? 'Europe/Paris' });
+        pref?.email === false || outdated ? null : notificationMail(row.kind, payload, { appUrl: deps.appUrl, recipientName: row.full_name, timeZone: row.timezone ?? 'Europe/Paris', now });
       if (mail === null) {
         await trx.updateTable('notifications').set({ delivery_status: 'skipped' }).where('id', '=', row.id).execute();
+        if (manualPostId !== null) await settleManualPublication(trx, manualPostId, now);
         report.skipped.push(row.id);
         return true;
       }
@@ -137,6 +150,8 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
           .execute();
         (retry ? report.retrying : report.failed).push(row.id);
       }
+      // PUB-09 : le post n'est « publié » qu'une fois l'e-mail réellement parti.
+      if (manualPostId !== null) await settleManualPublication(trx, manualPostId, now);
       return true;
     });
     if (!processed) break;

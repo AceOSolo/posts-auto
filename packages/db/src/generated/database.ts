@@ -570,8 +570,10 @@ export interface Posts {
   original_scheduled_at: Timestamp | null;
   planning_cell_id: string | null;
   publish_lease_until: Timestamp | null;
+  publish_resume_until: Timestamp | null;
   publish_retries_left: Generated<number>;
   published_at: Timestamp | null;
+  published_declared: Generated<boolean>;
   published_manually: Generated<boolean>;
   reminders_sent: Generated<string[]>;
   replaces_post_id: string | null;
@@ -742,6 +744,7 @@ export interface SocialTokens {
   oauth_client_id: string;
   refresh_expires_at: Timestamp | null;
   refresh_token_enc: Buffer | null;
+  revoked_at: Timestamp | null;
   scopes: string[];
   updated_at: Generated<Timestamp>;
   workspace_id: string;

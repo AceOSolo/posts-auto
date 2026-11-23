@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { LinkedInError, type LinkedInOAuth, type MemberProfile, type TokenSet } from '@posts-auto/linkedin';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { TokenCipher } from '../secrets/token-cipher.ts';
 import { runTokenCheck } from './token-check.ts';
 
@@ -185,6 +185,55 @@ describe('surveillance des connexions LinkedIn (LNK-04)', () => {
     const report = await runTokenCheck({ db, oauth, cipher, clock: () => NOW });
     expect(report.expired).toEqual([]);
     expect((await state(accountId)).token.last_checked_at).toBeNull();
+  });
+
+  it('panne de LinkedIn au renouvellement : le compte reste connecté, aucune alerte (A7-10)', async () => {
+    await clearNotifications();
+    const accountId = await connected({ expiresInDays: 5, refreshInDays: 300 });
+    const oauth = new StubOAuth();
+    oauth.refresh = async () => {
+      throw new LinkedInError({ kind: 'server', phase: 'image_upload', outcome: 'not_created', status: 503, message: 'indisponible' });
+    };
+    const report = await runTokenCheck({ db, oauth, cipher, clock: () => NOW });
+    expect(report.expired).toEqual([]);
+    expect(report.alerts).toEqual([]);
+    const after = await state(accountId);
+    expect(after.account.status).toBe('connected');
+    expect(after.token.revoked_at).toBeNull();
+  });
+
+  it('un compte en échec n’interrompt pas le contrôle des suivants (A7-10)', async () => {
+    await clearNotifications();
+    const broken = await connected({ expiresInDays: 5, refreshInDays: 300 });
+    await asSystem(db, (trx) => trx.updateTable('social_tokens').set({ refresh_token_enc: Buffer.from('illisible') }).where('account_id', '=', broken).execute());
+    const healthy = await createAccount(db, workspaceId, { holder_user_id: holderId, display_name: 'Suivant' });
+    await asSystem(db, (trx) =>
+      trx
+        .insertInto('social_tokens')
+        .values({ account_id: healthy, workspace_id: workspaceId, oauth_client_id: 'app-a', access_token_enc: cipher.encrypt('AT', healthy), scopes: ['w_member_social'], expires_at: inDays(10) })
+        .execute(),
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const report = await runTokenCheck({ db, oauth: new StubOAuth(), cipher, clock: () => NOW });
+    error.mockRestore();
+    expect(report.failed).toEqual([broken]);
+    expect(report.alerts).toEqual([`${healthy}:j14`]);
+  });
+
+  it('jeton refusé : la date lointaine ne rétablit pas le compte, seule une reconnexion le fait (A2-09)', async () => {
+    await clearNotifications();
+    const accountId = await connected({ expiresInDays: 40, checkedHoursAgo: 1 });
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('social_accounts').set({ status: 'expired' }).where('id', '=', accountId).execute();
+      await trx.updateTable('social_tokens').set({ revoked_at: NOW }).where('account_id', '=', accountId).execute();
+    });
+    const oauth = new StubOAuth();
+    const report = await runTokenCheck({ db, oauth, cipher, clock: () => inDays(2) });
+    expect(oauth.checks).toEqual([]);
+    expect(report.alerts).toEqual([`${accountId}:j0`]);
+    expect((await state(accountId)).account.status).toBe('expired');
+    expect((await runTokenCheck({ db, oauth, cipher, clock: () => inDays(3) })).alerts).toEqual([]);
+    expect((await state(accountId)).account.status).toBe('expired');
   });
 
   it('ne revérifie pas un jeton contrôlé il y a moins de 20 heures', async () => {

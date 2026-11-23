@@ -125,6 +125,31 @@ export function errorFromNetwork(phase: LinkedInPhase, error: unknown): LinkedIn
   });
 }
 
+/** Les quotas de LinkedIn repartent à minuit UTC : premier essai utile après une limite d'appels. */
+export function afterRateLimitReset(at: Date): Date {
+  return new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate() + 1, 0, 5));
+}
+
+/** Les essais rapprochés sont épuisés, mais le post repartira seul : c'est ce que dit le message. */
+export function describeRecovery(error: LinkedInError): string {
+  switch (error.kind) {
+    case 'rate_limit':
+      return 'LinkedIn limite temporairement les publications de ce compte : le post repartira seul après la remise à zéro de la limite.';
+    case 'network':
+      return 'LinkedIn est injoignable : le post repartira seul dès son retour.';
+    default:
+      return 'LinkedIn est momentanément indisponible : le post repartira seul dès son retour.';
+  }
+}
+
+/** Plus aucun essai automatique n'est prévu : le message dit ce qu'il reste à faire. */
+export function describeFinalFailure(error: LinkedInError): string {
+  if (error.outcome === 'unknown' || !error.retryable) return describeForUser(error);
+  return error.kind === 'rate_limit'
+    ? 'LinkedIn limite encore les publications de ce compte : le post n’est pas parti. Utilisez « Réessayer la publication » un peu plus tard.'
+    : 'LinkedIn est resté indisponible : le post n’est pas parti. Utilisez « Réessayer la publication ».';
+}
+
 /** Message en français pour le titulaire et l'admin (PUB-04 : « message LinkedIn traduit »). */
 export function describeForUser(error: LinkedInError): string {
   if (error.outcome === 'unknown') {

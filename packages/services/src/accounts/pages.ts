@@ -175,6 +175,7 @@ export async function confirmPageConnection(
         last_checked_at: now,
         connected_by: input.userId,
         expiry_alerts_sent: [] as string[],
+        revoked_at: null,
       };
       await trx.insertInto('social_tokens').values({ account_id: accountId, ...tokenRow }).onConflict((oc) => oc.column('account_id').doUpdateSet(tokenRow)).execute();
       const published = await trx

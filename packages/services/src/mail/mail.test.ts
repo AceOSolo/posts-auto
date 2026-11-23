@@ -6,8 +6,11 @@ const ctx = { appUrl: 'https://app.example', recipientName: 'Jean-Pierre', timeZ
 
 describe('modèles d’e-mail', () => {
   it('rappel de validation : créneau en heure de Paris, lien vers le post, pied de page de désinscription', () => {
-    const mail = notificationMail('rappel_validation', { postId: 'p1', accountName: 'JP', scheduledAt: '2026-11-17T11:00:00Z', hours: 3 }, ctx);
-    expect(mail?.subject).toBe('Dernier rappel : un post part dans 3 h');
+    const payload = { postId: 'p1', accountName: 'JP', scheduledAt: '2026-11-17T11:00:00Z', hours: 3 };
+    // A2-21 : l'échéance réelle, à 40 minutes comme à 3 heures ; le jour s'ajoute s'il diffère.
+    const mail = notificationMail('rappel_validation', payload, { ...ctx, now: new Date('2026-11-17T10:20:00Z') });
+    expect(mail?.subject).toBe('Dernier rappel : post à valider avant 12 h');
+    expect(notificationMail('rappel_validation', payload, { ...ctx, now: new Date('2026-11-16T22:30:00Z') })?.subject).toBe('Dernier rappel : post à valider avant mardi à 12 h');
     expect(mail?.text).toContain('Bonjour Jean-Pierre,');
     expect(mail?.text).toContain('le mardi 17 novembre à 12:00');
     expect(mail?.text).toContain('Voir le post : https://app.example/posts/p1');

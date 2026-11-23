@@ -10,7 +10,12 @@
  *    peut pas être renouvelé automatiquement, une seule fois par échéance ;
  * 4. rechiffrement avec la clé courante après une rotation des clés (SEC-02).
  *
- * Les appels à LinkedIn se font hors transaction ; chaque compte est traité séparément.
+ * Un jeton refusé par LinkedIn le reste jusqu'à la reconnexion (`revoked_at`) : sa date
+ * d'échéance, même lointaine, ne le rend pas de nouveau valable. Une panne de LinkedIn n'est
+ * jamais un refus.
+ *
+ * Les appels à LinkedIn se font hors transaction ; chaque compte est traité séparément : un
+ * compte en échec n'empêche pas de contrôler les suivants.
  */
 import { type DB, type Database, asSystem } from '@posts-auto/db';
 import { LinkedInError, type LinkedInOAuth } from '@posts-auto/linkedin';
@@ -36,6 +41,8 @@ export interface TokenCheckReport {
   readonly expired: string[];
   readonly alerts: string[];
   readonly reencrypted: string[];
+  /** Comptes dont le contrôle a échoué : ils seront repris au prochain passage. */
+  readonly failed: string[];
 }
 
 type Alert = 'j14' | 'j3' | 'j0';
@@ -55,11 +62,12 @@ interface Row {
   readonly refresh_expires_at: Date | null;
   readonly last_checked_at: Date | null;
   readonly expiry_alerts_sent: string[];
+  readonly revoked_at: Date | null;
 }
 
 export async function runTokenCheck(deps: TokenCheckDeps): Promise<TokenCheckReport> {
   const clock = deps.clock ?? (() => new Date());
-  const report: TokenCheckReport = { refreshed: [], expiring: [], expired: [], alerts: [], reencrypted: [] };
+  const report: TokenCheckReport = { refreshed: [], expiring: [], expired: [], alerts: [], reencrypted: [], failed: [] };
   const rows: Row[] = await asSystem(deps.db, (trx) =>
     trx
       .selectFrom('social_tokens as t')
@@ -78,11 +86,19 @@ export async function runTokenCheck(deps: TokenCheckDeps): Promise<TokenCheckRep
         't.refresh_expires_at',
         't.last_checked_at',
         't.expiry_alerts_sent',
+        't.revoked_at',
       ])
       .where('a.status', 'in', ['connected', 'expiring', 'expired'])
       .execute(),
   );
-  for (const row of rows) await checkAccount(deps, row, clock(), report);
+  for (const row of rows) {
+    try {
+      await checkAccount(deps, row, clock(), report);
+    } catch (error) {
+      report.failed.push(row.account_id);
+      console.error(`Contrôle du compte ${row.account_id} en échec :`, error instanceof Error ? error.message : String(error));
+    }
+  }
   return report;
 }
 
@@ -100,13 +116,13 @@ async function checkAccount(deps: TokenCheckDeps, row: Row, now: Date, report: T
   const update: Updateable<DB['social_tokens']> = {};
   let accessExpires = row.expires_at;
   let refreshExpires = row.refresh_expires_at;
-  let revoked = false;
+  let revoked = row.revoked_at !== null;
   let refreshed = false;
   let freshPicture: string | null = null;
 
   // 1. Renouvellement automatique.
   const refreshToken = row.refresh_token_enc;
-  const canRefresh = oauth !== null && refreshToken !== null && refreshExpires !== null && refreshExpires.getTime() > now.getTime();
+  const canRefresh = !revoked && oauth !== null && refreshToken !== null && refreshExpires !== null && refreshExpires.getTime() > now.getTime();
   if (canRefresh && oauth !== null && refreshToken !== null && accessExpires.getTime() - now.getTime() < REFRESH_AHEAD_DAYS * DAY) {
     try {
       const tokens = await oauth.refresh(cipher.decrypt(refreshToken, row.account_id), now);
@@ -120,8 +136,9 @@ async function checkAccount(deps: TokenCheckDeps, row: Row, now: Date, report: T
       refreshed = true;
       report.refreshed.push(row.account_id);
     } catch (error) {
-      if (!(error instanceof LinkedInError) || error.kind !== 'auth') throw error;
-      revoked = true; // jeton de renouvellement refusé : il faut reconnecter le compte
+      if (!(error instanceof LinkedInError)) throw error;
+      // Seul un refus du jeton impose de reconnecter ; une panne se réessaie au prochain passage.
+      if (error.kind === 'auth') revoked = true;
     }
   }
 
@@ -138,6 +155,7 @@ async function checkAccount(deps: TokenCheckDeps, row: Row, now: Date, report: T
       // Toute autre erreur (réseau, LinkedIn indisponible) : on réessaiera au prochain passage.
     }
   }
+  if (revoked && row.revoked_at === null) update.revoked_at = now;
 
   // 3. Échéance de ce qui ne se renouvelle pas tout seul : le jeton de renouvellement s'il existe.
   const connectionExpires = canRefresh && !revoked && refreshExpires !== null ? refreshExpires : accessExpires;
@@ -160,6 +178,8 @@ async function checkAccount(deps: TokenCheckDeps, row: Row, now: Date, report: T
         .updateTable('social_accounts')
         .set({ status, ...(freshPicture !== null ? { avatar_url: freshPicture } : {}) })
         .where('id', '=', row.account_id)
+        // Un compte mis en pause ou déconnecté entre-temps garde cet état.
+        .where('status', 'in', ['connected', 'expiring', 'expired'])
         .execute();
     }
     if (alert !== null) {

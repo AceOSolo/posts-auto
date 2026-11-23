@@ -54,6 +54,21 @@ export interface LinkedInOAuthConfig {
 const authError = (message: string, status: number | null = null) =>
   new LinkedInError({ kind: 'auth', phase: 'image_upload', outcome: 'not_created', status, message });
 
+/**
+ * Réponse d'erreur du service de jetons ou du profil. Seul un refus explicite du jeton (400 ou
+ * 401) impose de reconnecter le compte : une panne ou une limite d'appels se réessaie plus tard.
+ */
+function oauthError(status: number, message: string): LinkedInError {
+  if (status === 400 || status === 401) return authError(message, status);
+  const kind = status === 429 ? 'rate_limit' : status === 403 ? 'permission' : status >= 500 ? 'server' : 'invalid';
+  return new LinkedInError({ kind, phase: 'image_upload', outcome: 'not_created', status, message });
+}
+
+/** Aucune réponse de LinkedIn (coupure réseau, délai dépassé) : le jeton n'est pas en cause. */
+function oauthNetworkError(error: unknown): LinkedInError {
+  return new LinkedInError({ kind: 'network', phase: 'image_upload', outcome: 'not_created', message: 'LinkedIn est injoignable', cause: error });
+}
+
 function toTokenSet(body: Record<string, unknown>, now: Date): TokenSet {
   if (typeof body['access_token'] !== 'string' || typeof body['expires_in'] !== 'number') {
     throw authError('Réponse inattendue de LinkedIn à l’échange du code');
@@ -104,8 +119,10 @@ export class LinkedInOAuthClient implements LinkedInOAuth {
     const response = await this.#fetch(USERINFO_ENDPOINT, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: AbortSignal.timeout(15_000),
+    }).catch((error: unknown) => {
+      throw oauthNetworkError(error);
     });
-    if (!response.ok) throw authError(`Profil LinkedIn illisible (HTTP ${response.status})`, response.status);
+    if (!response.ok) throw oauthError(response.status, `Profil LinkedIn illisible (HTTP ${response.status})`);
     const body = (await response.json()) as Record<string, unknown>;
     if (typeof body['sub'] !== 'string' || body['sub'] === '') throw authError('Profil LinkedIn sans identifiant');
     return {
@@ -122,11 +139,13 @@ export class LinkedInOAuthClient implements LinkedInOAuth {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ ...params, client_id: this.#config.clientId, client_secret: this.#config.clientSecret }).toString(),
       signal: AbortSignal.timeout(15_000),
+    }).catch((error: unknown) => {
+      throw oauthNetworkError(error);
     });
     const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) {
       const detail = typeof body['error_description'] === 'string' ? body['error_description'] : `HTTP ${response.status}`;
-      throw authError(`LinkedIn a refusé la connexion : ${detail}`, response.status);
+      throw oauthError(response.status, `LinkedIn a refusé la connexion : ${detail}`);
     }
     return toTokenSet(body, now);
   }

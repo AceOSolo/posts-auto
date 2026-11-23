@@ -16,6 +16,11 @@ export const BLOCKING_MARKER_SAMPLES: ReadonlyArray<readonly [text: string, bloc
   ['[a verifier]', true],
   ['[ À  COMPLÉTER ]', true],
   ['[À Vérifier : chiffre 2025]', true],
+  // Espaces Unicode : collés depuis un traitement de texte, ils ne doivent pas masquer le marqueur.
+  ['[À COMPLÉTER : date]', true],
+  ['[ À VÉRIFIER]', true],
+  ['[À compléter]', true],
+  ['[À　vérifier]', true],
   ['Texte prêt à publier, sans marqueur.', false],
   ['À compléter plus tard (sans crochet)', false],
   ['[Àcompléter] (sans espace)', false],
