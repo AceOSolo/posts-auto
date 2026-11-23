@@ -117,7 +117,7 @@ export function TrialActions() {
 const PLAN_FEATURES: readonly (readonly [string, string])[] = [
   ['canva', 'Modèles Canva'],
   ['sources', 'Sources externes et veille'],
-  ['statistiques', 'Statistiques LinkedIn'],
+  ['statistiques', 'Statistiques des pages LinkedIn'],
   ['espaces_illimites', 'Espaces clients illimités'],
   ['rapports', 'Rapport mensuel par client'],
 ];

@@ -38,9 +38,9 @@ export async function createWorkspaceAction(workspaceId: string, form: FormData)
 }
 
 /** Actions du propriétaire sur l'organisation : le résultat s'affiche sur la page des espaces. */
-async function run(workspaceId: string, action: (userId: string, now: Date) => Promise<string>): Promise<never> {
+async function run(workspaceId: string, action: (userId: string, now: Date) => Promise<string>, options: { readonly mfaOverdueAllowed?: boolean } = {}): Promise<never> {
   if (!UUID.test(workspaceId)) notFound();
-  const userId = await requirePersonalSession(`/espaces/${workspaceId}`);
+  const userId = await requirePersonalSession(`/espaces/${workspaceId}`, options);
   let message: string;
   try {
     message = await action(userId, new Date());
@@ -65,7 +65,7 @@ export async function cancelWorkspaceDeletionAction(workspaceId: string): Promis
   await run(workspaceId, async (userId, now) => {
     await cancelWorkspaceDeletion(database(), userId, workspaceId, now);
     return 'espace-suppression-annulee';
-  });
+  }, { mfaOverdueAllowed: true });
 }
 
 export async function requestOrgClosureAction(workspaceId: string, form: FormData): Promise<void> {
@@ -79,7 +79,7 @@ export async function cancelOrgClosureAction(workspaceId: string): Promise<void>
   await run(workspaceId, async (userId, now) => {
     await cancelOrgClosure(database(), userId, workspaceId, now);
     return 'fermeture-annulee';
-  });
+  }, { mfaOverdueAllowed: true });
 }
 
 export async function transferOwnershipAction(workspaceId: string, form: FormData): Promise<void> {

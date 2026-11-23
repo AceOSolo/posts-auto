@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import type { Reminder } from '../../components/app-nav-model.ts';
 import { AppNav } from '../../components/app-nav.tsx';
 import { Logo } from '../../components/logo.tsx';
+import { SessionDraftGuard } from '../../components/session-draft.tsx';
 import { database } from '../../server/context.ts';
 import { currentSession, requireUserId } from '../../server/session.ts';
 import { logout } from '../connexion/actions.ts';
@@ -12,7 +13,9 @@ import { OnboardingReturnBar } from './demarrage/return-bar.tsx';
 
 /** Pages réservées aux personnes connectées. */
 export default async function AppLayout({ children }: { children: ReactNode }) {
-  const userId = await requireUserId();
+  // Chaque page décide si la double authentification en retard la bloque : abonnement, Mon compte
+  // et mise en place restent ouverts, avec le menu et la déconnexion.
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   const workspaces = await listMyWorkspaces(database(), userId);
   const { unread } = await listNotifications(database(), userId, 1);
   const toValidate = await countPostsToValidate(database(), userId, new Date());
@@ -56,7 +59,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   ];
   const maintenance = announcements.filter((a) => a.level === 'maintenance');
   const expiredTrials = trials.filter((trial) => trial.expired);
-  const hasNotices = support !== null || maintenance.length > 0 || expiredTrials.length > 0 || suspensions.length > 0 || erasures.length > 0;
+  const hasNotices = support !== null || maintenance.length > 0 || expiredTrials.length > 0 || suspensions.length > 0 || erasures.length > 0 || mfa.overdue;
 
   return (
     <div className="app-shell">
@@ -81,6 +84,15 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
                 <span>
                   <strong>Session du support</strong> : ouverte avec votre accord, inscrite au journal d’audit. Elle se termine à la déconnexion ou à la fin de l’accord.
                 </span>
+              </p>
+            )}
+            {/* SEC-04 : échéance passée. Abonnement, données et déconnexion restent ouverts. */}
+            {mfa.overdue && (
+              <p className="notice" role="status">
+                <span>
+                  <strong>Double authentification à activer</strong> : la rédaction et la validation attendent. Votre abonnement et vos données restent accessibles.
+                </span>
+                <Link href="/securite">L’activer</Link>
               </p>
             )}
             {/* ADM-06 : maintenance annoncée par l'éditeur. */}
@@ -127,6 +139,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
           </div>
         )}
         <main>
+          <SessionDraftGuard />
           <OnboardingReturnBar />
           {children}
         </main>

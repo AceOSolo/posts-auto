@@ -135,6 +135,47 @@ export async function mfaStatus(db: Database, userId: string, now: Date): Promis
   });
 }
 
+/** Rappels par e-mail avant l'échéance (3 jours avant, la veille), puis une fois l'échéance passée. */
+export const MFA_REMINDER_STEPS = [
+  { key: 'j3', daysBefore: 3 },
+  { key: 'j1', daysBefore: 1 },
+  { key: 'fin', daysBefore: 0 },
+] as const;
+
+/**
+ * Enregistre les rappels dus (e-mail et application), un seul par étape et sans rafale : après un
+ * arrêt de la tâche, seule l'étape la plus avancée part. Renvoie le nombre de personnes prévenues.
+ */
+export async function dueMfaReminders(db: Database, now: Date): Promise<number> {
+  return asSystem(db, async (trx) => {
+    const people = await trx
+      .selectFrom('users as u')
+      .leftJoin('user_totp as t', (join) => join.onRef('t.user_id', '=', 'u.id').on('t.confirmed_at', 'is not', null))
+      .select(['u.id', 'u.created_at', 'u.mfa_reminders'])
+      .where('t.user_id', 'is', null)
+      .where('u.deletion_due_at', 'is', null)
+      .where(sql<boolean>`exists (select 1 from org_members o where o.user_id = u.id and o.role = 'owner') or exists (select 1 from workspace_members m where m.user_id = u.id and m.role = 'admin') or exists (select 1 from platform_admins p where p.user_id = u.id)`)
+      .forUpdate('u')
+      .execute();
+    let sent = 0;
+    for (const person of people) {
+      const deadline = new Date(Math.max(person.created_at.getTime(), MFA_ENFORCEMENT_START.getTime()) + MFA_GRACE_DAYS * 86_400_000);
+      const daysLeft = (deadline.getTime() - now.getTime()) / 86_400_000;
+      const step = [...MFA_REMINDER_STEPS].reverse().find((s) => daysLeft <= s.daysBefore);
+      if (step === undefined || person.mfa_reminders.includes(step.key)) continue;
+      const done = MFA_REMINDER_STEPS.filter((s) => s.daysBefore >= step.daysBefore).map((s) => s.key);
+      await trx.updateTable('users').set({ mfa_reminders: [...new Set([...person.mfa_reminders, ...done])] }).where('id', '=', person.id).execute();
+      const payload = JSON.stringify({ step: step.key, deadline: deadline.toISOString() });
+      await trx
+        .insertInto('notifications')
+        .values((['email', 'in_app'] as const).map((channel) => ({ user_id: person.id, workspace_id: null, kind: 'mfa_rappel', channel, payload, created_at: now })))
+        .execute();
+      sent += 1;
+    }
+    return sent;
+  });
+}
+
 /** Début de la mise en place : nouveau secret (remplace une mise en place non confirmée). */
 export async function startTotpSetup(db: Database, cipher: TokenCrypto, userId: string, now: Date): Promise<{ secret: string; uri: string }> {
   return asSystem(db, async (trx) => {

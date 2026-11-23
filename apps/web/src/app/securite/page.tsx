@@ -29,7 +29,7 @@ function ScanStep({ qr, secret }: { readonly qr: string; readonly secret: string
 
 /** SEC-04 : mise en place et gestion de la double authentification. Accessible même quand elle est exigée. */
 export default async function SecurityPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const userId = await requireUserId({ allowMfaSetup: true });
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   const { message } = await searchParams;
   const now = new Date();
   const status = await mfaStatus(database(), userId, now);

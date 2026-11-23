@@ -112,6 +112,20 @@ export function describeNotification(kind: string, payload: Record<string, unkno
         title: `Suppression définitive prévue le ${typeof payload['dueAt'] === 'string' ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(payload['dueAt'])) : ''}`,
         href: payload['scope'] === 'compte' ? '/moi' : str(payload['workspaceId']) ? `/espaces/${encodeURIComponent(str(payload['workspaceId']))}` : '/moi',
       };
+    case 'fermeture_levee':
+      return { title: 'Votre abonnement est actif : la fermeture de l’organisation est annulée', href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : '/' };
+    case 'mfa_rappel':
+      return {
+        title:
+          payload['step'] === 'fin'
+            ? 'Activez la double authentification pour reprendre la rédaction et la validation'
+            : `Double authentification à activer avant le ${typeof payload['deadline'] === 'string' ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long' }).format(new Date(payload['deadline'])) : ''}`,
+        href: '/securite',
+      };
+    case 'paiement_orphelin':
+      return { title: 'Paiement reçu pour une organisation disparue : à vérifier dans Stripe', href: '/admin/supervision' };
+    case 'purge_reportee':
+      return { title: `Suppression reportée pour ${str(payload['orgName']) || 'une organisation'} : abonnement à vérifier`, href: '/admin/supervision' };
     case 'quota_alerte':
       return {
         title: String(payload['kind']).endsWith('_100')

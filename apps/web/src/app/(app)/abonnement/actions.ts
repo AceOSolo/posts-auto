@@ -28,7 +28,8 @@ const pageOf = (workspaceId: string) => `${appUrl()}/abonnement/${workspaceId}`;
 /** Exécute l'action ; renvoie l'adresse où aller (paiement Stripe, ou la page avec un message). */
 async function run(workspaceId: string, action: (userId: string, now: Date) => Promise<string>): Promise<never> {
   if (!UUID.test(workspaceId)) notFound();
-  const userId = await requireUserId();
+  // Payer reste toujours possible, même avec la double authentification en retard.
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   let target: string;
   try {
     target = await action(userId, new Date());
@@ -114,7 +115,7 @@ const withMessage = (target: string, code: string) => {
 /** Paiement simulé (BILLING_MODE=fake) : « Payer » applique ce que Stripe enverrait. */
 export async function simulateCheckoutAction(form: FormData): Promise<void> {
   if (!billingSimulated()) notFound();
-  const userId = await requireUserId();
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   const back = safeReturn(form.get('retour'));
   const text = (name: string) => String(form.get(name) ?? '');
   let target = back;
@@ -138,6 +139,8 @@ export async function simulateCheckoutAction(form: FormData): Promise<void> {
     else if (error instanceof RefusedError) target = withMessage(back, error.code);
     else throw error;
   }
+  // Le bandeau de fin d'essai et le menu viennent de la mise en page : à rafraîchir aussitôt.
+  revalidatePath('/', 'layout');
   redirect(target);
 }
 
@@ -146,7 +149,7 @@ const PORTAL_ACTIONS: readonly SimulatedPortalAction[] = ['resilier', 'reprendre
 /** Portail simulé : résiliation, reprise, échec ou réussite d'un prélèvement. */
 export async function simulatePortalAction(form: FormData): Promise<void> {
   if (!billingSimulated()) notFound();
-  const userId = await requireUserId();
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   const back = safeReturn(form.get('retour'));
   const action = String(form.get('action') ?? '') as SimulatedPortalAction;
   let target = back;
@@ -158,5 +161,6 @@ export async function simulatePortalAction(form: FormData): Promise<void> {
     else if (error instanceof RefusedError) target = withMessage(back, error.code);
     else throw error;
   }
+  revalidatePath('/', 'layout');
   redirect(target);
 }

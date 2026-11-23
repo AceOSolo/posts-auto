@@ -31,7 +31,7 @@ export default async function PricingPage({ searchParams }: { searchParams: Prom
     ['Visuels à votre charte', plans.map(() => true)],
     ['Modèles Canva', has('canva')],
     ['Sources externes et veille', has('sources')],
-    ['Statistiques LinkedIn', has('statistiques')],
+    ['Statistiques des pages LinkedIn', has('statistiques')],
     ['Espaces clients illimités', has('espaces_illimites')],
     ['Rapport mensuel par client', has('rapports')],
   ];

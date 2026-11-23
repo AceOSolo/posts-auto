@@ -303,6 +303,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   pack_indisponible: { tone: 'error', text: 'Ce pack n’est pas encore proposé.' },
   choix_inconnu: { tone: 'error', text: 'Choix inconnu.' },
   simulation_invalide: { tone: 'error', text: 'Paiement simulé incomplet.' },
+  'session-expiree': { tone: 'error', text: 'Votre session a expiré. Reconnectez-vous pour revenir où vous étiez : si vous étiez en train d’écrire, votre texte vous attend sur cet appareil.' },
   'mfa-obligatoire': { tone: 'error', text: 'La double authentification est obligatoire pour les propriétaires et les administrateurs : activez-la pour continuer.' },
   'mfa-activee': { tone: 'success', text: 'Double authentification activée.' },
   'mfa-desactivee': { tone: 'success', text: 'Double authentification désactivée.' },

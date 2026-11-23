@@ -1,5 +1,6 @@
 'use server';
 
+import { safeReturnPath } from '@posts-auto/core';
 import { RefusedError, cancelDeviceChange, confirmDeviceChange, confirmTotpSetup, disableTotp, regenerateRecoveryCodes, startDeviceChange, startTotpSetup, verifySessionMfa } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { cookies } from 'next/headers';
@@ -38,7 +39,7 @@ async function refuse(error: RefusedError, anchor = ''): Promise<never> {
 
 /** Affiche le code à scanner (nouveau secret). */
 export async function startSetupAction(): Promise<void> {
-  const userId = await requireUserId({ allowMfaSetup: true });
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   try {
     await startTotpSetup(database(), cipherOrFail(), userId, new Date());
   } catch (error) {
@@ -52,7 +53,7 @@ export async function startSetupAction(): Promise<void> {
 
 /** Premier code : active la double authentification et montre les codes de secours. */
 export async function confirmSetupAction(form: FormData): Promise<void> {
-  const userId = await requireUserId({ allowMfaSetup: true });
+  const userId = await requireUserId({ mfaOverdueAllowed: true });
   const session = await currentSession();
   const cipher = cipherOrFail();
   let codes: string[];
@@ -70,7 +71,7 @@ export async function confirmSetupAction(form: FormData): Promise<void> {
 
 /** « J'ai noté mes codes » : ils ne sont plus affichés. */
 export async function hideRecoveryCodesAction(): Promise<void> {
-  await requireUserId({ allowMfaSetup: true });
+  await requireUserId({ mfaOverdueAllowed: true });
   (await cookies()).delete({ name: RECOVERY_COOKIE, path: '/securite' });
   revalidatePath('/securite');
   redirect('/securite');
@@ -78,7 +79,7 @@ export async function hideRecoveryCodesAction(): Promise<void> {
 
 /** Nouveaux codes de secours, sur présentation d'un code valable. */
 export async function regenerateCodesAction(form: FormData): Promise<void> {
-  const userId = await requirePersonalSession('/securite', { allowMfaSetup: true });
+  const userId = await requirePersonalSession('/securite', { mfaOverdueAllowed: true });
   const session = await currentSession();
   let codes: string[];
   try {
@@ -94,7 +95,7 @@ export async function regenerateCodesAction(form: FormData): Promise<void> {
 
 /** Changer de téléphone : l'ancien reste valable jusqu'à la confirmation. */
 export async function startDeviceChangeAction(form: FormData): Promise<void> {
-  const userId = await requirePersonalSession('/securite', { allowMfaSetup: true });
+  const userId = await requirePersonalSession('/securite', { mfaOverdueAllowed: true });
   const session = await currentSession();
   try {
     await startDeviceChange(database(), cipherOrFail(), userId, session?.sessionId ?? '', String(form.get('code') ?? ''), new Date());
@@ -107,7 +108,7 @@ export async function startDeviceChangeAction(form: FormData): Promise<void> {
 }
 
 export async function confirmDeviceChangeAction(form: FormData): Promise<void> {
-  const userId = await requirePersonalSession('/securite', { allowMfaSetup: true });
+  const userId = await requirePersonalSession('/securite', { mfaOverdueAllowed: true });
   let codes: string[];
   try {
     codes = await confirmDeviceChange(database(), cipherOrFail(), userId, String(form.get('code') ?? ''), new Date());
@@ -121,14 +122,14 @@ export async function confirmDeviceChangeAction(form: FormData): Promise<void> {
 }
 
 export async function cancelDeviceChangeAction(): Promise<void> {
-  const userId = await requirePersonalSession('/securite', { allowMfaSetup: true });
+  const userId = await requirePersonalSession('/securite', { mfaOverdueAllowed: true });
   await cancelDeviceChange(database(), userId);
   revalidatePath('/securite');
   redirect('/securite');
 }
 
 export async function disableAction(form: FormData): Promise<void> {
-  const userId = await requirePersonalSession('/securite', { allowMfaSetup: true });
+  const userId = await requirePersonalSession('/securite', { mfaOverdueAllowed: true });
   try {
     await disableTotp(database(), cipherOrFail(), userId, String(form.get('code') ?? ''), new Date());
   } catch (error) {
@@ -141,13 +142,15 @@ export async function disableAction(form: FormData): Promise<void> {
 
 /** Code saisi après la connexion par lien. */
 export async function verifyCodeAction(form: FormData): Promise<void> {
+  const back = safeReturnPath(form.get('retour'));
+  const suffix = back === null ? '' : `&retour=${encodeURIComponent(back)}`;
   const token = await sessionToken();
-  if (token === undefined) redirect('/connexion');
+  if (token === undefined) redirect(back === null ? '/connexion' : `/connexion?retour=${encodeURIComponent(back)}`);
   const outcome = await verifySessionMfa(database(), cipherOrFail(), token, String(form.get('code') ?? ''), new Date());
-  if (outcome === 'ok') redirect('/');
+  if (outcome === 'ok') redirect(back ?? '/');
   if (outcome === 'revoked') {
     await clearSessionCookie();
-    redirect('/connexion?message=code-trop-essais');
+    redirect(`/connexion?message=code-trop-essais${suffix}`);
   }
-  redirect('/connexion/code?message=code_faux');
+  redirect(`/connexion/code?message=code_faux${suffix}`);
 }

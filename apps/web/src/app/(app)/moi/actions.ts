@@ -7,7 +7,7 @@ import { appUrl, database, mailer } from '../../../server/context.ts';
 import { requirePersonalSession } from '../../../server/session.ts';
 
 async function run(action: (userId: string, now: Date) => Promise<string>): Promise<never> {
-  const userId = await requirePersonalSession('/moi');
+  const userId = await requirePersonalSession('/moi', { mfaOverdueAllowed: true });
   let message: string;
   try {
     message = await action(userId, new Date());
