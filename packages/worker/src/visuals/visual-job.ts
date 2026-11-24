@@ -10,7 +10,7 @@
  */
 import { ModelError, type TextModel } from '@posts-auto/ai';
 import { addMinutes } from '@posts-auto/core';
-import { type Database, asSystem } from '@posts-auto/db';
+import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { alertDeciders, sendBackToValidation, workspaceMayUseAi } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import { activeAiHold } from '../generation/ai-guard.ts';
@@ -139,29 +139,38 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
     return stored ? 'done' : 'dropped';
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    // Une demande relancée pendant cet essai garde ses essais : cet échec n'est pas le sien.
+    const sameRequest = async (trx: Tx) => {
+      const live = await trx.selectFrom('visual_tasks').select('created_at').where('post_id', '=', postId).forUpdate().executeTakeFirst();
+      return live !== undefined && live.created_at.getTime() === task.requested_at.getTime();
+    };
     if (error instanceof ModelError && error.suspendsTasks) {
-      await asSystem(db, (trx) =>
-        trx
+      const kept = await asSystem(db, async (trx) => {
+        if (!(await sameRequest(trx))) return false;
+        await trx
           .updateTable('visual_tasks')
           .set((eb) => ({ lease_until: null, error: message, attempts: eb('attempts', '-', 1) }))
           .where('post_id', '=', postId)
-          .execute(),
-      );
-      return 'retrying';
+          .execute();
+        return true;
+      });
+      return kept ? 'retrying' : 'dropped';
     }
     const retryable = !(error instanceof FinalError) && (error instanceof ModelError ? error.retryable : true);
     const failed = !retryable || task.attempts >= VISUAL_TASK_MAX_ATTEMPTS;
-    await asSystem(db, async (trx) => {
+    const recorded = await asSystem(db, async (trx) => {
       const current = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status']).where('id', '=', postId).forUpdate().executeTakeFirst();
-      const updated = await trx
+      if (!(await sameRequest(trx))) return false;
+      await trx
         .updateTable('visual_tasks')
         .set({ lease_until: null, error: message, ...(failed && { failed_at: clock() }) })
         .where('post_id', '=', postId)
-        .where('created_at', '=', task.requested_at)
-        .executeTakeFirst();
+        .execute();
       // Y1-01 : l'image reste écartée. Ceux qui décident savent qu'il faut réessayer ou la garder.
-      if (failed && updated.numUpdatedRows === 1n && current?.status === 'a_valider') await alertDeciders(trx, current, 'visuel_echec');
+      if (failed && current?.status === 'a_valider') await alertDeciders(trx, current, 'visuel_echec');
+      return true;
     });
+    if (!recorded) return 'dropped';
     return failed ? 'failed' : 'retrying';
   }
 }

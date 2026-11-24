@@ -3,13 +3,13 @@
  * par aucune voie, jusqu'à ce qu'une personne qui décide valide le nouveau visuel ou garde l'ancien.
  */
 import { randomBytes } from 'node:crypto';
-import { FakeModel } from '@posts-auto/ai';
+import { FakeModel, ModelError } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { FakeLinkedIn } from '@posts-auto/linkedin';
 import { ConsoleMailer, confirmApprovalLink, createApprovalLink, decidePost, ensureGalleryTemplates, makeCarousel, previewApprovalLink, requestVisualRedo, retryPublicationOutcome } from '@posts-auto/services';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStore } from '../media/media-store.ts';
 import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { TokenCipher } from '../secrets/token-cipher.ts';
@@ -28,6 +28,8 @@ beforeAll(async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 afterAll(() => closeTestDatabase(db));
+// La tâche des visuels prend les plus anciennes par lots : chaque test ne laisse que la sienne.
+beforeEach(() => asSystem(db, (trx) => trx.deleteFrom('visual_tasks').execute()));
 
 async function scene(mode: 'auto' | 'manual' = 'auto') {
   const org = await createOrganization(db);
@@ -249,6 +251,27 @@ describe('l’issue de la préparation (Y1-01)', () => {
     expect(await confirmApprovalLink(db, token, NOW, preview?.contentStamp, { keepVisual: true })).toMatchObject({ ok: true });
     expect(await task(id)).toBeUndefined();
     expect((await row(id)).status).toBe('valide');
+  });
+
+  it('une demande relancée pendant un essai en panne : cet échec ne la marque pas', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    const relaunched = new Date(NOW.getTime() + 60_000);
+    for (const error of [new Error('Panne du modèle'), new ModelError('quota', 'Plafond de dépenses atteint')]) {
+      const model = new FakeModel(() => {
+        throw error;
+      });
+      const call = model.call.bind(model);
+      model.call = (async (...args: Parameters<typeof call>) => {
+        await asSystem(db, (trx) => trx.updateTable('visual_tasks').set({ created_at: relaunched, attempts: 0, lease_until: null, error: null }).where('post_id', '=', id).execute());
+        return call(...args);
+      }) as typeof model.call;
+      expect((await runVisualTick({ db, model, media: s.media, clock: () => NOW })).dropped).toContain(id);
+      expect(await task(id)).toMatchObject({ attempts: 0, failed_at: null, error: null });
+      await asSystem(db, (trx) => trx.updateTable('visual_tasks').set({ created_at: NOW }).where('post_id', '=', id).execute());
+    }
+    expect(await alerts(id, 'visuel_echec')).toEqual([]);
   });
 
   it('une demande relancée pendant la préparation : le résultat de l’ancienne n’est pas posé', async () => {
