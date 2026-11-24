@@ -58,6 +58,21 @@ describe('visuel refait sur un post validé (V3-03)', () => {
   });
 });
 
+describe('post « à modifier » (Q1-01)', () => {
+  it('la demande attend la reprise, sans essai consommé, puis repart sur le post revenu à valider', async () => {
+    const { postId } = await postWithTask('2026-11-27T11:00:00Z');
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'modif', decision_note: 'Plus court.' }).where('id', '=', postId).execute());
+    const model = new FakeModel();
+    const report = await runVisualTick({ db, model, media: new MemoryMediaStore(), clock: () => NOW });
+    expect([...report.done, ...report.dropped, ...report.retrying, ...report.failed]).not.toContain(postId);
+    expect(await task(postId)).toMatchObject({ attempts: 0, lease_until: null, failed_at: null });
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'a_valider' }).where('id', '=', postId).execute());
+    const after = await runVisualTick({ db, model, media: new MemoryMediaStore(), clock: () => NOW });
+    expect([...after.done, ...after.retrying, ...after.failed]).toContain(postId);
+    await asSystem(db, (trx) => trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute());
+  });
+});
+
 describe('visuels à refaire et droit à l’IA', () => {
   it('après l’essai, la tâche attend sans appeler l’IA ni consommer d’essai', async () => {
     const { orgId, postId } = await postWithTask('2026-11-25T11:00:00Z');

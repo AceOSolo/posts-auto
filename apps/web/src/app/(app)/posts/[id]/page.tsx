@@ -455,7 +455,8 @@ export default async function PostPage({
           )}
           {recipientDecides && (
             <p className="hint">
-              Cet e-mail était adressé à {post.uncertainRecipient?.name}. Seule cette personne peut demander un renvoi. Si vous voyez le post sur LinkedIn, indiquez-le ici.
+              Cet e-mail était adressé à {post.uncertainRecipient?.name}. Seule cette personne peut demander un renvoi.
+              {can.has('confirmPublished') && ' Si vous voyez le post sur LinkedIn, indiquez-le ici.'}
             </p>
           )}
           {post.uncertain && can.has('confirmPublished') && (

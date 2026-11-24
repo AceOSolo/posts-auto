@@ -6,7 +6,7 @@
  * Le droit de modifier le post et RÈG-07 sont appliqués au dépôt de la tâche. Ici, le
  * visuel n'est remplacé que si le post peut encore changer. Un post refusé, en erreur ou sorti du
  * circuit peut revenir en validation : sa demande reste ouverte, sans être préparée, pour que
- * l'image écartée le reste. Seul un post parti ou remplacé clôt la demande. Une tâche est prise
+ * l'image écartée le reste. Un post « à modifier » attend sa reprise, qui emporte la demande. Seul un post parti ou remplacé clôt la demande. Une tâche est prise
  * avec un bail ; après trois échecs, elle est marquée en échec et l'erreur s'affiche sur le post.
  *
  * Pendant une suspension de l'IA, les demandes sont marquées « suspendues » : l'écran le dit et la
@@ -28,8 +28,11 @@ export const VISUAL_TASK_LEASE_MINUTES = 10;
 const BATCH = 5;
 /** Statuts où le visuel d'un post peut encore changer. */
 export const VISUAL_EDITABLE_STATUSES = ['brouillon', 'a_valider', 'modif', 'valide'] as const;
-/** Statuts d'où le post peut revenir en validation : sa demande attend, intacte. */
-const PARKED_STATUSES = ['refuse', 'en_publication', 'erreur', 'abandonne'] as const;
+/**
+ * Statuts d'où le post peut revenir en validation : sa demande attend, intacte. Un post « à
+ * modifier » attend sa reprise, qui emporte la demande : le visuel est préparé sur le nouveau texte.
+ */
+const PARKED_STATUSES = ['refuse', 'modif', 'en_publication', 'erreur', 'abandonne'] as const;
 const isParked = (status: string) => (PARKED_STATUSES as readonly string[]).includes(status);
 const NEW_VISUAL_REASON = 'Nouveau visuel préparé : nouvelle validation nécessaire';
 
@@ -130,7 +133,7 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
   );
   if (task === undefined) return 'dropped';
   const editable = (status: string) => (VISUAL_EDITABLE_STATUSES as readonly string[]).includes(status);
-  if (!editable(task.status)) {
+  if (isParked(task.status) || !editable(task.status)) {
     await asSystem(db, async (trx) => {
       if (isParked(task.status)) await releaseTask(trx, postId);
       else await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
@@ -163,7 +166,7 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
     const stored = await asSystem(db, async (trx) => {
       // Le post a pu partir ou être remplacé pendant la préparation.
       const current = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status']).where('id', '=', postId).forUpdate().executeTakeFirst();
-      if (current === undefined || !editable(current.status)) {
+      if (current === undefined || isParked(current.status) || !editable(current.status)) {
         // Refusé pendant la préparation : ce rendu est perdu, la demande reste si le refus est annulé.
         if (current !== undefined && isParked(current.status)) await releaseTask(trx, postId);
         else await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
