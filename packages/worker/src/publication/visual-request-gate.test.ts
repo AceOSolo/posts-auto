@@ -3,13 +3,13 @@
  * par aucune voie, jusqu'à ce qu'une personne qui décide valide le nouveau visuel ou garde l'ancien.
  */
 import { randomBytes } from 'node:crypto';
-import { FakeModel, ModelError } from '@posts-auto/ai';
+import { FakeModel, ModelError, type TextModel } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { FakeLinkedIn } from '@posts-auto/linkedin';
-import { ConsoleMailer, confirmApprovalLink, createApprovalLink, decidePost, ensureGalleryTemplates, makeCarousel, previewApprovalLink, requestVisualRedo, retryPublicationOutcome } from '@posts-auto/services';
+import { ConsoleMailer, confirmApprovalLink, createApprovalLink, decidePost, ensureGalleryTemplates, getPostDetail, listMyPosts, makeCarousel, previewApprovalLink, requestVisualRedo, retryPublicationOutcome, undoRefusal } from '@posts-auto/services';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStore } from '../media/media-store.ts';
 import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { TokenCipher } from '../secrets/token-cipher.ts';
@@ -179,6 +179,184 @@ describe('la demande fait quitter l’état validé, dans sa transaction (Y1-01)
     expect((await row(id)).status).toBe('a_valider');
     await runPublicationTick(s.deps(after(1)));
     expect(s.linkedin.published).toHaveLength(0);
+  });
+});
+
+describe('annuler un refus rend l’état d’avant (Z1-02)', () => {
+  const assetOf = async (id: string) => (await asSystem(db, (trx) => trx.selectFrom('post_media').select('asset_id').where('post_id', '=', id).executeTakeFirstOrThrow())).asset_id;
+  const refuse = (s: { holder: string }, id: string) => decidePost(db, s.holder, id, { type: 'refuse', reason: 'mauvais_moment' }, NOW);
+
+  it('la demande survit au passage de la tâche : un simple « Valider » reste refusé', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    const before = await assetOf(id);
+    await redo(s, id);
+    await refuse(s, id);
+    const model = new FakeModel();
+    expect((await runVisualTick({ db, model, media: s.media, clock: () => NOW })).done).not.toContain(id);
+    expect(model.calls).toHaveLength(0);
+    expect(await task(id)).toMatchObject({ attempts: 0, failed_at: null, from_validated: true, instruction: 'Mettre 70' });
+
+    expect(await undoRefusal(db, s.holder, id, NOW)).toBe('a_valider');
+    expect(await task(id)).toBeDefined();
+    await expect(decidePost(db, s.holder, id, { type: 'validate' }, NOW)).rejects.toMatchObject({ code: 'visuel_en_preparation' });
+    await runPublicationTick(s.deps(after(1)));
+    expect(s.linkedin.published).toHaveLength(0);
+
+    // La préparation reprend là où elle en était : c'est la nouvelle image qui part.
+    expect((await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW })).done).toContain(id);
+    expect(await assetOf(id)).not.toBe(before);
+    await decidePost(db, s.holder, id, { type: 'validate' }, NOW);
+    await runPublicationTick(s.deps(after(2)));
+    expect(s.linkedin.published).toHaveLength(1);
+  });
+
+  it('refus pendant la préparation : le rendu est perdu, la demande reste', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    const before = await assetOf(id);
+    await redo(s, id);
+    const inner = new FakeModel();
+    let refused = false;
+    const model: TextModel = {
+      provider: inner.provider,
+      model: inner.model,
+      call: async (request) => {
+        if (!refused) {
+          refused = true;
+          await refuse(s, id);
+        }
+        return inner.call(request);
+      },
+    };
+    expect((await runVisualTick({ db, model, media: s.media, clock: () => NOW })).dropped).toContain(id);
+    expect((await row(id)).status).toBe('refuse');
+    expect(await task(id)).toMatchObject({ attempts: 0, lease_until: null });
+    expect(await assetOf(id)).toBe(before);
+    await undoRefusal(db, s.holder, id, NOW);
+    await expect(decidePost(db, s.holder, id, { type: 'validate' }, NOW)).rejects.toMatchObject({ code: 'visuel_en_preparation' });
+  });
+
+  it('demande en échec, refus puis annulation : il faut toujours garder l’image ou réessayer', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await failThreeTimes(s, id);
+    await refuse(s, id);
+    await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW });
+    await undoRefusal(db, s.holder, id, NOW);
+    expect((await task(id))?.failed_at).not.toBeNull();
+    await expect(decidePost(db, s.holder, id, { type: 'validate' }, NOW)).rejects.toMatchObject({ code: 'visuel_a_revoir' });
+    expect(await decidePost(db, s.holder, id, { type: 'validate', keepVisual: true }, NOW)).toMatchObject({ status: 'valide' });
+  });
+
+  it('un post abandonné puis réactivé garde aussi sa demande', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'abandonne' }).where('id', '=', id).execute());
+    await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW });
+    expect(await task(id)).toBeDefined();
+  });
+
+  it('un post parti ou remplacé clôt la demande', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ status: 'remplace' }).where('id', '=', id).execute());
+    expect((await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW })).dropped).toContain(id);
+    expect(await task(id)).toBeUndefined();
+  });
+});
+
+describe('IA suspendue : la personne garde la main (Z1-03)', () => {
+  const later = new Date(NOW.getTime() + 60_000);
+  const hold = () => asSystem(db, (trx) => trx.insertInto('ai_service_hold').values({ id: 1, reason: 'quota', detail: 'plafond', since: NOW, until: new Date(NOW.getTime() + 3_600_000) }).onConflict((oc) => oc.column('id').doUpdateSet({ until: new Date(NOW.getTime() + 3_600_000) })).execute());
+  const lift = () => asSystem(db, (trx) => trx.deleteFrom('ai_service_hold').execute());
+  afterEach(lift);
+
+  it('l’écran dit la situation, « Valider » seul reste refusé, rien ne part', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await hold();
+    await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW });
+    expect((await getPostDetail(db, s.holder, id, later)).visualTask).toMatchObject({ status: 'held', instruction: 'Mettre 70' });
+    expect((await listMyPosts(db, s.holder, later)).find((post) => post.id === id)?.visualRequest).toBe('held');
+    await expect(decidePost(db, s.holder, id, { type: 'validate' }, later)).rejects.toMatchObject({ code: 'visuel_a_revoir' });
+    await runPublicationTick(s.deps(after(1)));
+    expect(s.linkedin.published).toHaveLength(0);
+    expect((await row(id)).status).toBe('a_valider');
+  });
+
+  it('« Garder l’image » clôt la demande et la décision est tracée', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await hold();
+    await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW });
+    expect(await decidePost(db, s.delegate, id, { type: 'validate', keepVisual: true }, later)).toMatchObject({ status: 'valide' });
+    expect(await task(id)).toBeUndefined();
+    const kept = await asSystem(db, (trx) => trx.selectFrom('audit_log').select('actor_user_id').where('entity_id', '=', id).where('action', '=', 'post.visuel_garde').execute());
+    expect(kept).toEqual([{ actor_user_id: s.delegate }]);
+    await runPublicationTick(s.deps(after(1)));
+    expect(s.linkedin.published).toHaveLength(1);
+  });
+
+  it('par le lien e-mail aussi', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await hold();
+    await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW });
+    const token = await createApprovalLink(db, id, s.holder, NOW);
+    const preview = await previewApprovalLink(db, token, later);
+    expect(preview).toMatchObject({ visualHeld: true, visualPreparing: false, visualFailed: false });
+    expect(await confirmApprovalLink(db, token, later, preview?.contentStamp)).toEqual({ ok: false, reason: 'visuel_a_revoir' });
+    expect(await confirmApprovalLink(db, token, later, preview?.contentStamp, { keepVisual: true })).toMatchObject({ ok: true });
+    expect((await row(id)).status).toBe('valide');
+  });
+
+  it('une panne constatée pendant la préparation suspend aussitôt la demande', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    const capped = new FakeModel(() => {
+      throw new ModelError('quota', 'Plafond de dépenses atteint');
+    });
+    expect((await runVisualTick({ db, model: capped, media: s.media, clock: () => NOW })).retrying).toContain(id);
+    expect((await getPostDetail(db, s.holder, id, later)).visualTask?.status).toBe('held');
+    expect((await task(id))?.attempts).toBe(0);
+  });
+
+  it('à la levée, la préparation reprend seule et la validation attend de nouveau le visuel', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await hold();
+    await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW });
+    await lift();
+    expect((await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => later })).done).toContain(id);
+    expect(await task(id)).toBeUndefined();
+    expect((await row(id)).status).toBe('a_valider');
+  });
+
+  it('hors suspension, une demande en préparation ne se garde pas', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    await expect(decidePost(db, s.holder, id, { type: 'validate', keepVisual: true }, NOW)).rejects.toMatchObject({ code: 'visuel_en_preparation' });
+  });
+
+  it('essai terminé : la demande est suspendue et l’image peut être gardée', async () => {
+    const s = await scene();
+    const id = await s.validatedPost();
+    await redo(s, id);
+    const { org_id: orgId } = await asSystem(db, (trx) => trx.selectFrom('workspaces').select('org_id').where('id', '=', s.workspaceId).executeTakeFirstOrThrow());
+    await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: new Date(NOW.getTime() - 86_400_000) }).where('id', '=', orgId).execute());
+    await runVisualTick({ db, model: new FakeModel(), media: s.media, clock: () => NOW });
+    expect((await getPostDetail(db, s.holder, id, later)).visualTask?.status).toBe('held');
+    expect(await decidePost(db, s.holder, id, { type: 'validate', keepVisual: true }, later)).toMatchObject({ status: 'valide' });
   });
 });
 

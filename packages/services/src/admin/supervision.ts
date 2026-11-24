@@ -62,8 +62,10 @@ export async function supervision(db: Database, adminId: string, now: Date): Pro
       .where('status', 'in', ['new', 'in_progress'])
       .executeTakeFirstOrThrow();
     const visuals = await trx
-      .selectFrom('visual_tasks')
-      .select([sql<number>`(count(*) filter (where failed_at is null))::int`.as('waiting'), sql<number>`(count(*) filter (where failed_at is not null))::int`.as('failed')])
+      .selectFrom('visual_tasks as t')
+      .innerJoin('posts as p', 'p.id', 't.post_id')
+      // La demande d'un post refusé ou sorti du circuit reste ouverte, mais n'attend pas le worker.
+      .select([sql<number>`(count(*) filter (where t.failed_at is null and p.status in ('brouillon', 'a_valider', 'modif', 'valide')))::int`.as('waiting'), sql<number>`(count(*) filter (where t.failed_at is not null))::int`.as('failed')])
       .executeTakeFirstOrThrow();
     const pub = await trx
       .selectFrom('posts')

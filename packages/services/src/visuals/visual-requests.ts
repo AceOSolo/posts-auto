@@ -74,16 +74,16 @@ export async function requestVisualRedo(
       .insertInto('visual_tasks')
       .values({ post_id: post.id, workspace_id: post.workspace_id, ...task, from_validated: wasValidated, created_at: now })
       // Une demande relancée garde la mémoire de la validation qu'elle a annulée.
-      .onConflict((oc) => oc.column('post_id').doUpdateSet({ ...task, from_validated: sql<boolean>`visual_tasks.from_validated or excluded.from_validated`, attempts: 0, lease_until: null, failed_at: null, error: null, created_at: now }))
+      .onConflict((oc) => oc.column('post_id').doUpdateSet({ ...task, from_validated: sql<boolean>`visual_tasks.from_validated or excluded.from_validated`, attempts: 0, lease_until: null, failed_at: null, error: null, held_at: null, created_at: now }))
       .execute();
     if (wasValidated) await withdrawValidationForNewVisual(trx, post, access, DISCARDED_VISUAL_REASON, now);
     await audit(trx, { workspaceId: post.workspace_id, actorUserId: userId, action: 'post.visuel_refait', entity: 'post', entityId: post.id, details: { photoMode: input.photoMode, instruction: instruction !== null }, at: now });
   });
 }
 
-/** État d'un visuel demandé : en préparation, ou en échec (avec l'erreur). */
+/** État d'un visuel demandé : en préparation, suspendu faute d'IA, ou en échec (avec l'erreur). */
 export interface VisualTaskState {
-  readonly status: 'pending' | 'failed';
+  readonly status: 'pending' | 'held' | 'failed';
   readonly instruction: string | null;
   readonly photoMode: PhotoMode;
   readonly error: string | null;

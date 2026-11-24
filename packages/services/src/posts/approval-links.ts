@@ -61,6 +61,8 @@ export interface ApprovalPreview {
   readonly visualReview: VisualReview | null;
   /** Un nouveau visuel est en préparation : la décision attend qu'il soit prêt. */
   readonly visualPreparing: boolean;
+  /** Sa préparation est suspendue faute d'IA : la personne peut garder l'image ou attendre. */
+  readonly visualHeld: boolean;
   /** Le nouveau visuel n'a pas pu être préparé : la personne le redemande ou garde l'image. */
   readonly visualFailed: boolean;
 }
@@ -125,7 +127,7 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
   const { media, blocks, request } = await asSystem(db, async (trx) => ({
     media: await mediaOfPost(trx, link.post_id),
     blocks: await workspaceBlocks(trx, [link.workspace_id], now),
-    request: await trx.selectFrom('visual_tasks').select('failed_at').where('post_id', '=', link.post_id).executeTakeFirst(),
+    request: await trx.selectFrom('visual_tasks').select(['failed_at', 'held_at']).where('post_id', '=', link.post_id).executeTakeFirst(),
   }));
   const departure: DepartureInput = {
     status: link.status,
@@ -146,7 +148,8 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
     hasBlockingMarkers: (link.has_blocking_markers ?? true) || link.first_comment_has_markers,
     pending: link.status === 'a_valider',
     visualReview: visualReviewOf(media, link.current_version_id),
-    visualPreparing: request !== undefined && request.failed_at === null,
+    visualPreparing: request !== undefined && request.failed_at === null && request.held_at === null,
+    visualHeld: request !== undefined && request.failed_at === null && request.held_at !== null,
     visualFailed: request !== undefined && request.failed_at !== null,
   };
 }

@@ -4,15 +4,20 @@
  * changer, s'en passer).
  *
  * Le droit de modifier le post et RÈG-07 sont appliqués au dépôt de la tâche. Ici, le
- * visuel n'est remplacé que si le post peut encore changer (ni parti, ni sorti du circuit) ;
- * sinon la tâche est abandonnée. Une tâche est prise avec un bail ; après trois échecs,
- * elle est marquée en échec et l'erreur s'affiche sur le post.
+ * visuel n'est remplacé que si le post peut encore changer. Un post refusé, en erreur ou sorti du
+ * circuit peut revenir en validation : sa demande reste ouverte, sans être préparée, pour que
+ * l'image écartée le reste. Seul un post parti ou remplacé clôt la demande. Une tâche est prise
+ * avec un bail ; après trois échecs, elle est marquée en échec et l'erreur s'affiche sur le post.
+ *
+ * Pendant une suspension de l'IA, les demandes sont marquées « suspendues » : l'écran le dit et la
+ * personne peut garder l'image. La préparation reprend seule à la levée.
  */
 import { ModelError, type TextModel } from '@posts-auto/ai';
 import { addMinutes } from '@posts-auto/core';
 import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { alertDeciders, sendBackToValidation, workspaceMayUseAi } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
+import { sql } from 'kysely';
 import { activeAiHold } from '../generation/ai-guard.ts';
 import type { MediaStore } from '../media/media-store.ts';
 import { type AccountVisual, type CanvaRenderer, prepareVisual, storeVisual } from './prepare.ts';
@@ -23,6 +28,9 @@ export const VISUAL_TASK_LEASE_MINUTES = 10;
 const BATCH = 5;
 /** Statuts où le visuel d'un post peut encore changer. */
 export const VISUAL_EDITABLE_STATUSES = ['brouillon', 'a_valider', 'modif', 'valide'] as const;
+/** Statuts d'où le post peut revenir en validation : sa demande attend, intacte. */
+const PARKED_STATUSES = ['refuse', 'en_publication', 'erreur', 'abandonne'] as const;
+const isParked = (status: string) => (PARKED_STATUSES as readonly string[]).includes(status);
 const NEW_VISUAL_REASON = 'Nouveau visuel préparé : nouvelle validation nécessaire';
 
 export interface VisualJobDeps {
@@ -46,7 +54,9 @@ export async function runVisualTick(deps: VisualJobDeps): Promise<VisualTickRepo
   const clock = deps.clock ?? (() => new Date());
   const now = clock();
   // Suspension de l'IA : les visuels attendent sa levée, sans consommer d'essai.
-  if ((await activeAiHold(deps.db, now)) !== null) return { done: [], dropped: [], retrying: [], failed: [] };
+  const held = (await activeAiHold(deps.db, now)) !== null;
+  await recordHeldRequests(deps.db, held, now);
+  if (held) return { done: [], dropped: [], retrying: [], failed: [] };
   const claimed = await asSystem(deps.db, async (trx) => {
     const rows = await trx
       .selectFrom('visual_tasks')
@@ -55,6 +65,9 @@ export async function runVisualTick(deps: VisualJobDeps): Promise<VisualTickRepo
       .where((eb) => eb.or([eb('lease_until', 'is', null), eb('lease_until', '<', now)]))
       // A5-09 : pas d'appel à l'IA après l'essai, une résiliation ou pendant une suspension.
       .where(workspaceMayUseAi('visual_tasks.workspace_id', now))
+      .where(({ exists, not, selectFrom }) =>
+        not(exists(selectFrom('posts as parked').select('parked.id').whereRef('parked.id', '=', 'visual_tasks.post_id').where('parked.status', 'in', [...PARKED_STATUSES]))),
+      )
       .orderBy('created_at')
       .limit(BATCH)
       .forUpdate()
@@ -76,6 +89,33 @@ export async function runVisualTick(deps: VisualJobDeps): Promise<VisualTickRepo
   return report;
 }
 
+/**
+ * Inscrit sur chaque demande si sa préparation est suspendue : l'écran et la décision lisent cet
+ * état sur la demande elle-même. Une demande en échec n'est pas concernée.
+ */
+async function recordHeldRequests(db: Database, aiHeld: boolean, now: Date): Promise<void> {
+  await asSystem(db, async (trx) => {
+    const mayUseAi = workspaceMayUseAi('visual_tasks.workspace_id', now);
+    await trx
+      .updateTable('visual_tasks')
+      .set({ held_at: now })
+      .where('failed_at', 'is', null)
+      .where('held_at', 'is', null)
+      .$if(!aiHeld, (query) => query.where(sql<boolean>`not ${mayUseAi}`))
+      .execute();
+    if (!aiHeld) await trx.updateTable('visual_tasks').set({ held_at: null }).where('held_at', 'is not', null).where(mayUseAi).execute();
+  });
+}
+
+/** La tâche prise est rendue telle quelle : son essai ne compte pas. */
+function releaseTask(trx: Tx, postId: string) {
+  return trx
+    .updateTable('visual_tasks')
+    .set((eb) => ({ lease_until: null, attempts: sql<number>`greatest(${eb.ref('attempts')} - 1, 0)` }))
+    .where('post_id', '=', postId)
+    .execute();
+}
+
 async function processTask(deps: VisualJobDeps, postId: string, clock: () => Date): Promise<'done' | 'dropped' | 'retrying' | 'failed'> {
   const { db } = deps;
   const now = clock();
@@ -91,7 +131,10 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
   if (task === undefined) return 'dropped';
   const editable = (status: string) => (VISUAL_EDITABLE_STATUSES as readonly string[]).includes(status);
   if (!editable(task.status)) {
-    await asSystem(db, (trx) => trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute());
+    await asSystem(db, async (trx) => {
+      if (isParked(task.status)) await releaseTask(trx, postId);
+      else await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
+    });
     return 'dropped';
   }
 
@@ -121,7 +164,9 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
       // Le post a pu partir ou être remplacé pendant la préparation.
       const current = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status']).where('id', '=', postId).forUpdate().executeTakeFirst();
       if (current === undefined || !editable(current.status)) {
-        await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
+        // Refusé pendant la préparation : ce rendu est perdu, la demande reste si le refus est annulé.
+        if (current !== undefined && isParked(current.status)) await releaseTask(trx, postId);
+        else await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
         return false;
       }
       // La demande a été relancée ou close pendant la préparation : ce visuel n'est plus attendu.
@@ -149,7 +194,7 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
         if (!(await sameRequest(trx))) return false;
         await trx
           .updateTable('visual_tasks')
-          .set((eb) => ({ lease_until: null, error: message, attempts: eb('attempts', '-', 1) }))
+          .set((eb) => ({ lease_until: null, error: message, held_at: clock(), attempts: eb('attempts', '-', 1) }))
           .where('post_id', '=', postId)
           .execute();
         return true;

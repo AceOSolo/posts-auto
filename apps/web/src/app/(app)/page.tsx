@@ -60,6 +60,7 @@ function Card({ post, showClient, clientFilter }: { post: PostCard; showClient: 
       </div>
       {post.hasBlockingMarkers && <p className="hint">Ce post contient un passage à compléter avant validation.</p>}
       {post.visualRequest === 'pending' && <p className="hint">Nouveau visuel en préparation : la validation sera possible dès qu’il sera prêt.</p>}
+      {post.visualRequest === 'held' && <p className="hint">Préparation du visuel suspendue : gardez l’image ou revenez plus tard.</p>}
       {post.visualRequest === 'failed' && <p className="hint">Le nouveau visuel n’a pas pu être préparé : réessayez ou gardez l’image.</p>}
       {post.visualRequest === null && post.visualReview !== null && <p className="hint">{post.visualReview.textChanged ? 'L’image reprend encore l’ancien texte : refaites-la ou gardez-la.' : 'L’image a un défaut à vérifier avant de valider.'}</p>}
     </li>

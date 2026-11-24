@@ -168,8 +168,7 @@ export default async function PostPage({
   // Un nouveau visuel demandé écarte l'image actuelle : la décision attend, ou demande de la garder.
   const visualDecision = post.status === 'a_valider' && can.has('validate') && (visualReview !== null || task !== null);
   const visualOpen =
-    task?.status === 'pending' ||
-    task?.status === 'failed' ||
+    task !== null ||
     (visualReview === null && ((visual?.visual?.issues.length ?? 0) > 0 || (post.status === 'a_valider' && post.visualReview !== null))) ||
     messageCode.startsWith('visuel') ||
     messageCode.startsWith('carrousel');
@@ -325,13 +324,17 @@ export default async function PostPage({
                 <strong>
                   {task?.status === 'pending'
                     ? 'Nouveau visuel en préparation.'
-                    : task?.status === 'failed'
-                      ? 'Le nouveau visuel n’a pas pu être préparé.'
-                      : visualReview?.textChanged
-                        ? 'L’image reprend encore l’ancien texte.'
-                        : 'L’image a un défaut à vérifier.'}
+                    : task?.status === 'held'
+                      ? 'La préparation du nouveau visuel est suspendue.'
+                      : task?.status === 'failed'
+                        ? 'Le nouveau visuel n’a pas pu être préparé.'
+                        : visualReview?.textChanged
+                          ? 'L’image reprend encore l’ancien texte.'
+                          : 'L’image a un défaut à vérifier.'}
                 </strong>
               </p>
+              {task?.status === 'held' &&
+                (aiPause !== null ? <AiPaused pause={aiPause} /> : <p>L’IA est momentanément indisponible. La préparation reprendra seule et le post vous attendra. Vous pouvez aussi garder l’image actuelle.</p>)}
               {task === null && visualReview !== null && visualReview.issues.length > 0 && (
                 <ul>
                   {visualReview.issues.map((issue) => (
@@ -343,7 +346,7 @@ export default async function PostPage({
                 <p>La validation sera possible dès qu’il sera prêt.</p>
               ) : (
                 <>
-                  {post.actions.canRedoVisual && aiPause === null && (
+                  {post.actions.canRedoVisual && aiPause === null && task?.status !== 'held' && (
                     <GuardedForm action={redoVisualAction.bind(null, post.id)}>
                       {shown}
                       <input type="hidden" name="photo" value={task?.photoMode ?? 'keep'} />
@@ -509,6 +512,14 @@ export default async function PostPage({
                   </p>
                 </>
               )}
+              {task?.status === 'held' && (
+                <>
+                  <VisualRefresh />
+                  <p className="flash error" role="status">
+                    Préparation suspendue{task.instruction ? ` (consigne : « ${task.instruction} »)` : ''}.
+                  </p>
+                </>
+              )}
               {task?.status === 'failed' && (
                 <p className="flash error" role="alert">
                   Le visuel n’a pas pu être préparé ({task.error ?? 'erreur inconnue'}). Vous pouvez réessayer ci-dessous.
@@ -539,8 +550,8 @@ export default async function PostPage({
                   )}
                 </>
               )}
-              {post.actions.canRedoVisual && task?.status !== 'pending' && aiPause !== null && <AiPaused pause={aiPause} />}
-              {post.actions.canRedoVisual && task?.status !== 'pending' && aiPause === null && (
+              {post.actions.canRedoVisual && task?.status !== 'pending' && task?.status !== 'held' && aiPause !== null && <AiPaused pause={aiPause} />}
+              {post.actions.canRedoVisual && task?.status !== 'pending' && task?.status !== 'held' && aiPause === null && (
                 <GuardedForm action={redoVisualAction.bind(null, post.id)} className="stack">
                   {shown}
                   <label htmlFor="consigne">Consigne (facultative)</label>

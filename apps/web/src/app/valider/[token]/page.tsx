@@ -96,20 +96,23 @@ export default async function ApprovalPage({
         <p className="flash error">{RESULTS['deja_traite']}</p>
       ) : preview.hasBlockingMarkers ? (
         <p className="flash error">{RESULTS['a_completer']}</p>
-      ) : preview.visualPreparing || preview.visualFailed || preview.visualReview !== null ? (
+      ) : preview.visualPreparing || preview.visualHeld || preview.visualFailed || preview.visualReview !== null ? (
         <div className="flash error" role="alert">
           <p>
             <strong>
               {preview.visualPreparing
                 ? 'Un nouveau visuel est en préparation.'
-                : preview.visualFailed
-                  ? 'Le nouveau visuel n’a pas pu être préparé.'
-                  : preview.visualReview?.textChanged
-                    ? 'L’image reprend encore l’ancien texte.'
-                    : 'L’image a un défaut à vérifier.'}
+                : preview.visualHeld
+                  ? 'La préparation du nouveau visuel est suspendue.'
+                  : preview.visualFailed
+                    ? 'Le nouveau visuel n’a pas pu être préparé.'
+                    : preview.visualReview?.textChanged
+                      ? 'L’image reprend encore l’ancien texte.'
+                      : 'L’image a un défaut à vérifier.'}
             </strong>
           </p>
-          {!preview.visualPreparing && !preview.visualFailed && (preview.visualReview?.issues.length ?? 0) > 0 && (
+          {preview.visualHeld && <p>Le service qui prépare les visuels n’est pas disponible pour l’instant. Vous pouvez garder l’image actuelle, ou revenir plus tard.</p>}
+          {!preview.visualPreparing && !preview.visualHeld && !preview.visualFailed && (preview.visualReview?.issues.length ?? 0) > 0 && (
             <ul>
               {preview.visualReview?.issues.map((issue) => (
                 <li key={issue}>{issue}</li>
@@ -120,11 +123,13 @@ export default async function ApprovalPage({
             <p>Rouvrez ce lien dans quelques minutes pour le relire.</p>
           ) : (
             <>
-              <p>
-                <Link href={`/posts/${preview.postId}#image-a-revoir`} className="button primary">
-                  {preview.visualFailed ? 'Réessayer dans l’application' : 'Refaire le visuel dans l’application'}
-                </Link>
-              </p>
+              {!preview.visualHeld && (
+                <p>
+                  <Link href={`/posts/${preview.postId}#image-a-revoir`} className="button primary">
+                    {preview.visualFailed ? 'Réessayer dans l’application' : 'Refaire le visuel dans l’application'}
+                  </Link>
+                </p>
+              )}
               <form action={confirm.bind(null, token, preview.contentStamp, true)}>
                 <SubmitOnce>{preview.media.length === 0 ? 'Valider sans visuel' : 'Garder cette image et valider'}</SubmitOnce>
               </form>

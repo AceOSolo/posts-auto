@@ -104,8 +104,8 @@ export interface PostCard {
   readonly publicationBlock: PublicationBlock | null;
   /** L'image est à refaire ou à garder avant de valider ; null : rien à revoir. */
   readonly visualReview: VisualReview | null;
-  /** Un nouveau visuel est demandé : en préparation, ou en échec. L'image actuelle est écartée. */
-  readonly visualRequest: 'pending' | 'failed' | null;
+  /** Un nouveau visuel est demandé : en préparation, suspendu faute d'IA, ou en échec. L'image actuelle est écartée. */
+  readonly visualRequest: 'pending' | 'held' | 'failed' | null;
 }
 
 /** Statuts montrés dans « Mes posts » : ce qui attend une décision ou va partir. */
@@ -178,7 +178,7 @@ function baseQuery(trx: Tx) {
       'p.rework_retry_at',
       'v.body',
       'v.has_blocking_markers',
-      sql<'pending' | 'failed' | null>`(select case when t.failed_at is null then 'pending' else 'failed' end from visual_tasks t where t.post_id = p.id)`.as('visual_request'),
+      sql<'pending' | 'held' | 'failed' | null>`(select case when t.failed_at is not null then 'failed' when t.held_at is not null then 'held' else 'pending' end from visual_tasks t where t.post_id = p.id)`.as('visual_request'),
     ]);
 }
 
@@ -476,7 +476,7 @@ async function readPostDetail(db: Database, userId: string, postId: string, now:
     const visualStatuses: readonly PostStatus[] = ['brouillon', 'a_valider', 'modif', 'valide'];
     const task = await trx
       .selectFrom('visual_tasks')
-      .select(['instruction', 'photo_mode', 'failed_at', 'error', 'created_at'])
+      .select(['instruction', 'photo_mode', 'failed_at', 'held_at', 'error', 'created_at'])
       .where('post_id', '=', postId)
       .executeTakeFirst();
     const canUndoRefusal = row.status === 'refuse' && mayOverrideValidation(access.relation, userId, row.decided_by) && !(await reworkHasStarted(trx, postId, now));
@@ -513,7 +513,7 @@ async function readPostDetail(db: Database, userId: string, postId: string, now:
         task === undefined
           ? null
           : {
-              status: task.failed_at === null ? 'pending' : 'failed',
+              status: task.failed_at !== null ? 'failed' : task.held_at !== null ? 'held' : 'pending',
               instruction: task.instruction,
               photoMode: task.photo_mode as VisualTaskState['photoMode'],
               error: task.error,

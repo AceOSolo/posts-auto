@@ -211,10 +211,9 @@ export interface DecisionOutcome {
 const OVERRIDABLE: ReadonlySet<PostStatus> = new Set<PostStatus>(['valide', 'en_publication', 'erreur']);
 
 /**
- * Un envoi à LinkedIn a-t-il commencé ? Un e-mail de publication manuelle encore en file n'est pas
- * parti : son envoi se fait sous le verrou du post, et le post est « publié » dans la même
- * transaction. Une décision prise avant l'emporte donc, et une décision prise après trouve un
- * post publié.
+ * Un envoi a-t-il commencé ? Un e-mail de publication manuelle encore en file n'est pas parti : une
+ * décision prise avant l'inscription de son intention d'envoi l'emporte. Ensuite, comme pour
+ * LinkedIn, une tentative est en cours et la décision reçoit la raison exacte.
  */
 async function isBeingSent(trx: Tx, post: LoadedPost): Promise<boolean> {
   if (post.status !== 'en_publication') return false;
@@ -231,7 +230,7 @@ async function overrideValidation(trx: Tx, post: LoadedPost, access: Access, dec
     throw new RefusedError('deja_valide', 'Ce post vient d’être validé : il partira à son créneau, sauf si la validation est retirée.');
   }
   if (await isBeingSent(trx, post)) {
-    throw new RefusedError('envoi_en_cours', 'L’envoi à LinkedIn a déjà commencé : ce post ne peut plus être arrêté.');
+    throw new RefusedError('envoi_en_cours', post.published_manually ? 'L’e-mail de publication est en cours d’envoi : ce post ne peut plus être arrêté.' : 'L’envoi à LinkedIn a déjà commencé : ce post ne peut plus être arrêté.');
   }
   // Seul un échec en cours peut être incertain : un post remis en file a déjà été vérifié.
   if (post.status === 'erreur') await refuseReviewWhileUncertain(trx, post.id);
@@ -258,11 +257,12 @@ async function overrideValidation(trx: Tx, post: LoadedPost, access: Access, dec
 /**
  * Valider un post dont l'image n'a pas suivi le texte, porte un défaut ou a été écartée par une
  * demande de nouveau visuel demande de l'avoir vu. En préparation, personne ne peut décider ; après
- * un échec, la personne relance la demande ou garde expressément l'image, ce qui clôt la demande.
+ * un échec ou pendant une suspension de l'IA, la personne garde expressément l'image, ce qui clôt
+ * la demande, ou laisse la demande ouverte : rien ne part sans cette décision.
  */
 async function settleVisualReview(trx: Tx, post: LoadedPost, access: Access, decision: Extract<Decision, { type: 'validate' }>, now: Date): Promise<void> {
-  const request = await trx.selectFrom('visual_tasks').select('failed_at').where('post_id', '=', post.id).forUpdate().executeTakeFirst();
-  if (request !== undefined && request.failed_at === null) throw new RefusedError('visuel_en_preparation', 'Un nouveau visuel est en préparation : il arrive dans une à deux minutes.');
+  const request = await trx.selectFrom('visual_tasks').select(['failed_at', 'held_at']).where('post_id', '=', post.id).forUpdate().executeTakeFirst();
+  if (request !== undefined && request.failed_at === null && request.held_at === null) throw new RefusedError('visuel_en_preparation', 'Un nouveau visuel est en préparation : il arrive dans une à deux minutes.');
   const needsReview = post.current_version_id !== null && (await needsVisualReview(trx, post.id));
   if (request === undefined && !needsReview) return;
   if (decision.keepVisual !== true) throw new RefusedError('visuel_a_revoir', 'L’image de ce post est à revoir : refaites-la ou gardez-la avant de valider.');
