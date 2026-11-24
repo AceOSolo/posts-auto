@@ -18,7 +18,7 @@ import { type Database, type Tx, asSystem, weekStartOf } from '@posts-auto/db';
 import { AI_HOLD_MINUTES, type Allowance, allowanceForWorkspace, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import type { MediaStore } from '../media/media-store.ts';
-import { deciders, notify } from '../notifications/recipients.ts';
+import { notify } from '../notifications/recipients.ts';
 import { type CanvaRenderer, storeVisual } from '../visuals/prepare.ts';
 import { type VisualSummary, openVisualSession, photoPlan, tryPrepareVisual } from '../visuals/session.ts';
 import { activeAiHold } from './ai-guard.ts';
@@ -237,6 +237,39 @@ async function quotaStopAlreadyEmailed(trx: Tx, workspaceId: string): Promise<bo
   return (last?.payload as { quotaStopped?: unknown } | undefined)?.quotaStopped === true;
 }
 
+/** Titulaire et délégués qui peuvent réellement valider : un lecteur coché comme délégué ne décide pas. */
+async function activeDeciders(trx: Tx, accountId: string): Promise<string[]> {
+  const account = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', '=', accountId).executeTakeFirst();
+  const delegates = await trx
+    .selectFrom('account_delegates as d')
+    .innerJoin('workspace_members as m', (join) => join.onRef('m.user_id', '=', 'd.user_id').onRef('m.workspace_id', '=', 'd.workspace_id'))
+    .select('d.user_id')
+    .where('d.account_id', '=', accountId)
+    .where('m.role', '<>', 'viewer')
+    .execute();
+  return [...new Set([account?.holder_user_id, ...delegates.map((d) => d.user_id)].filter((id): id is string => typeof id === 'string'))];
+}
+
+/**
+ * Ceux qui décident des posts de cette rédaction et n'ont encore reçu aucune annonce de posts prêts
+ * dans cet espace, avec le premier post qui les concerne.
+ */
+async function decidersNeverTold(trx: Tx, workspaceId: string, report: RunReport): Promise<Map<string, string | null>> {
+  const byAccount = new Map(await Promise.all([...new Set(report.posts.map((post) => post.accountId))].map(async (accountId) => [accountId, await activeDeciders(trx, accountId)] as const)));
+  const people = [...new Set([...byAccount.values()].flat())];
+  if (people.length === 0) return new Map();
+  const told = await trx
+    .selectFrom('notifications')
+    .select('user_id')
+    .distinct()
+    .where('workspace_id', '=', workspaceId)
+    .where('user_id', 'in', people)
+    .where('kind', 'in', ['posts_prets', 'generation_terminee'])
+    .execute();
+  const known = new Set(told.map((row) => row.user_id));
+  return new Map(people.filter((id) => !known.has(id)).map((id) => [id, firstPostOf({ ...report, posts: report.posts.filter((post) => byAccount.get(post.accountId)?.includes(id)) })]));
+}
+
 /** Destinataires : titulaires et délégués des comptes servis ; équipe de rédaction (admins, éditeurs, propriétaires). */
 async function notifyTeam(
   trx: Tx,
@@ -246,6 +279,9 @@ async function notifyTeam(
   accountIds: readonly string[],
   outcome: { readonly failed: boolean; readonly first: boolean; readonly reason: string | null; readonly quotaStopped: boolean; readonly channels: readonly ('email' | 'in_app')[] },
 ): Promise<void> {
+  // Y1-02 : qui décide pour la première fois reçoit un e-mail, quel que soit son rôle. Lu avant
+  // l'annonce ci-dessous, qui compterait sinon comme déjà faite.
+  const newDeciders = report.posts.length > 0 ? await decidersNeverTold(trx, workspaceId, report) : new Map<string, string | null>();
   if (accountIds.length > 0) {
     const holders = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', 'in', [...accountIds]).execute();
     const delegates = await trx.selectFrom('account_delegates').select('user_id').where('account_id', 'in', [...accountIds]).execute();
@@ -280,16 +316,23 @@ async function notifyTeam(
     ...(report.posts.length === 0 && outcome.reason !== null && { reason: outcome.reason }),
     ...(outcome.quotaStopped && { quotaStopped: true }),
   };
+  // Y1-02 : l'e-mail « votre premier post est prêt », une fois par personne qui décide.
+  const tellNewDeciders = async () => {
+    for (const [id, firstPostId] of newDeciders) await notify(trx, [id], workspaceId, 'generation_terminee', { ...payload, first: true, firstPostId }, ['email', 'in_app']);
+  };
   if (!(outcome.first && report.posts.length > 0)) {
-    await notify(trx, editors, workspaceId, 'generation_terminee', payload, outcome.channels);
+    await notify(trx, editors.filter((id) => !newDeciders.has(id)), workspaceId, 'generation_terminee', payload, outcome.channels);
+    await tellNewDeciders();
     return;
   }
   // X2-06 : première rédaction. Celui qui décide est invité à valider ses posts ; celui qui prépare
   // apprend qui doit le faire.
-  const decidersByAccount = new Map(await Promise.all([...new Set(report.posts.map((post) => post.accountId))].map(async (accountId) => [accountId, await deciders(trx, accountId)] as const)));
+  const decidersByAccount = new Map(await Promise.all([...new Set(report.posts.map((post) => post.accountId))].map(async (accountId) => [accountId, await activeDeciders(trx, accountId)] as const)));
   const allDeciders = [...new Set([...decidersByAccount.values()].flat())];
   const preparers = editors.filter((id) => !allDeciders.includes(id));
-  for (const id of editors.filter((editor) => allDeciders.includes(editor))) {
+  await tellNewDeciders();
+  // Déjà prévenu d'une rédaction précédente : l'e-mail d'équipe habituel, sans « premier post ».
+  for (const id of editors.filter((editor) => allDeciders.includes(editor) && !newDeciders.has(editor))) {
     const own = report.posts.filter((post) => decidersByAccount.get(post.accountId)?.includes(id));
     await notify(trx, [id], workspaceId, 'generation_terminee', { ...payload, firstPostId: firstPostOf({ ...report, posts: own }) }, outcome.channels);
   }

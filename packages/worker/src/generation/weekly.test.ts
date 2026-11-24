@@ -140,6 +140,62 @@ describe('première rédaction : chacun lit ce qu’il a à faire (X2-06)', () =
     expect(toSophie).toMatchObject({ first: true, firstPostId: expect.any(String) });
     expect(toSophie['preparer']).toBeUndefined();
   });
+
+  describe('la validatrice invitée est prévenue par e-mail (Y1-02)', () => {
+    const emailsTo = (ws: string, userId: string) =>
+      asSystem(db, (trx) => trx.selectFrom('notifications').select('payload').where('workspace_id', '=', ws).where('user_id', '=', userId).where('kind', '=', 'generation_terminee').where('channel', '=', 'email').execute());
+
+    async function pme() {
+      const org = await createOrganization(db);
+      const ws = org.workspaceIds[0] as string;
+      const assistant = await createUser(db, 'assistante');
+      await addMember(db, ws, assistant, 'admin');
+      const dirigeante = await createUser(db, 'dirigeante');
+      await addMember(db, ws, dirigeante, 'contributor');
+      await asSystem(db, (trx) => trx.updateTable('users').set({ full_name: 'Sophie Dirigeante' }).where('id', '=', dirigeante).execute());
+      const account = await createAccount(db, ws, { kind: 'page', holder_user_id: null, display_name: 'Page PME' });
+      await asSystem(db, async (trx) => {
+        await trx.insertInto('account_delegates').values({ account_id: account, workspace_id: ws, user_id: dirigeante }).execute();
+        await trx.insertInto('account_profiles').values({ account_id: account, workspace_id: ws, posts_per_week: 1 }).execute();
+      });
+      return { ws, assistant, dirigeante, account };
+    }
+
+    it('contributrice : un e-mail avec son premier post, et un seul sur plusieurs rédactions', async () => {
+      const { ws, assistant, dirigeante } = await pme();
+      expect((await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => RUN_1 }, ws)).created).toBeGreaterThan(0);
+      const first = await emailsTo(ws, dirigeante);
+      expect(first).toHaveLength(1);
+      expect(first[0]?.payload).toMatchObject({ first: true, firstPostId: expect.any(String) });
+      expect((first[0]?.payload as Record<string, unknown>)['preparer']).toBeUndefined();
+      const toAssistant = await emailsTo(ws, assistant);
+      expect(toAssistant).toHaveLength(1);
+      expect(toAssistant[0]?.payload).toMatchObject({ first: true, preparer: true, waitingFor: ['Sophie Dirigeante'] });
+
+      await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => new Date(RUN_1.getTime() + 7 * 86_400_000) }, ws);
+      expect(await emailsTo(ws, dirigeante)).toHaveLength(1);
+    });
+
+    it('nommée après la première rédaction : prévenue à la rédaction suivante, une fois', async () => {
+      const { ws, dirigeante, account } = await pme();
+      await asSystem(db, (trx) => trx.deleteFrom('account_delegates').where('account_id', '=', account).execute());
+      expect((await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => RUN_1 }, ws)).created).toBeGreaterThan(0);
+      expect(await emailsTo(ws, dirigeante)).toHaveLength(0);
+
+      await asSystem(db, (trx) => trx.insertInto('account_delegates').values({ account_id: account, workspace_id: ws, user_id: dirigeante }).execute());
+      expect((await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => new Date(RUN_1.getTime() + 7 * 86_400_000) }, ws)).created).toBeGreaterThan(0);
+      expect(await emailsTo(ws, dirigeante)).toHaveLength(1);
+      await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => new Date(RUN_1.getTime() + 14 * 86_400_000) }, ws);
+      expect(await emailsTo(ws, dirigeante)).toHaveLength(1);
+    });
+
+    it('un lecteur coché comme délégué ne décide pas : pas d’invitation à valider', async () => {
+      const { ws, dirigeante } = await pme();
+      await asSystem(db, (trx) => trx.updateTable('workspace_members').set({ role: 'viewer' }).where('workspace_id', '=', ws).where('user_id', '=', dirigeante).execute());
+      await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => RUN_1 }, ws);
+      expect(await emailsTo(ws, dirigeante)).toHaveLength(0);
+    });
+  });
 });
 
 describe('relance de la rédaction (REC-04, GEN-03)', () => {
