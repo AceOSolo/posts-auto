@@ -154,7 +154,7 @@ export async function assistPost(
 ): Promise<{ remaining: readonly string[] }> {
   if (!ASSIST_KINDS.includes(kind)) throw new RefusedError('retouche_inconnue', 'Retouche inconnue.');
   const post = await loadEditable(db, userId, postId, shown.contentStamp);
-  await assertAiAllowed(db, post.workspace_id, now);
+  await assertAiAllowed(db, userId, post.workspace_id, now);
   // A3-10 : un double clic ne paie pas deux appels, et ne compte pas deux retouches.
   return withActionLock(db, `retouche:${post.id}`, now, () => runAssist(db, model, userId, post, kind, now, usdToEur));
 }
@@ -228,7 +228,7 @@ const withHook = (body: string, hook: string) => [hook, ...body.split(/\n\s*\n/)
  */
 export async function proposeHooks(db: Database, model: TextModel, userId: string, postId: string, now: Date, usdToEur = 0.86, shown: { readonly contentStamp?: string } = {}): Promise<readonly string[]> {
   const post = await loadEditable(db, userId, postId, shown.contentStamp);
-  await assertAiAllowed(db, post.workspace_id, now);
+  await assertAiAllowed(db, userId, post.workspace_id, now);
   return withActionLock(db, `retouche:${post.id}`, now, () => runHooks(db, model, userId, post, now, usdToEur));
 }
 

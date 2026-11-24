@@ -78,7 +78,7 @@ export function checkSourceUrl(raw: string): string {
 /** Membre de l'espace d'abord (rien n'est dit de la formule à un tiers), puis droit de la formule. */
 async function requireSourcesIncluded(db: Database, userId: string, workspaceId: string, now: Date): Promise<void> {
   await asUser(db, userId, (trx) => requireRole(trx, userId, workspaceId));
-  await asSystem(db, (trx) => requirePlanFeature(trx, workspaceId, 'sources', now));
+  await asSystem(db, (trx) => requirePlanFeature(trx, userId, workspaceId, 'sources', now));
 }
 
 export async function addSource(db: Database, userId: string, workspaceId: string, input: { url: string; label: string }, now: Date): Promise<string> {

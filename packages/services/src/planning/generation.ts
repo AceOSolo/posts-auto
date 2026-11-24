@@ -11,7 +11,7 @@ import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
-import { PAUSED_BY_AGENCY, allowanceForWorkspace } from '../billing/allowance.ts';
+import { PAUSED_BY_AGENCY, allowanceForWorkspace, isAgencyContactOfOrg } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { readAiHold } from './ai-hold.ts';
 
@@ -229,7 +229,14 @@ export async function requestGeneration(db: Database, userId: string, workspaceI
   const role = await requireRole(db, userId, workspaceId);
   if (!canManageContent(role)) throw new ForbiddenError('launchGeneration');
   const blocker = await generationBlocker(db, workspaceId, now);
-  if (blocker !== null) throw new RefusedError(blocker.code, blocker.message);
+  if (blocker !== null) {
+    // Limite de l'agence atteinte après l'ouverture de la page : son client lit le motif neutre (X1-02).
+    if (blocker.code === 'redaction_quota' && role !== 'owner') {
+      const contact = await asSystem(db, async (trx) => isAgencyContactOfOrg(trx, userId, (await trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow()).org_id));
+      if (contact) throw new RefusedError('redaction_en_pause', PAUSED_BY_AGENCY);
+    }
+    throw new RefusedError(blocker.code, blocker.message);
+  }
   await asUser(db, userId, async (trx) => {
     await trx.updateTable('workspaces').set({ generation_requested_at: now, generation_retry_at: null, generation_failures: 0 }).where('id', '=', workspaceId).execute();
     await audit(trx, { workspaceId, actorUserId: userId, action: 'redaction.demandee', entity: 'workspace', entityId: workspaceId, details: {}, at: now });

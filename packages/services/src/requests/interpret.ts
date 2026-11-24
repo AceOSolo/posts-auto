@@ -32,7 +32,7 @@ export async function interpretPostRequest(
     if (role === null) throw new NotFoundError('Espace');
     if (!canPropose(role)) throw new ForbiddenError('requestPost');
   });
-  await assertAiAllowed(db, workspaceId, now);
+  await assertAiAllowed(db, userId, workspaceId, now);
   const { accounts, timeZone } = await asUser(db, userId, async (trx) => {
     const recent = await trx
       .selectFrom('audit_log')

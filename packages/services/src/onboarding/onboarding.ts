@@ -15,7 +15,9 @@ import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
 import { parseUsualSlots, saveAccountProfile } from '../editorial/account-profiles.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { type Invited, inviteMember } from '../workspaces/members.ts';
 import { configureGeneration, generationProgress, requestGeneration } from '../planning/generation.ts';
+import { accountDeciderNames } from '../posts/post-queries.ts';
 import { type SamplePost, parseSamplePost } from './sample-post.ts';
 
 export const COMPANY_SIZES = ['1-9', '10-49', '50-249', '250+'] as const;
@@ -81,6 +83,12 @@ export interface Onboarding {
   readonly hasEditorialDraft: boolean;
   /** Peut désigner les personnes qui valident (propriétaire et administrateurs). */
   readonly canAssignValidators: boolean;
+  /** Membres qui peuvent valider, proposés à l'étape 4. */
+  readonly validatorCandidates: readonly { readonly id: string; readonly name: string }[];
+  /** Espace d'un client d'agence : le profil connecté doit être celui du client (X2-05). */
+  readonly agencyClient: boolean;
+  /** Personnes invitées à connecter leur profil, qui ne l'ont pas encore fait. */
+  readonly invitedHolders: readonly { readonly id: string; readonly name: string }[];
 }
 
 /** Jours conseillés, du meilleur au moins bon, à 9 h (dans les heures autorisées par défaut). */
@@ -283,13 +291,27 @@ export async function getOnboarding(db: Database, userId: string, workspaceId: s
     const role = await requireRole(trx, userId, workspaceId);
     const { steps, workspace, generation, generationRetryAt, generationPosts, accountsToFinish } = await computeSteps(trx, workspaceId, now);
     const post = await trx.selectFrom('posts').select('id').where('workspace_id', '=', workspaceId).limit(1).executeTakeFirst();
+    const members = await trx
+      .selectFrom('workspace_members as m')
+      .innerJoin('users as u', 'u.id', 'm.user_id')
+      .select(['m.user_id', 'm.role', 'u.full_name', 'u.email', 'm.connection_requested_at', 'm.connection_approved_at'])
+      .where('m.workspace_id', '=', workspaceId)
+      .orderBy('u.full_name')
+      .execute();
+    const nameOf = (member: (typeof members)[number]) => member.full_name ?? member.email;
+    const org = await trx.selectFrom('workspaces as w').innerJoin('organizations as o', 'o.id', 'w.org_id').select('o.kind').where('w.id', '=', workspaceId).executeTakeFirstOrThrow();
+    const accountsDone = steps.find((step) => step.key === 'comptes')?.done === true;
+    const invitedHolders = accountsDone ? [] : members.filter((m) => m.connection_requested_at !== null || m.connection_approved_at !== null).map((m) => ({ id: m.user_id, name: nameOf(m) }));
+    const firstOpen = steps.find((s) => !s.done)?.key ?? null;
+    // Le client connectera son profil de son côté : l'agence prépare la ligne sans l'attendre.
+    const lineOpen = steps.find((s) => s.key === 'ligne')?.done === false;
     return {
       workspaceId,
       workspaceName: workspace.name,
       company: { name: workspace.name, website: workspace.website, sector: workspace.sector, size: workspace.company_size as CompanySize | null },
       steps,
       doneCount: steps.filter((s) => s.done).length,
-      current: steps.find((s) => !s.done)?.key ?? null,
+      current: firstOpen === 'comptes' && invitedHolders.length > 0 && lineOpen ? 'ligne' : firstOpen,
       brandDone: workspace.branding !== null,
       generation,
       generationRetryAt,
@@ -302,6 +324,9 @@ export async function getOnboarding(db: Database, userId: string, workspaceId: s
       samplePost: parseSamplePost(workspace.sample_post),
       hasEditorialDraft: workspace.editorial_draft !== null,
       canAssignValidators: role === 'owner' || role === 'admin',
+      validatorCandidates: role === 'owner' || role === 'admin' ? members.filter((m) => m.role !== 'viewer').map((m) => ({ id: m.user_id, name: nameOf(m) })) : [],
+      agencyClient: org.kind === 'agence',
+      invitedHolders,
     };
   });
 }
@@ -355,19 +380,62 @@ export async function validateAccountsMyself(db: Database, userId: string, works
   return asUser(db, userId, async (trx) => {
     const role = await requireRole(trx, userId, workspaceId);
     if (role !== 'owner' && role !== 'admin') throw new ForbiddenError('setDelegates');
-    const { accountsToFinish } = await computeSteps(trx, workspaceId, now);
-    const missing = accountsToFinish.filter((account) => account.needsValidator);
-    if (missing.length === 0) return 0;
     // Un propriétaire d'organisation n'est pas forcément membre de cet espace : un validateur doit l'être.
-    await trx.insertInto('workspace_members').values({ workspace_id: workspaceId, user_id: userId, role: 'admin', created_at: now }).onConflict((oc) => oc.columns(['workspace_id', 'user_id']).doNothing()).execute();
-    await trx
-      .insertInto('account_delegates')
-      .values(missing.map((account) => ({ account_id: account.id, workspace_id: workspaceId, user_id: userId })))
-      .onConflict((oc) => oc.columns(['account_id', 'user_id']).doNothing())
-      .execute();
-    await audit(trx, { workspaceId, actorUserId: userId, action: 'compte.delegues', entity: 'workspace', entityId: workspaceId, details: { accounts: missing.map((account) => account.id), delegate: userId }, at: now });
-    return missing.length;
+    if ((await accountsWithoutValidator(trx, workspaceId, now)).length > 0) {
+      await trx.insertInto('workspace_members').values({ workspace_id: workspaceId, user_id: userId, role: 'admin', created_at: now }).onConflict((oc) => oc.columns(['workspace_id', 'user_id']).doNothing()).execute();
+    }
+    return designateValidator(trx, userId, workspaceId, userId, now);
   });
+}
+
+async function accountsWithoutValidator(trx: Tx, workspaceId: string, now: Date): Promise<AccountToFinish[]> {
+  const { accountsToFinish } = await computeSteps(trx, workspaceId, now);
+  return accountsToFinish.filter((account) => account.needsValidator);
+}
+
+/** La personne devient validatrice des comptes qui n'ont encore personne ; les autres ne changent pas. */
+async function designateValidator(trx: Tx, actorId: string, workspaceId: string, memberId: string, now: Date): Promise<number> {
+  const missing = await accountsWithoutValidator(trx, workspaceId, now);
+  if (missing.length === 0) return 0;
+  await trx
+    .insertInto('account_delegates')
+    .values(missing.map((account) => ({ account_id: account.id, workspace_id: workspaceId, user_id: memberId })))
+    .onConflict((oc) => oc.columns(['account_id', 'user_id']).doNothing())
+    .execute();
+  await audit(trx, { workspaceId, actorUserId: actorId, action: 'compte.delegues', entity: 'workspace', entityId: workspaceId, details: { accounts: missing.map((account) => account.id), delegate: memberId }, at: now });
+  return missing.length;
+}
+
+/** X2-04, étape 4 : un membre de l'espace, hors lecteurs, valide les comptes qui n'ont personne. */
+export async function assignValidator(db: Database, userId: string, workspaceId: string, memberId: string, now: Date): Promise<number> {
+  return asUser(db, userId, async (trx) => {
+    const role = await requireRole(trx, userId, workspaceId);
+    if (role !== 'owner' && role !== 'admin') throw new ForbiddenError('setDelegates');
+    const member = await trx.selectFrom('workspace_members').select('role').where('workspace_id', '=', workspaceId).where('user_id', '=', memberId).executeTakeFirst();
+    if (member === undefined) throw new RefusedError('delegue_hors_espace', 'Un délégué doit être membre de l’espace.');
+    if (member.role === 'viewer') throw new RefusedError('delegue_lecteur', 'Un lecteur ne peut pas valider de posts.');
+    return designateValidator(trx, userId, workspaceId, memberId, now);
+  });
+}
+
+/**
+ * X2-04, étape 4 : invite la personne qui décide et la nomme validatrice, en une action. Son rôle
+ * reste contributeur : valider ne lui donne pas la main sur le reste de l'espace.
+ */
+export async function inviteValidator(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  input: { readonly email: string; readonly fullName?: string; readonly submission?: string | null },
+  now: Date,
+): Promise<Invited> {
+  await asUser(db, userId, async (trx) => {
+    const role = await requireRole(trx, userId, workspaceId);
+    if (role !== 'owner' && role !== 'admin') throw new ForbiddenError('setDelegates');
+  });
+  const invited = await inviteMember(db, userId, workspaceId, { email: input.email, ...(input.fullName !== undefined && { fullName: input.fullName }), role: 'contributor', submission: input.submission ?? null }, now);
+  if (!invited.repeated) await assignValidator(db, userId, workspaceId, invited.userId, now);
+  return invited;
 }
 
 /**
@@ -387,6 +455,18 @@ export async function launchFirstGeneration(db: Database, userId: string, worksp
   if ((state.role !== 'owner' && state.role !== 'admin') || state.hasPosts) return { weekly: false };
   await configureGeneration(db, userId, workspaceId, { auto: true, cron: state.cron }, now);
   return { weekly: true };
+}
+
+/** Posts à valider de l'espace que cette personne ne peut pas décider, et qui en décide. */
+export async function postsAwaitingOthers(db: Database, userId: string, workspaceId: string): Promise<{ readonly count: number; readonly deciders: readonly string[] }> {
+  const rows = await asUser(db, userId, async (trx) => {
+    if ((await workspaceRole(trx, userId, workspaceId)) === null) throw new NotFoundError('Espace');
+    return trx.selectFrom('posts').select('account_id').where('workspace_id', '=', workspaceId).where('status', '=', 'a_valider').execute();
+  });
+  const decidersByAccount = await accountDeciderNames(db, [...new Set(rows.map((row) => row.account_id))]);
+  const others = rows.filter((row) => !(decidersByAccount.get(row.account_id) ?? []).some((person) => person.id === userId));
+  const names = [...new Set(others.flatMap((row) => (decidersByAccount.get(row.account_id) ?? []).map((person) => person.name)))].sort((a, b) => a.localeCompare(b, 'fr'));
+  return { count: others.length, deciders: names };
 }
 
 /** Termine ou ferme l'assistant (il peut être rouvert depuis l'indicateur). */

@@ -165,9 +165,10 @@ const CONNECTION_LIMIT_NOTICE_HOURS = 24;
 
 /**
  * Un collaborateur bute sur la limite : ceux qui peuvent la lever sont prévenus, une fois par
- * personne et par jour. Renvoie vrai si quelqu'un d'autre que lui est au courant.
+ * personne, par motif et par jour. Renvoie vrai si quelqu'un d'autre que lui est au courant.
+ * `accord` : chez une agence abonnée, la personne demande à ajouter un compte (X2-03).
  */
-export async function notifyConnectionLimit(db: Database, userId: string, workspaceId: string, now: Date): Promise<boolean> {
+export async function notifyConnectionLimit(db: Database, userId: string, workspaceId: string, now: Date, reason: 'limite' | 'accord' = 'limite'): Promise<boolean> {
   const role = await asUser(db, userId, (trx) => workspaceRole(trx, userId, workspaceId));
   if (role === null) throw new NotFoundError('Espace');
   return asSystem(db, async (trx) => {
@@ -185,11 +186,12 @@ export async function notifyConnectionLimit(db: Database, userId: string, worksp
       .where('workspace_id', '=', workspaceId)
       .where('created_at', '>', since)
       .where(sql<string>`payload ->> 'memberId'`, '=', userId)
+      .where(sql<string>`coalesce(payload ->> 'reason', 'limite')`, '=', reason)
       .limit(1)
       .executeTakeFirst();
     if (recent !== undefined) return true;
     const person = await trx.selectFrom('users').select(['full_name', 'email']).where('id', '=', userId).executeTakeFirstOrThrow();
-    const payload = JSON.stringify({ workspaceId, workspaceName: workspace.name, memberId: userId, memberName: person.full_name ?? person.email, limit: TRIAL_MAX_ACCOUNTS });
+    const payload = JSON.stringify({ workspaceId, workspaceName: workspace.name, memberId: userId, memberName: person.full_name ?? person.email, limit: TRIAL_MAX_ACCOUNTS, ...(reason === 'accord' && { reason }) });
     await trx
       .insertInto('notifications')
       .values(recipients.flatMap((id) => (['email', 'in_app'] as const).map((channel) => ({ user_id: id, workspace_id: workspaceId, kind: 'limite_comptes', channel, payload, created_at: now }))))

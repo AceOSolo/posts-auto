@@ -132,6 +132,38 @@ export async function isManagedByAgency(db: Database, userId: string, workspaceI
   return isAgencyContact(owner, org.kind);
 }
 
+/**
+ * Un message de facturation arrive par l'adresse de la page : on vérifie à qui il s'adresse.
+ * `reference` est l'identifiant lu dans l'adresse (un espace ou un post). Sans référence
+ * utilisable, seule une personne qui n'est propriétaire d'aucune organisation et qui est membre
+ * d'une agence est traitée comme son contact.
+ */
+export async function hidesAgencyBilling(db: Database, userId: string, reference: string | null): Promise<boolean> {
+  return asSystem(db, async (trx) => {
+    if (reference !== null) {
+      const workspace =
+        (await trx.selectFrom('workspaces').select('org_id').where('id', '=', reference).executeTakeFirst()) ??
+        (await trx.selectFrom('posts as p').innerJoin('workspaces as w', 'w.id', 'p.workspace_id').select('w.org_id').where('p.id', '=', reference).executeTakeFirst());
+      if (workspace !== undefined) {
+        const org = await trx.selectFrom('organizations').select('kind').where('id', '=', workspace.org_id).executeTakeFirstOrThrow();
+        const owner = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', workspace.org_id).where('user_id', '=', userId).where('role', '=', 'owner').executeTakeFirst();
+        return isAgencyContact(owner !== undefined, org.kind);
+      }
+    }
+    const ownsOne = await trx.selectFrom('org_members').select('org_id').where('user_id', '=', userId).where('role', '=', 'owner').executeTakeFirst();
+    if (ownsOne !== undefined) return false;
+    const agency = await trx
+      .selectFrom('workspace_members as m')
+      .innerJoin('workspaces as w', 'w.id', 'm.workspace_id')
+      .innerJoin('organizations as o', 'o.id', 'w.org_id')
+      .select('o.id')
+      .where('m.user_id', '=', userId)
+      .where('o.kind', '=', 'agence')
+      .executeTakeFirst();
+    return agency !== undefined;
+  });
+}
+
 async function billableAccounts(trx: Tx, orgId: string): Promise<number> {
   const row = await trx
     .selectFrom('social_accounts as a')

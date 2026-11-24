@@ -83,6 +83,11 @@ export function describeNotification(kind: string, payload: Record<string, unkno
       const created = Number(payload['created']);
       const workspace = str(payload['workspaceId']) ? encodeURIComponent(str(payload['workspaceId'])) : null;
       if (payload['failed'] === true) return { title: 'Votre rédaction n’a pas abouti : relancez-la en un clic', href: workspace === null ? null : `/planning/${workspace}/redactions` };
+      if (payload['first'] === true && created > 0 && payload['preparer'] === true) {
+        const names = Array.isArray(payload['waitingFor']) ? payload['waitingFor'].filter((name): name is string => typeof name === 'string') : [];
+        const waiting = names.length > 0 ? `la validation de ${names.join(', ')}` : 'qu’une personne soit désignée pour les valider';
+        return { title: `${created} post${created > 1 ? 's' : ''} ${created > 1 ? 'attendent' : 'attend'} ${waiting}`, href: workspace === null ? '/' : `/planning/${workspace}` };
+      }
       if (payload['first'] === true && created > 0) {
         return { title: 'Votre premier post est prêt', href: str(payload['firstPostId']) ? `/posts/${encodeURIComponent(str(payload['firstPostId']))}` : '/' };
       }
@@ -110,7 +115,17 @@ export function describeNotification(kind: string, payload: Record<string, unkno
         title: payload['step'] === 'fin' ? 'Essai gratuit terminé : choisissez votre formule' : `Votre essai gratuit se termine ${payload['step'] === 'j1' ? 'demain' : 'dans 3 jours'}`,
         href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : null,
       };
+    case 'connexion_autorisee':
+      return payload['approved'] === true
+        ? { title: `Vous pouvez connecter votre profil LinkedIn à ${str(payload['workspaceName']) || 'votre espace'}`, href: str(payload['workspaceId']) ? `/comptes/${encodeURIComponent(str(payload['workspaceId']))}/connecter` : null }
+        : { title: `L’ajout de votre profil à ${str(payload['workspaceName']) || 'votre espace'} n’est pas retenu pour l’instant`, href: accountsPage(payload) };
     case 'limite_comptes':
+      if (payload['reason'] === 'accord') {
+        return {
+          title: `${str(payload['memberName']) || 'Un collaborateur'} demande à connecter son profil LinkedIn à ${str(payload['workspaceName']) || 'votre espace'}`,
+          href: str(payload['workspaceId']) ? `/comptes/${encodeURIComponent(str(payload['workspaceId']))}#demandes` : null,
+        };
+      }
       return {
         title: `${str(payload['memberName']) || 'Un collaborateur'} n’a pas pu connecter son profil LinkedIn : limite de comptes de l’essai atteinte`,
         href: str(payload['workspaceId']) ? `/abonnement/${encodeURIComponent(str(payload['workspaceId']))}` : null,

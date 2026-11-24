@@ -18,6 +18,7 @@ import { audit } from '../audit.ts';
 import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { CONSENT_TEXT_VERSION, type TokenEncryptor, relaunchAfterReconnect } from './accounts.ts';
+import { spendConnectionApproval } from './connection-approval.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
 
 export const PAGE_CHOICE_MINUTES = 15;
@@ -159,6 +160,8 @@ export async function confirmPageConnection(
         const allowed = canConnectAccount(await trialStateForWorkspace(trx, input.workspaceId, now));
         if (!allowed.ok) throw new RefusedError(allowed.code, connectRefusalMessage(allowed.code));
       }
+      // Un accord vaut pour une page : plusieurs pages nouvelles demandent plusieurs accords (X2-03).
+      if (existing === undefined || existing.status === 'revoked') await spendConnectionApproval(trx, input.userId, input.workspaceId);
       const values = { display_name: page.name, profile_url: page.vanityName ? `https://www.linkedin.com/company/${page.vanityName}/` : null, status: existing?.status === 'paused' ? ('paused' as const) : ('connected' as const) };
       const accountId = existing
         ? (await trx.updateTable('social_accounts').set(values).where('id', '=', existing.id).returning('id').executeTakeFirstOrThrow()).id

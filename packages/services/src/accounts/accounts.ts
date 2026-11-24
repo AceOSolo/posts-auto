@@ -12,6 +12,7 @@ import { type LinkedInOAuth } from '@posts-auto/linkedin';
 import { sql } from 'kysely';
 import { canConnectOwnProfile, loadAccess, workspaceRole } from '../access.ts';
 import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
+import { spendConnectionApproval } from './connection-approval.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
 import { sendBackToValidation, sendFailedPostBackToValidation } from '../posts/revalidation.ts';
@@ -96,6 +97,8 @@ export async function connectProfile(
       const allowed = canConnectAccount(await trialStateForWorkspace(trx, input.workspaceId, now));
       if (!allowed.ok) throw new RefusedError(allowed.code, connectRefusalMessage(allowed.code));
     }
+    // Un compte de plus sur la facture d'une agence : décidé par son propriétaire (X2-03).
+    if (existing === undefined || existing.status === 'revoked') await spendConnectionApproval(trx, input.userId, input.workspaceId);
 
     const values = {
       display_name: profile.name,

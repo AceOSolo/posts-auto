@@ -18,7 +18,7 @@ import { type Database, type Tx, asSystem, weekStartOf } from '@posts-auto/db';
 import { AI_HOLD_MINUTES, type Allowance, allowanceForWorkspace, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import type { MediaStore } from '../media/media-store.ts';
-import { notify } from '../notifications/recipients.ts';
+import { deciders, notify } from '../notifications/recipients.ts';
 import { type CanvaRenderer, storeVisual } from '../visuals/prepare.ts';
 import { type VisualSummary, openVisualSession, photoPlan, tryPrepareVisual } from '../visuals/session.ts';
 import { activeAiHold } from './ai-guard.ts';
@@ -267,26 +267,36 @@ async function notifyTeam(
     .where('o.role', '=', 'owner')
     .execute();
   const editors = [...new Set([...team, ...owners].map((r) => r.user_id))];
-  await notify(
-    trx,
-    editors,
+  const payload = {
     workspaceId,
-    'generation_terminee',
-    {
-      workspaceId,
-      runId,
-      created: report.posts.length,
-      withMarkers: report.posts.filter((p) => p.remaining.length > 0).length,
-      unplaced: report.unplaced.length,
-      suspicious: report.posts.reduce((n, p) => n + p.suspiciousInstructions.length, 0),
-      errors: report.errors.length,
-      ...(outcome.failed && { failed: true }),
-      ...(outcome.first && report.posts.length > 0 && { first: true, firstPostId: firstPostOf(report) }),
-      ...(report.posts.length === 0 && outcome.reason !== null && { reason: outcome.reason }),
-      ...(outcome.quotaStopped && { quotaStopped: true }),
-    },
-    outcome.channels,
-  );
+    runId,
+    created: report.posts.length,
+    withMarkers: report.posts.filter((p) => p.remaining.length > 0).length,
+    unplaced: report.unplaced.length,
+    suspicious: report.posts.reduce((n, p) => n + p.suspiciousInstructions.length, 0),
+    errors: report.errors.length,
+    ...(outcome.failed && { failed: true }),
+    ...(outcome.first && report.posts.length > 0 && { first: true, firstPostId: firstPostOf(report) }),
+    ...(report.posts.length === 0 && outcome.reason !== null && { reason: outcome.reason }),
+    ...(outcome.quotaStopped && { quotaStopped: true }),
+  };
+  if (!(outcome.first && report.posts.length > 0)) {
+    await notify(trx, editors, workspaceId, 'generation_terminee', payload, outcome.channels);
+    return;
+  }
+  // X2-06 : première rédaction. Celui qui décide est invité à valider ses posts ; celui qui prépare
+  // apprend qui doit le faire.
+  const decidersByAccount = new Map(await Promise.all([...new Set(report.posts.map((post) => post.accountId))].map(async (accountId) => [accountId, await deciders(trx, accountId)] as const)));
+  const allDeciders = [...new Set([...decidersByAccount.values()].flat())];
+  const preparers = editors.filter((id) => !allDeciders.includes(id));
+  for (const id of editors.filter((editor) => allDeciders.includes(editor))) {
+    const own = report.posts.filter((post) => decidersByAccount.get(post.accountId)?.includes(id));
+    await notify(trx, [id], workspaceId, 'generation_terminee', { ...payload, firstPostId: firstPostOf({ ...report, posts: own }) }, outcome.channels);
+  }
+  if (preparers.length > 0) {
+    const people = allDeciders.length === 0 ? [] : await trx.selectFrom('users').select(['full_name', 'email']).where('id', 'in', allDeciders).orderBy('full_name').execute();
+    await notify(trx, preparers, workspaceId, 'generation_terminee', { ...payload, preparer: true, waitingFor: people.map((person) => person.full_name ?? person.email) }, outcome.channels);
+  }
 }
 
 /** Exécute une tâche par élément, `limit` à la fois. */

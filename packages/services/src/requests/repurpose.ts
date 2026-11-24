@@ -62,7 +62,7 @@ export async function ideasFromArticle(
       .executeTakeFirstOrThrow(),
   );
   if (Number(recent.n) >= REPURPOSES_PER_HOUR) throw new RefusedError('trop_de_declinaisons', 'Trop de déclinaisons demandées : réessayez dans une heure.');
-  await assertAiAllowed(db, workspaceId, now);
+  await assertAiAllowed(db, userId, workspaceId, now);
   await assertNotDeclined(db, workspaceId, [url]);
 
   return withActionLock(db, `decliner:${workspaceId}:${url}`, now, async () => {

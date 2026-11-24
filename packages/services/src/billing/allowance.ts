@@ -124,10 +124,25 @@ export function canUseAi(allowance: Pick<Allowance, 'mode'>): boolean {
   return allowance.mode === 'pilot' || allowance.mode === 'trial' || allowance.mode === 'subscribed';
 }
 
-/** Refuse une action d'IA demandée par une personne quand l'espace n'y a plus droit. */
-export async function assertAiAllowed(db: Database, workspaceId: string, now: Date): Promise<void> {
-  const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
-  if (!canUseAi(allowance)) throw new RefusedError('ia_non_incluse', allowance.reason ?? 'L’IA est en pause sur cet espace.');
+/** Le contact d'un client d'agence : l'abonnement et ses limites sont ceux de l'agence. */
+export async function isAgencyContactOfOrg(trx: Tx, userId: string, orgId: string): Promise<boolean> {
+  const org = await trx.selectFrom('organizations').select('kind').where('id', '=', orgId).executeTakeFirstOrThrow();
+  if (org.kind !== 'agence') return false;
+  const owner = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', orgId).where('user_id', '=', userId).where('role', '=', 'owner').executeTakeFirst();
+  return owner === undefined;
+}
+
+/**
+ * Refuse une action d'IA demandée par une personne quand l'espace n'y a plus droit. Le contact
+ * d'un client d'agence reçoit le motif neutre, même depuis un onglet resté ouvert (X1-02).
+ */
+export async function assertAiAllowed(db: Database, userId: string, workspaceId: string, now: Date): Promise<void> {
+  await asSystem(db, async (trx) => {
+    const allowance = await allowanceForWorkspace(trx, workspaceId, now);
+    if (canUseAi(allowance)) return;
+    if (await isAgencyContactOfOrg(trx, userId, allowance.orgId)) throw new RefusedError('redaction_en_pause', PAUSED_BY_AGENCY);
+    throw new RefusedError('ia_non_incluse', allowance.reason ?? 'L’IA est en pause sur cet espace.');
+  });
 }
 
 /** IA indisponible sur cet espace : pourquoi, et le lien utile à cette personne. */
@@ -141,6 +156,9 @@ const CLOSING_FOR_MEMBER = 'Fermeture demandée : la rédaction et la publicatio
 
 /** Pour le contact d'un client d'agence : l'état de son espace, jamais la facturation de l'agence. */
 export const PAUSED_BY_AGENCY = 'La rédaction est en pause sur cet espace : votre agence peut la reprendre.';
+
+/** Même règle pour une fonction que l'offre de l'agence ne comprend pas. */
+export const FEATURE_BY_AGENCY = 'Cette fonction n’est pas activée sur cet espace : votre agence peut s’en occuper.';
 
 /** Ce qu'on affiche à la place d'un bouton d'IA ; null quand l'IA est disponible. */
 export function aiPauseOf(allowance: Pick<Allowance, 'mode' | 'reason'>, workspaceId: string, isOwner: boolean): AiPause | null {

@@ -107,7 +107,7 @@ export async function proposeEditorialLineFor(
     if (Number(recent.n) >= EDITORIAL_PROPOSALS_PER_HOUR) throw new RefusedError('trop_de_propositions', 'Trop de propositions demandées : réessayez dans une heure.');
     return trx.selectFrom('workspaces').select(['name', 'sector', 'website']).where('id', '=', workspaceId).executeTakeFirstOrThrow();
   });
-  await assertAiAllowed(db, workspaceId, now);
+  await assertAiAllowed(db, userId, workspaceId, now);
 
   const posts = (request.posts ?? [])
     .map((p) => ({ text: p.text.trim().slice(0, MAX_POST_CHARS), url: linkedinPostLink(p.url) }))

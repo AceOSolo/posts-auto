@@ -957,6 +957,9 @@ export interface WorkspaceInboundEmail {
 }
 
 export interface WorkspaceMembers {
+  connection_approved_at: Timestamp | null;
+  connection_approved_by: string | null;
+  connection_requested_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   role: string;
   user_id: string;
