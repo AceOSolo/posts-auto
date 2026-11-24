@@ -25,7 +25,7 @@ import { activeAiHold } from './ai-guard.ts';
 import { BoundedDispatcher } from './dispatcher.ts';
 import { type AccountData, type GenerationData, loadGenerationData, subjectKey } from './load.ts';
 import { materializeRecurringEvents } from './recurring-events.ts';
-import { accountContext, dayLabel, insertGeneratedPost, recordUsage, slotLabel } from './store.ts';
+import { accountContext, dayLabel, insertGeneratedPost, markContentPristine, recordUsage, slotLabel } from './store.ts';
 
 export interface GenerationDeps {
   readonly db: Database;
@@ -524,6 +524,7 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
         if (visual?.prepared) {
           cost += await storeVisual(trx, visual.prepared, { workspaceId, accountId: assignment.accountId, postId, runId, usdToEur: deps.usdToEur ?? 0.86 }, now);
         }
+        await markContentPristine(trx, postId);
         return { postId, cost };
       });
       if (stored === null) {

@@ -81,6 +81,9 @@ export async function makeCarousel(
       await withdrawValidationForNewVisual(trx, locked, access, DISCARDED_FOR_CAROUSEL, now);
     });
   }
+  // Une personne a pris la main sur ce visuel : la validation automatique ne passe plus, même
+  // pendant la composition du PDF ou si elle échoue.
+  await asUser(db, userId, (trx) => trx.updateTable('posts').set({ content_pristine: false }).where('id', '=', postId).execute());
   const branding = await asSystem(db, (trx) => loadBranding(trx, post.workspace_id));
   const template = galleryTemplates(branding).find((t) => t.key === 'citation') ?? galleryTemplates(branding)[0];
   if (template === undefined) throw new RefusedError('carrousel_impossible', 'Aucun modèle pour le carrousel.');

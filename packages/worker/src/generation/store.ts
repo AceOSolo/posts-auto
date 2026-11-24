@@ -77,6 +77,15 @@ export async function insertGeneratedPost(trx: Tx, post: NewPost, now: Date): Pr
   return row.id;
 }
 
+/**
+ * « Publier sans me demander » : ce post et ses médias sont exactement ce que la rédaction vient
+ * de produire. À appeler en dernier, dans la transaction qui les écrit : toute écriture ultérieure
+ * sur le texte, le commentaire, les médias ou une demande de visuel retire cette marque (base).
+ */
+export async function markContentPristine(trx: Tx, postId: string): Promise<void> {
+  await trx.updateTable('posts').set({ content_pristine: true }).where('id', '=', postId).execute();
+}
+
 /** GEN-11 : une ligne par appel. Seule la première rédaction d'un nouveau post compte dans le quota (RÈG-19). */
 export async function recordUsage(
   trx: Tx,

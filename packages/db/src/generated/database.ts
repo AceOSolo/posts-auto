@@ -583,6 +583,7 @@ export interface PostRequests {
 
 export interface Posts {
   account_id: string;
+  content_pristine: Generated<boolean>;
   created_at: Generated<Timestamp>;
   current_version_id: string | null;
   decided_as_delegate: boolean | null;
@@ -931,6 +932,7 @@ export interface VisualTasks {
   error: string | null;
   failed_at: Timestamp | null;
   from_validated: Generated<boolean>;
+  held_at: Timestamp | null;
   instruction: string | null;
   lease_until: Timestamp | null;
   photo_mode: Generated<string>;

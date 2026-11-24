@@ -27,7 +27,8 @@ async function account(options: { consent?: boolean; consentBy?: string; publish
   return id;
 }
 
-const post = (accountId: string, values: Parameters<typeof createPost>[3] = {}) => createPost(db, workspaceId, accountId, { scheduled_at: LATER, ...values });
+/** Un post tel que la rédaction le dépose : seule cette marque le rend éligible (Z1-01). */
+const post = (accountId: string, values: Parameters<typeof createPost>[3] = {}) => createPost(db, workspaceId, accountId, { scheduled_at: LATER, content_pristine: true, ...values });
 const statusOf = async (postId: string) => (await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', postId).executeTakeFirstOrThrow())).status;
 const tick = () => runAutoValidationTick({ db, clock: () => NOW });
 
