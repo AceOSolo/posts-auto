@@ -7,7 +7,7 @@
  * Mêmes contrôles que l'API d'échange (SEC-07) : type réel, 10 Mo, métadonnées retirées.
  */
 import { randomUUID } from 'node:crypto';
-import { onTextEdited } from '@posts-auto/core';
+import { applyPostCommand, onTextEdited } from '@posts-auto/core';
 import { type Database, type Tx, asUser } from '@posts-auto/db';
 import { MEDIA_MISSING_MESSAGE } from '@posts-auto/linkedin';
 import { sql } from 'kysely';
@@ -101,6 +101,28 @@ export async function editablePost(
     if (edit.statusChange.to === 'a_valider') await sql`select app.notify_back_to_validation(${post.id}::uuid, 'modification')`.execute(trx);
   }
   return { post, access };
+}
+
+/**
+ * Y1-01 : la personne a confirmé qu'un nouveau visuel annule la validation. Le post quitte l'état
+ * validé dans la transaction de sa demande, quel que soit le temps de préparation. Sans effet si
+ * `editablePost` l'a déjà renvoyé en validation (RÈG-07). À appeler sur une ligne verrouillée.
+ */
+export async function withdrawValidationForNewVisual(trx: Tx, post: Pick<EditablePost, 'id' | 'workspace_id'>, access: Access, reason: string, now: Date): Promise<void> {
+  const current = await trx.selectFrom('posts').select('status').where('id', '=', post.id).executeTakeFirstOrThrow();
+  if (current.status !== 'valide') return;
+  const result = applyPostCommand({ status: 'valide', hasBlockingMarkers: false }, { type: 'withdraw', reason }, access.actor, now);
+  if (!result.ok) throw new ForbiddenError('withdraw');
+  await trx
+    .updateTable('posts')
+    .set({ status: result.status, reminders_sent: [], next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null, published_manually: false, manual_send_id: null })
+    .where('id', '=', post.id)
+    .execute();
+  await trx
+    .insertInto('post_status_history')
+    .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: 'valide', to_status: result.status, actor_kind: 'user', actor_user_id: access.userId, reason, at: now })
+    .execute();
+  await sql`select app.notify_back_to_validation(${post.id}::uuid, 'visuel_demande')`.execute(trx);
 }
 
 /** L'image manquante a été retirée ou remplacée : son message d'erreur n'a plus lieu d'être. */

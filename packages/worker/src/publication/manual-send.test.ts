@@ -188,21 +188,136 @@ describe('l’e-mail en file repasse par la règle unique (X1-01)', () => {
     expect((await row(postId)).status).toBe('publie');
   });
 
-  it('page sans titulaire : tous les destinataires du départ reçoivent l’e-mail', async () => {
+});
+
+describe('une seule personne reçoit l’ordre de publier (Y1-03)', () => {
+  const orders = (id: string) =>
+    asSystem(db, (trx) =>
+      trx
+        .selectFrom('notifications')
+        .select(['user_id', 'channel', 'kind'])
+        .where('kind', 'in', ['publication_manuelle', 'publication_manuelle_info'])
+        .where(sql<string>`payload ->> 'postId'`, '=', id)
+        .execute(),
+    );
+  const emailed = async (id: string) => (await orders(id)).filter((order) => order.channel === 'email' && order.kind === 'publication_manuelle').map((order) => order.user_id);
+  const informed = async (id: string) => (await orders(id)).filter((order) => order.kind === 'publication_manuelle_info').map((order) => order.user_id).sort();
+
+  async function page() {
     const org = await createOrganization(db);
     const workspaceId = org.workspaceIds[0] as string;
-    const first = await createUser(db, 'admin-1');
-    const second = await createUser(db, 'admin-2');
-    await addMember(db, workspaceId, first, 'admin');
-    await addMember(db, workspaceId, second, 'admin');
+    const firstAdmin = await createUser(db, 'admin-1');
+    const secondAdmin = await createUser(db, 'admin-2');
+    const contact = await createUser(db, 'contact');
+    const later = await createUser(db, 'contact-2');
+    await addMember(db, workspaceId, firstAdmin, 'admin');
+    await addMember(db, workspaceId, secondAdmin, 'admin');
+    await addMember(db, workspaceId, contact, 'contributor');
+    await addMember(db, workspaceId, later, 'contributor');
     const accountId = await createAccount(db, workspaceId, { kind: 'page', status: 'connected', publish_mode: 'manual', holder_user_id: null });
-    const postId = await createPost(db, workspaceId, accountId, { status: 'valide', scheduled_at: NOON });
-    const linkedin = new FakeLinkedIn();
-    await runPublicationTick({ db, linkedin, media: new MemoryMediaStore(), cipher, clock: () => minutes(1) });
+    const go = async (at = minutes(1)) => {
+      const postId = await createPost(db, workspaceId, accountId, { status: 'valide', scheduled_at: NOON });
+      await runPublicationTick({ db, linkedin: new FakeLinkedIn(), media: new MemoryMediaStore(), cipher, clock: () => at });
+      return postId;
+    };
+    return { orgId: org.orgId, workspaceId, accountId, firstAdmin, secondAdmin, contact, later, go };
+  }
+  const delegate = (accountId: string, workspaceId: string, userId: string, created: Date) =>
+    asSystem(db, (trx) => trx.insertInto('account_delegates').values({ account_id: accountId, workspace_id: workspaceId, user_id: userId, created_at: created }).execute());
+
+  it('avec un titulaire : lui seul, et personne d’autre n’est dérangé', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    expect(await emailed(postId)).toEqual([s.holderId]);
+    expect(await informed(postId)).toEqual([]);
+  });
+
+  it('sans titulaire : le premier délégué désigné, les autres sont seulement informés', async () => {
+    const s = await page();
+    await delegate(s.accountId, s.workspaceId, s.later, new Date('2026-11-02T00:00:00Z'));
+    await delegate(s.accountId, s.workspaceId, s.contact, new Date('2026-11-01T00:00:00Z'));
+    const postId = await s.go();
+    expect(await emailed(postId)).toEqual([s.contact]);
+    expect(await informed(postId)).toEqual(expect.arrayContaining([s.firstAdmin, s.secondAdmin, s.later]));
+    expect(await informed(postId)).not.toContain(s.contact);
+
     const mailer = new ConsoleMailer();
     await dispatch(minutes(2), mailer);
-    expect(manualMails(mailer, postId).length).toBeGreaterThanOrEqual(2);
+    const sent = manualMails(mailer, postId);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain('seule personne chargée de le publier');
     expect((await row(postId)).status).toBe('publie');
+  });
+
+  it('un lecteur coché comme délégué ne reçoit pas l’ordre', async () => {
+    const s = await page();
+    const viewer = await createUser(db, 'lecteur');
+    await addMember(db, s.workspaceId, viewer, 'viewer');
+    await delegate(s.accountId, s.workspaceId, viewer, new Date('2026-10-01T00:00:00Z'));
+    const postId = await s.go();
+    expect(await emailed(postId)).toEqual([s.firstAdmin]);
+  });
+
+  it('sans titulaire ni délégué : l’administrateur le plus ancien', async () => {
+    const s = await page();
+    await asSystem(db, (trx) => trx.updateTable('workspace_members').set({ created_at: new Date('2026-01-01T00:00:00Z') }).where('workspace_id', '=', s.workspaceId).where('user_id', '=', s.secondAdmin).execute());
+    const postId = await s.go();
+    expect(await emailed(postId)).toEqual([s.secondAdmin]);
+    expect(await informed(postId)).toContain(s.firstAdmin);
+  });
+
+  it('sans administrateur : le propriétaire de l’organisation', async () => {
+    const s = await page();
+    const owner = await createUser(db, 'proprietaire');
+    await asSystem(db, async (trx) => {
+      await trx.deleteFrom('workspace_members').where('workspace_id', '=', s.workspaceId).where('role', '=', 'admin').execute();
+      await trx.deleteFrom('org_members').where('org_id', '=', s.orgId).execute();
+      await trx.insertInto('org_members').values({ org_id: s.orgId, user_id: owner, role: 'owner' }).execute();
+    });
+    const postId = await s.go();
+    expect(await emailed(postId)).toEqual([owner]);
+  });
+
+  it('la base refuse un second ordre pour un même départ', async () => {
+    const s = await page();
+    const postId = await s.go();
+    const { manual_send_id: sendId } = await row(postId);
+    await expect(
+      asSystem(db, (trx) =>
+        trx
+          .insertInto('notifications')
+          .values({ user_id: s.secondAdmin, workspace_id: s.workspaceId, kind: 'publication_manuelle', channel: 'email', payload: JSON.stringify({ postId, sendId, publisherId: s.secondAdmin }) })
+          .execute(),
+      ),
+    ).rejects.toMatchObject({ code: '23505' });
+  });
+
+  it('un ancien ordre en double encore en file ne part pas une fois le post publié', async () => {
+    const s = await page();
+    const postId = await s.go();
+    const { manual_send_id: sendId } = await row(postId);
+    // Ligne d'avant ce correctif : sans destinataire désigné, l'index ne la concerne pas.
+    await asSystem(db, (trx) =>
+      trx
+        .insertInto('notifications')
+        .values({ user_id: s.secondAdmin, workspace_id: s.workspaceId, kind: 'publication_manuelle', channel: 'email', payload: JSON.stringify({ postId, sendId, accountName: 'Page', body: 'Texte', images: 0 }) })
+        .execute(),
+    );
+    const mailer = new ConsoleMailer();
+    await dispatch(minutes(2), mailer);
+    expect(manualMails(mailer, postId)).toHaveLength(1);
+    expect((await row(postId)).status).toBe('publie');
+    expect((await orders(postId)).filter((order) => order.channel === 'in_app' && order.kind === 'publication_manuelle')).toHaveLength(1);
+  });
+
+  it('un départ annulé retire aussi l’information donnée aux autres', async () => {
+    const s = await page();
+    const postId = await s.go();
+    expect((await informed(postId)).length).toBeGreaterThan(0);
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'paused' }).where('id', '=', s.accountId).execute());
+    await dispatch(minutes(2));
+    expect(await informed(postId)).toEqual([]);
   });
 });
 

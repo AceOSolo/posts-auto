@@ -94,7 +94,7 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
         const gate = await holdManualEmail(trx, manualPostId, sendId, row.delivery_attempts > 0, now);
         if (gate.kind === 'cancelled') {
           await trx.updateTable('notifications').set({ delivery_status: 'skipped', last_error: gate.reason }).where('id', '=', row.id).execute();
-          await withdrawManualNotice(trx, manualPostId, sendId);
+          if (gate.keepNotice !== true) await withdrawManualNotice(trx, manualPostId, sendId);
           report.skipped.push(row.id);
           return true;
         }

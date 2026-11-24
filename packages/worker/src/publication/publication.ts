@@ -44,8 +44,8 @@ import {
 } from '@posts-auto/linkedin';
 import { createHmac, randomUUID } from 'node:crypto';
 import { type MediaStore, MediaNotFoundError } from '../media/media-store.ts';
-import { enqueueTeamChat, sendBackToValidation, sendFailedPostBackToValidation, validationStaleSql, visualNeedsReviewSql, workspaceBlocks, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
-import { alertRecipients, decidersOrManagers, notify } from '../notifications/recipients.ts';
+import { enqueueTeamChat, sendBackToValidation, sendFailedPostBackToValidation, validationStaleSql, visualNeedsReviewSql, visualRequestOpenSql, workspaceBlocks, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
+import { alertRecipients, decidersOrManagers, manualPublisher, notify } from '../notifications/recipients.ts';
 import { describeSlot } from '../scheduling/reschedule-job.ts';
 import type { TokenCipher } from '../secrets/token-cipher.ts';
 
@@ -179,6 +179,7 @@ interface DepartureFacts {
   readonly first_comment_has_markers: boolean;
   readonly validation_stale: boolean;
   readonly visual_needs_review: boolean;
+  readonly visual_request_open: boolean;
   readonly timezone: string;
   readonly allowed_hours: unknown;
   readonly holidays_calendar: string;
@@ -219,6 +220,7 @@ async function departureOf(
       hasBlockingMarkers: post.has_blocking_markers !== false || post.first_comment_has_markers,
       validationStale: post.validation_stale,
       visualNeedsReview: post.visual_needs_review,
+      visualRequestOpen: post.visual_request_open,
       block,
       holdsSlot,
       isRetry,
@@ -286,6 +288,7 @@ async function recoverInterruptedSends(deps: PublicationDeps, now: Date, report:
 const BLOCKING_MARKER_REASON = 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] présent : nouvelle validation nécessaire';
 const VALIDATION_BEFORE_DISCONNECTION = 'Compte LinkedIn déconnecté depuis la validation : nouvelle validation nécessaire';
 const OUTDATED_VISUAL = 'L’image reprend un ancien texte ou porte un défaut : nouvelle validation nécessaire';
+const DISCARDED_VISUAL = 'Un nouveau visuel a été demandé : l’image actuelle ne part pas, nouvelle validation nécessaire';
 
 /** Sortie du circuit décidée par la file : le titulaire et les administrateurs savent pourquoi. */
 async function abandonWithAlert(
@@ -345,6 +348,7 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
         'p.first_comment_has_markers',
         validationStaleSql.as('validation_stale'),
         visualNeedsReviewSql.as('visual_needs_review'),
+        visualRequestOpenSql.as('visual_request_open'),
         'v.has_blocking_markers',
         'a.publish_mode',
         'a.display_name',
@@ -442,8 +446,9 @@ async function startDuePosts(deps: PublicationDeps, now: Date, report: Publicati
 }
 
 /** Retour en validation décidé par la règle de départ. */
-async function sendBackForCause(trx: Tx, post: PostRef & { readonly account_id: string }, cause: 'marqueur' | 'deconnexion' | 'visuel', now: Date): Promise<void> {
+async function sendBackForCause(trx: Tx, post: PostRef & { readonly account_id: string }, cause: 'marqueur' | 'deconnexion' | 'visuel_demande' | 'visuel', now: Date): Promise<void> {
   if (cause === 'marqueur') await sendBackToValidation(trx, post, BLOCKING_MARKER_REASON, 'marqueur', now);
+  else if (cause === 'visuel_demande') await sendBackToValidation(trx, post, DISCARDED_VISUAL, 'visuel_demande', now);
   else if (cause === 'visuel') await sendBackToValidation(trx, post, OUTDATED_VISUAL, 'visuel_ancien', now);
   else await sendBackToValidation(trx, post, VALIDATION_BEFORE_DISCONNECTION, 'deconnexion', now);
 }
@@ -458,9 +463,10 @@ interface ManualPost extends PostRef {
 }
 
 /**
- * PUB-09 : au créneau, le post validé part par e-mail au titulaire (texte et images) au lieu
- * de l'API. Il reste « en cours d'envoi » jusqu'à la confirmation de l'e-mail, et tant que
- * l'e-mail n'est pas parti, tout peut encore l'arrêter (`holdManualEmail`).
+ * PUB-09 : au créneau, le post validé part par e-mail à une seule personne (titulaire, sinon
+ * délégué, sinon administrateur désigné), avec le texte et les images, au lieu de l'API. Il reste
+ * « en cours d'envoi » jusqu'à la confirmation de l'e-mail, et tant que l'e-mail n'est pas parti,
+ * tout peut encore l'arrêter (`holdManualEmail`).
  */
 async function sendForManualPublication(trx: Tx, post: ManualPost, now: Date) {
   await transition(trx, post, { type: 'startPublishing' }, now, { publish_lease_until: null, next_publish_attempt_at: null, last_error: null, published_manually: true });
@@ -472,26 +478,33 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
   const sendId = randomUUID();
   await trx.updateTable('posts').set({ manual_send_id: sendId }).where('id', '=', post.id).execute();
   const images = await trx.selectFrom('post_media').select('asset_id').where('post_id', '=', post.id).execute();
-  const recipients = post.holder_user_id !== null ? [post.holder_user_id] : await alertRecipients(trx, post.workspace_id, post.account_id);
-  await notify(
-    trx,
-    recipients,
-    post.workspace_id,
-    'publication_manuelle',
-    {
-      postId: post.id,
-      sendId,
-      accountName: post.display_name ?? 'votre compte LinkedIn',
-      scheduledAt: post.scheduled_at.toISOString(),
-      body: post.body ?? '',
-      firstComment: post.first_comment,
-      images: images.length,
-    },
-    ['email', 'in_app'],
-  );
-  await audit(trx, post.workspace_id, 'post.envoye_publication_manuelle', post.id, { recipients: recipients.length }, now);
+  const { publisherId, publisherName, informed } = await manualPublisher(trx, post.workspace_id, post.account_id);
+  const accountName = post.display_name ?? 'votre compte LinkedIn';
+  if (publisherId !== null) {
+    await notify(
+      trx,
+      [publisherId],
+      post.workspace_id,
+      'publication_manuelle',
+      {
+        postId: post.id,
+        sendId,
+        publisherId,
+        accountName,
+        scheduledAt: post.scheduled_at.toISOString(),
+        body: post.body ?? '',
+        firstComment: post.first_comment,
+        images: images.length,
+        soleRecipient: informed.length > 0,
+      },
+      ['email', 'in_app'],
+    );
+    // Les autres savent qui s'en charge : rien à publier de leur côté.
+    await notify(trx, informed, post.workspace_id, 'publication_manuelle_info', { postId: post.id, sendId, accountName, publisherName }, ['in_app']);
+  }
+  await audit(trx, post.workspace_id, 'post.envoye_publication_manuelle', post.id, { recipients: publisherId === null ? 0 : 1, informed: informed.length }, now);
   // Personne à prévenir : le post ne reste pas « en cours d'envoi » pour toujours.
-  if (recipients.length === 0) await settleManualPublication(trx, post.id, now);
+  if (publisherId === null) await settleManualPublication(trx, post.id, now);
 }
 
 const MANUAL_EMAIL_FAILED = 'L’e-mail de publication n’a pas pu être envoyé : le post n’est pas parti. Utilisez « Réessayer la publication ».';
@@ -530,7 +543,8 @@ export async function settleManualPublication(trx: Tx, postId: string, now: Date
 
 export type ManualEmailGate =
   | { readonly kind: 'send'; readonly body: string; readonly firstComment: string | null; readonly images: number }
-  | { readonly kind: 'cancelled'; readonly reason: string };
+  /** `keepNotice` : l'ordre a déjà été donné pour ce départ, sa notification reste valable. */
+  | { readonly kind: 'cancelled'; readonly reason: string; readonly keepNotice?: true };
 
 /**
  * PUB-09 : juste avant l'envoi de l'e-mail, sous le verrou du post, la règle unique de départ
@@ -559,6 +573,7 @@ export async function holdManualEmail(trx: Tx, postId: string, sendId: string | 
       'p.manual_send_id',
       validationStaleSql.as('validation_stale'),
       visualNeedsReviewSql.as('visual_needs_review'),
+      visualRequestOpenSql.as('visual_request_open'),
       'v.has_blocking_markers',
       'v.body',
       'a.status as account_status',
@@ -581,8 +596,8 @@ export async function holdManualEmail(trx: Tx, postId: string, sendId: string | 
 
   const images = await trx.selectFrom('post_media').select('asset_id').where('post_id', '=', post.id).execute();
   const content = { kind: 'send', body: post.body ?? '', firstComment: post.first_comment, images: images.length } as const;
-  // Un même départ peut aller à plusieurs personnes : le premier e-mail parti a publié le post.
-  if (post.status === 'publie' && post.published_manually) return content;
+  // Un même départ ne donne qu'un ordre : le premier e-mail parti a publié le post.
+  if (post.status === 'publie' && post.published_manually) return { kind: 'cancelled', reason: 'Ordre de publication déjà envoyé pour ce départ', keepNotice: true };
   if (post.status !== 'en_publication' || !post.published_manually) return { kind: 'cancelled', reason: 'Post retiré ou refusé depuis : e-mail non envoyé' };
 
   // Revenu en publication automatique : il repart à son créneau par l'API, pas par e-mail.
@@ -609,7 +624,7 @@ export async function withdrawManualNotice(trx: Tx, postId: string, sendId: stri
   if (sendId === null) return;
   await trx
     .deleteFrom('notifications')
-    .where('kind', '=', 'publication_manuelle')
+    .where('kind', 'in', ['publication_manuelle', 'publication_manuelle_info'])
     .where('channel', '=', 'in_app')
     .where(sql<string>`payload ->> 'postId'`, '=', postId)
     .where(sql<string>`payload ->> 'sendId'`, '=', sendId)
@@ -677,6 +692,7 @@ async function resumeFailedPosts(deps: PublicationDeps, now: Date, report: Publi
         'p.first_comment_has_markers',
         validationStaleSql.as('validation_stale'),
         visualNeedsReviewSql.as('visual_needs_review'),
+        visualRequestOpenSql.as('visual_request_open'),
         'v.has_blocking_markers',
         'w.timezone',
         'w.allowed_hours',
@@ -712,7 +728,8 @@ async function resumeFailedPosts(deps: PublicationDeps, now: Date, report: Publi
       const { decision, calendar } = await departureOf(trx, post, now, { holdsSlot: false, isRetry: true });
       if (decision.kind === 'blocked') continue;
       if (decision.kind === 'revalidate') {
-        if (decision.cause === 'visuel') await sendFailedPostBackToValidation(trx, post, OUTDATED_VISUAL, 'visuel_ancien', now);
+        if (decision.cause === 'visuel_demande') await sendFailedPostBackToValidation(trx, post, DISCARDED_VISUAL, 'visuel_demande', now);
+        else if (decision.cause === 'visuel') await sendFailedPostBackToValidation(trx, post, OUTDATED_VISUAL, 'visuel_ancien', now);
         else await sendFailedPostBackToValidation(trx, post, VALIDATION_BEFORE_DISCONNECTION, 'deconnexion', now, { stopReason: 'compte_deconnecte' });
         report.withdrawn.push(post.id);
         continue;
@@ -861,6 +878,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
         'p.first_comment_has_markers',
         validationStaleSql.as('validation_stale'),
         visualNeedsReviewSql.as('visual_needs_review'),
+        visualRequestOpenSql.as('visual_request_open'),
         'a.publish_mode as account_mode',
         'a.display_name as account_display_name',
         'a.holder_user_id',

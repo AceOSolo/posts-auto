@@ -42,6 +42,51 @@ export async function alertRecipients(trx: Tx, workspaceId: string, accountId: s
   return [...new Set([...decidingUsers, ...admins.map((r) => r.user_id), ...owners.map((r) => r.user_id)])];
 }
 
+/**
+ * PUB-09 : la seule personne qui reçoit l'ordre de publier à la main. Le titulaire ; sinon le
+ * premier délégué qui peut décider ; sinon le premier administrateur de l'espace ; sinon le premier
+ * propriétaire. Sans titulaire, ceux qui étaient alertés sont simplement informés.
+ */
+export async function manualPublisher(trx: Tx, workspaceId: string, accountId: string): Promise<{ readonly publisherId: string | null; readonly publisherName: string | null; readonly informed: readonly string[] }> {
+  const account = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', '=', accountId).executeTakeFirst();
+  const holder = account?.holder_user_id ?? null;
+  let publisherId = holder;
+  if (publisherId === null) {
+    const delegate = await trx
+      .selectFrom('account_delegates as d')
+      .innerJoin('workspace_members as m', (join) => join.onRef('m.user_id', '=', 'd.user_id').onRef('m.workspace_id', '=', 'd.workspace_id'))
+      .select('d.user_id')
+      .where('d.account_id', '=', accountId)
+      .where('m.role', '<>', 'viewer')
+      .orderBy('d.created_at')
+      .orderBy('d.user_id')
+      .limit(1)
+      .executeTakeFirst();
+    publisherId = delegate?.user_id ?? null;
+  }
+  if (publisherId === null) {
+    const admin = await trx.selectFrom('workspace_members').select('user_id').where('workspace_id', '=', workspaceId).where('role', '=', 'admin').orderBy('created_at').orderBy('user_id').limit(1).executeTakeFirst();
+    publisherId = admin?.user_id ?? null;
+  }
+  if (publisherId === null) {
+    const owner = await trx
+      .selectFrom('org_members as o')
+      .innerJoin('workspaces as w', 'w.org_id', 'o.org_id')
+      .select('o.user_id')
+      .where('w.id', '=', workspaceId)
+      .where('o.role', '=', 'owner')
+      .orderBy('o.created_at')
+      .orderBy('o.user_id')
+      .limit(1)
+      .executeTakeFirst();
+    publisherId = owner?.user_id ?? null;
+  }
+  if (publisherId === null) return { publisherId: null, publisherName: null, informed: [] };
+  const person = await trx.selectFrom('users').select(['full_name', 'email']).where('id', '=', publisherId).executeTakeFirst();
+  const informed = holder !== null ? [] : (await alertRecipients(trx, workspaceId, accountId)).filter((id) => id !== publisherId);
+  return { publisherId, publisherName: person?.full_name ?? person?.email ?? null, informed };
+}
+
 export async function notify(
   trx: Tx,
   userIds: readonly string[],

@@ -275,11 +275,15 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
             ? 'Ce post validé contient un passage à compléter : il ne partira pas tant qu’il n’est pas complété et validé.'
             : payload['cause'] === 'visuel'
               ? 'Un nouveau visuel a été préparé pour ce post : relisez-le et validez-le pour qu’il parte à son créneau.'
-              : payload['cause'] === 'visuel_ancien'
-                ? 'L’image de ce post reprend un ancien texte ou porte un défaut : refaites-la ou gardez-la, puis validez pour qu’il parte.'
-                : payload['cause'] === 'deconnexion'
-                  ? 'Le compte LinkedIn a été déconnecté avant le départ de ce post : une fois le compte reconnecté, relisez-le et validez-le pour qu’il parte.'
-                  : 'Ce post validé a été modifié par une autre personne : relisez-le et validez-le pour qu’il parte.',
+              : payload['cause'] === 'visuel_demande'
+                ? 'Un nouveau visuel a été demandé pour ce post : l’image actuelle ne partira pas. Il attend une nouvelle validation.'
+                : payload['cause'] === 'visuel_echec'
+                  ? 'Le nouveau visuel de ce post n’a pas pu être préparé. Réessayez, ou gardez l’image actuelle, pour qu’il parte.'
+                  : payload['cause'] === 'visuel_ancien'
+                    ? 'L’image de ce post reprend un ancien texte ou porte un défaut : refaites-la ou gardez-la, puis validez pour qu’il parte.'
+                    : payload['cause'] === 'deconnexion'
+                      ? 'Le compte LinkedIn a été déconnecté avant le départ de ce post : une fois le compte reconnecté, relisez-le et validez-le pour qu’il parte.'
+                      : 'Ce post validé a été modifié par une autre personne : relisez-le et validez-le pour qu’il parte.',
           ...(payload['noDecider'] === true ? ['Personne ne valide ce compte : choisissez un validateur.'] : []),
         ],
         payload['noDecider'] === true ? validatorAction : postAction,
@@ -410,6 +414,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
         `À publier maintenant sur ${account}`,
         [
           `C’est l’heure prévue pour ce post validé. Copiez le texte ci-dessous et publiez-le sur ${account}${images > 0 ? `, avec ${plural(images, 'image')} jointe${images > 1 ? 's' : ''} à cet e-mail` : ''}.`,
+          ...(payload['soleRecipient'] === true ? ['Vous êtes la seule personne chargée de le publier : le reste de l’équipe en est informé.'] : []),
           '———',
           ...str(payload['body']).split(/\n{2,}/),
           '———',

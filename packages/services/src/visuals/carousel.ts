@@ -11,7 +11,7 @@ import { PDFDocument } from 'pdf-lib';
 import { canEditPost, loadAccess } from '../access.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { assertContentUnchanged } from '../posts/content-stamp.ts';
-import { editablePost } from '../posts/post-media.ts';
+import { editablePost, withdrawValidationForNewVisual } from '../posts/post-media.ts';
 import { sendBackToValidation } from '../posts/revalidation.ts';
 import { loadBranding } from './branding.ts';
 
@@ -33,6 +33,7 @@ export function carouselPages(content: { readonly title: string; readonly subtit
 
 const CAROUSEL_STATUSES = ['brouillon', 'a_valider', 'modif', 'valide'];
 const NEW_CAROUSEL_REASON = 'Carrousel préparé : nouvelle validation nécessaire';
+const DISCARDED_FOR_CAROUSEL = 'Carrousel demandé : l’image actuelle est écartée, nouvelle validation nécessaire';
 
 export async function makeCarousel(
   db: Database,
@@ -72,6 +73,14 @@ export async function makeCarousel(
   const content = visual?.render_content as { title?: string; subtitle?: string | null; bullets?: string[]; signature?: string } | null | undefined;
   if (!content?.title || (content.bullets ?? []).length < 2) throw new RefusedError('carrousel_impossible', 'Le carrousel se fait à partir d’un visuel avec au moins deux points clés.');
   const title = content.title;
+  // Y1-01 : le carrousel est possible et confirmé : le post validé quitte cet état avant la
+  // composition du PDF, et ne peut plus partir avec l'image qu'il remplace.
+  if (post.status === 'valide') {
+    await asUser(db, userId, async (trx) => {
+      const { post: locked, access } = await editablePost(trx, userId, postId, now, 'Carrousel demandé par une personne non déléguée : nouvelle validation nécessaire', options.contentStamp);
+      await withdrawValidationForNewVisual(trx, locked, access, DISCARDED_FOR_CAROUSEL, now);
+    });
+  }
   const branding = await asSystem(db, (trx) => loadBranding(trx, post.workspace_id));
   const template = galleryTemplates(branding).find((t) => t.key === 'citation') ?? galleryTemplates(branding)[0];
   if (template === undefined) throw new RefusedError('carrousel_impossible', 'Aucun modèle pour le carrousel.');

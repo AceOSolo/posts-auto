@@ -28,6 +28,18 @@ export async function needsVisualReview(trx: Tx, postId: string): Promise<boolea
   return row.needed;
 }
 
+/**
+ * Un nouveau visuel a été demandé et n'est pas réglé : l'image actuelle est écartée. Tant que la
+ * demande existe (en préparation ou en échec), le post ne part pas. S'écrit sur une requête où `p`
+ * est le post.
+ */
+export const visualRequestOpenSql = sql<boolean>`exists (select 1 from visual_tasks open_task where open_task.post_id = p.id)`;
+
+export async function hasOpenVisualRequest(trx: Tx, postId: string): Promise<boolean> {
+  const row = await trx.selectFrom('posts as p').select(visualRequestOpenSql.as('open')).where('p.id', '=', postId).executeTakeFirstOrThrow();
+  return row.open;
+}
+
 /** Le post porte-t-il un visuel rendu ? Il reprend alors des mots du texte. */
 export async function hasRenderedVisual(trx: Tx, postId: string): Promise<boolean> {
   const row = await trx

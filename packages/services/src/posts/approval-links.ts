@@ -11,16 +11,21 @@
  *   l'affichage, rien n'est validé et le lien reste utilisable pour relire la nouvelle version.
  */
 import { type DepartureInput, accountBlock, departureSentence } from '@posts-auto/core';
-import { type Database, asSystem, asUser } from '@posts-auto/db';
+import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { loadAccess } from '../access.ts';
 import { hashToken, newToken } from '../auth/auth.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { contentStamp } from './content-stamp.ts';
-import { SAME_DECISION_WINDOW_MS, decidePost } from './post-actions.ts';
+import { SAME_DECISION_WINDOW_MS, decidePostInTransaction } from './post-actions.ts';
 import { type PostMedia, mediaOfPost, workspaceBlocks } from './post-queries.ts';
 import { type VisualReview, visualReviewOf } from './visual-review.ts';
 
 export const APPROVAL_LINK_MAX_DAYS = 7;
+/** Deux clics aussi proches sont le même geste : c'est l'heure du premier qui compte pour l'échéance. */
+export const SAME_CLICK_WINDOW_MS = 2_000;
+/** Un clic reçu après l'échéance laisse au clic parti juste avant le temps de s'inscrire. */
+const LATE_CLICK_SETTLE_MS = 150;
 
 /** Crée un lien « Valider » ; renvoie le jeton en clair, à ne mettre que dans l'e-mail. */
 export async function createApprovalLink(db: Database, postId: string, userId: string, now: Date): Promise<string> {
@@ -56,54 +61,55 @@ export interface ApprovalPreview {
   readonly visualReview: VisualReview | null;
   /** Un nouveau visuel est en préparation : la décision attend qu'il soit prêt. */
   readonly visualPreparing: boolean;
+  /** Le nouveau visuel n'a pas pu être préparé : la personne le redemande ou garde l'image. */
+  readonly visualFailed: boolean;
 }
 
-/**
- * Lien valable. `forConfirm` le retrouve aussi après usage ou après l'échéance : `confirmApprovalLink`
- * reconnaît d'abord un double clic, puis contrôle elle-même l'échéance.
- */
-async function loadLink(db: Database, token: string, now: Date, { forConfirm = false }: { readonly forConfirm?: boolean } = {}) {
+/** Le lien et son post, lus dans la transaction de l'appelant. */
+function readLink(trx: Tx, tokenHash: string) {
+  return trx
+    .selectFrom('approval_links as l')
+    .innerJoin('posts as p', 'p.id', 'l.post_id')
+    .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
+    .innerJoin('workspaces as w', 'w.id', 'p.workspace_id')
+    .leftJoin('post_versions as v', 'v.id', 'p.current_version_id')
+    .select([
+      'l.token_hash',
+      'l.post_id',
+      'l.user_id',
+      'l.expires_at',
+      'l.used_at',
+      'l.click_started_at',
+      'p.workspace_id',
+      'p.account_id',
+      'p.status',
+      'p.scheduled_at',
+      'p.original_scheduled_at',
+      'p.reschedule_count',
+      'p.current_version_id',
+      'p.first_comment',
+      'p.first_comment_has_markers',
+      'p.decided_by',
+      'p.decided_at',
+      'a.display_name',
+      'a.kind as account_kind',
+      'a.status as account_status',
+      'a.publish_mode',
+      'w.timezone',
+      'v.body',
+      'v.has_blocking_markers',
+    ])
+    .where('l.token_hash', '=', tokenHash)
+    .where('l.action', '=', 'validate')
+    .executeTakeFirst();
+}
+
+/** Lien encore valable, pour l'afficher. */
+async function loadLink(db: Database, token: string, now: Date) {
   if (token.length < 20 || token.length > 100) return null;
-  return asSystem(db, async (trx) => {
-    const link = await trx
-      .selectFrom('approval_links as l')
-      .innerJoin('posts as p', 'p.id', 'l.post_id')
-      .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
-      .innerJoin('workspaces as w', 'w.id', 'p.workspace_id')
-      .leftJoin('post_versions as v', 'v.id', 'p.current_version_id')
-      .select([
-        'l.token_hash',
-        'l.post_id',
-        'l.user_id',
-        'l.expires_at',
-        'l.used_at',
-        'p.workspace_id',
-        'p.account_id',
-        'p.status',
-        'p.scheduled_at',
-        'p.original_scheduled_at',
-        'p.reschedule_count',
-        'p.current_version_id',
-        'p.first_comment',
-        'p.first_comment_has_markers',
-        'p.decided_by',
-        'p.decided_at',
-        'a.display_name',
-        'a.kind as account_kind',
-        'a.status as account_status',
-        'a.publish_mode',
-        'w.timezone',
-        'v.body',
-        'v.has_blocking_markers',
-      ])
-      .where('l.token_hash', '=', hashToken(token))
-      .where('l.action', '=', 'validate')
-      .executeTakeFirst();
-    if (link === undefined) return null;
-    if (forConfirm) return link;
-    if (link.used_at !== null || link.expires_at.getTime() <= now.getTime()) return null;
-    return link;
-  });
+  const link = await asSystem(db, (trx) => readLink(trx, hashToken(token)));
+  if (link === undefined || link.used_at !== null || link.expires_at.getTime() <= now.getTime()) return null;
+  return link;
 }
 
 /** Le destinataire est-il toujours titulaire ou délégué ? Sinon le lien ne montre plus rien. */
@@ -116,10 +122,10 @@ async function stillDecides(db: Database, link: { readonly user_id: string; read
 export async function previewApprovalLink(db: Database, token: string, now: Date): Promise<ApprovalPreview | null> {
   const link = await loadLink(db, token, now);
   if (link === null || !(await stillDecides(db, link))) return null;
-  const { media, blocks, preparing } = await asSystem(db, async (trx) => ({
+  const { media, blocks, request } = await asSystem(db, async (trx) => ({
     media: await mediaOfPost(trx, link.post_id),
     blocks: await workspaceBlocks(trx, [link.workspace_id], now),
-    preparing: await trx.selectFrom('visual_tasks').select('post_id').where('post_id', '=', link.post_id).where('failed_at', 'is', null).executeTakeFirst(),
+    request: await trx.selectFrom('visual_tasks').select('failed_at').where('post_id', '=', link.post_id).executeTakeFirst(),
   }));
   const departure: DepartureInput = {
     status: link.status,
@@ -140,7 +146,8 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
     hasBlockingMarkers: (link.has_blocking_markers ?? true) || link.first_comment_has_markers,
     pending: link.status === 'a_valider',
     visualReview: visualReviewOf(media, link.current_version_id),
-    visualPreparing: preparing !== undefined,
+    visualPreparing: request !== undefined && request.failed_at === null,
+    visualFailed: request !== undefined && request.failed_at !== null,
   };
 }
 
@@ -164,53 +171,95 @@ export type ApprovalOutcome =
   | { readonly ok: true; readonly departsNow: boolean; readonly scheduledAt: Date }
   | { readonly ok: false; readonly reason: 'lien_invalide' | 'deja_traite' | 'a_completer' | 'plus_autorise' | 'refuse' | 'contenu_change' | 'visuel_a_revoir'; readonly code?: string };
 
-const useLink = (db: Database, tokenHash: string, now: Date) =>
-  asSystem(db, (trx) => trx.updateTable('approval_links').set({ used_at: now }).where('token_hash', '=', tokenHash).where('used_at', 'is', null).execute());
+const useLink = (trx: Tx, tokenHash: string, now: Date) => trx.updateTable('approval_links').set({ used_at: now }).where('token_hash', '=', tokenHash).where('used_at', 'is', null).execute();
 
 /**
- * Clic sur « Confirmer la validation » : valide sous l'identité du destinataire, puis consomme
- * le lien. `shownStamp` est l'empreinte du contenu affiché. Un second clic sur une validation
- * qui vient d'aboutir réussit sans rien refaire, même si l'échéance du lien tombe entre les deux.
- * `keepVisual` : la personne a vu que l'image est à revoir et la garde telle quelle.
+ * Inscrit le clic avant toute décision. Les clics d'une même rafale gardent l'heure du premier ;
+ * un clic isolé, plus tard, repart de la sienne.
+ */
+function recordClick(db: Database, tokenHash: string, now: Date) {
+  const windowStart = new Date(now.getTime() - SAME_CLICK_WINDOW_MS);
+  return asSystem(db, (trx) =>
+    trx
+      .updateTable('approval_links')
+      .set({ click_started_at: sql<Date>`case when click_started_at is null or click_started_at < ${windowStart} then ${now}::timestamptz else least(click_started_at, ${now}::timestamptz) end` })
+      .where('token_hash', '=', tokenHash)
+      .where('action', '=', 'validate')
+      .returning(['post_id', 'expires_at', 'used_at'])
+      .executeTakeFirst(),
+  );
+}
+
+/**
+ * Clic sur « Confirmer la validation » : valide sous l'identité du destinataire et consomme le lien
+ * dans une seule transaction, sous le verrou du post. Tout est donc lu après un éventuel clic
+ * concurrent, et une rafale reçoit une seule réponse : si un clic est refusé pour échéance, le lien
+ * est consommé et aucun autre ne peut valider ; si l'un valide, les autres reçoivent le même succès.
+ * `shownStamp` est l'empreinte du contenu affiché. `keepVisual` : la personne a vu que l'image est à
+ * revoir et la garde telle quelle.
  */
 export async function confirmApprovalLink(db: Database, token: string, now: Date, shownStamp?: string, options: { readonly keepVisual?: boolean } = {}): Promise<ApprovalOutcome> {
-  const link = await loadLink(db, token, now, { forConfirm: true });
-  if (link === null) return { ok: false, reason: 'lien_invalide' };
-  const justValidated = (post: { readonly status: string; readonly decided_by: string | null; readonly decided_at: Date | null }) =>
-    ['valide', 'en_publication', 'publie'].includes(post.status) &&
-    post.decided_by === link.user_id &&
-    post.decided_at !== null &&
-    Math.abs(now.getTime() - post.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
-  // Échéance passée : seul un clic déjà en cours peut encore aboutir. Le verrou du post attend
-  // sa fin, puis on relit ce qu'il a décidé.
-  if (link.used_at === null && link.expires_at.getTime() <= now.getTime()) {
-    const settled = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'decided_by', 'decided_at', 'scheduled_at']).where('id', '=', link.post_id).forUpdate().executeTakeFirst());
-    return settled !== undefined && justValidated(settled)
-      ? { ok: true, departsNow: settled.scheduled_at.getTime() <= now.getTime(), scheduledAt: settled.scheduled_at }
-      : { ok: false, reason: 'lien_invalide' };
-  }
-  // Double clic : le premier envoi a validé, et le lien n'est peut-être pas encore consommé.
-  const sameClick = justValidated(link);
-  const alreadyDone: ApprovalOutcome = { ok: true, departsNow: link.scheduled_at.getTime() <= now.getTime(), scheduledAt: link.scheduled_at };
-  if (link.used_at !== null) return sameClick ? alreadyDone : { ok: false, reason: 'lien_invalide' };
-  if (link.status !== 'a_valider') {
-    await useLink(db, link.token_hash, now);
-    return sameClick ? alreadyDone : { ok: false, reason: 'deja_traite' };
-  }
-  // Passage à compléter : le lien reste valable pour valider une fois le texte terminé.
-  if (link.has_blocking_markers !== false || link.first_comment_has_markers) return { ok: false, reason: 'a_completer' };
+  if (token.length < 20 || token.length > 100) return { ok: false, reason: 'lien_invalide' };
+  const tokenHash = hashToken(token);
+  const click = await recordClick(db, tokenHash, now);
+  if (click === undefined) return { ok: false, reason: 'lien_invalide' };
+  if (click.used_at === null && click.expires_at.getTime() <= now.getTime()) await new Promise((resolve) => setTimeout(resolve, LATE_CLICK_SETTLE_MS));
 
-  try {
-    const outcome = await decidePost(db, link.user_id, link.post_id, { type: 'validate', ...(shownStamp === undefined ? {} : { contentStamp: shownStamp }), ...(options.keepVisual === true && { keepVisual: true }) }, now);
-    await asSystem(db, (trx) => trx.updateTable('approval_links').set({ used_at: now }).where('post_id', '=', link.post_id).where('used_at', 'is', null).execute());
-    return { ok: true, departsNow: outcome.departsNow, scheduledAt: outcome.scheduledAt };
-  } catch (error) {
-    if (error instanceof RefusedError && error.code === 'contenu_change') return { ok: false, reason: 'contenu_change' };
-    // L'image est à revoir : le lien reste utilisable, rien n'est validé.
-    if (error instanceof RefusedError && (error.code === 'visuel_a_revoir' || error.code === 'visuel_en_preparation')) return { ok: false, reason: 'visuel_a_revoir' };
-    await useLink(db, link.token_hash, now);
-    if (error instanceof ForbiddenError || error instanceof NotFoundError) return { ok: false, reason: 'plus_autorise' };
-    if (error instanceof RefusedError) return { ok: false, reason: 'refuse', code: error.code };
-    throw error;
-  }
+  return db.transaction().execute(async (trx): Promise<ApprovalOutcome> => {
+    await sql`set local role app_worker`.execute(trx);
+    await trx.selectFrom('posts').select('id').where('id', '=', click.post_id).forUpdate().execute();
+    const link = await readLink(trx, tokenHash);
+    if (link === undefined) return { ok: false, reason: 'lien_invalide' };
+
+    const justValidated =
+      ['valide', 'en_publication', 'publie'].includes(link.status) &&
+      link.decided_by === link.user_id &&
+      link.decided_at !== null &&
+      Math.abs(now.getTime() - link.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
+    if (justValidated) {
+      await useLink(trx, tokenHash, now);
+      return { ok: true, departsNow: link.scheduled_at.getTime() <= now.getTime(), scheduledAt: link.scheduled_at };
+    }
+    if (link.used_at !== null) return { ok: false, reason: 'lien_invalide' };
+
+    // L'échéance se juge à l'heure du premier clic de la rafale.
+    const firstClick = link.click_started_at;
+    const clickedInTime = firstClick !== null && firstClick.getTime() < link.expires_at.getTime() && now.getTime() - firstClick.getTime() <= SAME_CLICK_WINDOW_MS;
+    if (link.expires_at.getTime() <= now.getTime() && !clickedInTime) {
+      await useLink(trx, tokenHash, now);
+      return { ok: false, reason: 'lien_invalide' };
+    }
+    if (link.status !== 'a_valider') {
+      await useLink(trx, tokenHash, now);
+      return { ok: false, reason: 'deja_traite' };
+    }
+    // Passage à compléter : le lien reste valable pour valider une fois le texte terminé.
+    if (link.has_blocking_markers !== false || link.first_comment_has_markers) return { ok: false, reason: 'a_completer' };
+
+    // Un refus annule tout ce que la décision a écrit, et rend aussi le rôle du système.
+    await sql`savepoint approval_decision`.execute(trx);
+    try {
+      await sql`select set_config('app.user_id', ${link.user_id}, true)`.execute(trx);
+      await sql`set local role app_web`.execute(trx);
+      const decision = { type: 'validate', ...(shownStamp === undefined ? {} : { contentStamp: shownStamp }), ...(options.keepVisual === true && { keepVisual: true }) } as const;
+      const outcome = await decidePostInTransaction(trx, link.user_id, link.post_id, decision, now);
+      await sql`set local role app_worker`.execute(trx);
+      await trx.updateTable('approval_links').set({ used_at: now }).where('post_id', '=', link.post_id).where('used_at', 'is', null).execute();
+      return { ok: true, departsNow: outcome.departsNow, scheduledAt: outcome.scheduledAt };
+    } catch (error) {
+      await sql`rollback to savepoint approval_decision`.execute(trx);
+      if (error instanceof RefusedError && error.code === 'contenu_change') return { ok: false, reason: 'contenu_change' };
+      // L'image est à revoir : le lien reste utilisable, rien n'est validé.
+      if (error instanceof RefusedError && (error.code === 'visuel_a_revoir' || error.code === 'visuel_en_preparation')) return { ok: false, reason: 'visuel_a_revoir' };
+      if (error instanceof ForbiddenError || error instanceof NotFoundError) {
+        await useLink(trx, tokenHash, now);
+        return { ok: false, reason: 'plus_autorise' };
+      }
+      if (error instanceof RefusedError) {
+        await useLink(trx, tokenHash, now);
+        return { ok: false, reason: 'refuse', code: error.code };
+      }
+      throw error;
+    }
+  });
 }

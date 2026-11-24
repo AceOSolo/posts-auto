@@ -239,6 +239,13 @@ describe('relance d’une publication', () => {
     await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'marqueur_present' });
   });
 
+  it('ne relance pas un post dont l’image a été écartée par une demande de visuel (Y1-01)', async () => {
+    const { ws, post } = await failedPost('not_created');
+    await asSystem(db, (trx) => trx.insertInto('visual_tasks').values({ post_id: post, workspace_id: ws, reason: 'redo' }).execute());
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'visuel_a_revoir' });
+    expect((await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', post).executeTakeFirstOrThrow())).status).toBe('erreur');
+  });
+
   it('ne relance jamais une issue incertaine (risque de doublon)', async () => {
     for (const outcome of ['unknown', null] as const) {
       const { post } = await failedPost(outcome);

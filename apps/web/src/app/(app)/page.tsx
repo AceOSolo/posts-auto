@@ -37,9 +37,9 @@ function Card({ post, showClient, clientFilter }: { post: PostCard; showClient: 
       <p className="departure">{post.departure}</p>
       <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} firstComment={post.firstComment} />
       <div className={decision.bar}>
-        {post.visualReview !== null ? (
+        {post.visualReview !== null || post.visualRequest !== null ? (
           <Link href={`/posts/${post.id}#image-a-revoir`} className={`button primary ${decision.action} ${decision.validate}`}>
-            Revoir l’image
+            {post.visualRequest === 'pending' ? 'Voir le visuel en préparation' : 'Revoir l’image'}
           </Link>
         ) : (
           <form action={validateAction.bind(null, post.id)}>
@@ -59,7 +59,9 @@ function Card({ post, showClient, clientFilter }: { post: PostCard; showClient: 
         </Link>
       </div>
       {post.hasBlockingMarkers && <p className="hint">Ce post contient un passage à compléter avant validation.</p>}
-      {post.visualReview !== null && <p className="hint">{post.visualReview.textChanged ? 'L’image reprend encore l’ancien texte : refaites-la ou gardez-la.' : 'L’image a un défaut à vérifier avant de valider.'}</p>}
+      {post.visualRequest === 'pending' && <p className="hint">Nouveau visuel en préparation : la validation sera possible dès qu’il sera prêt.</p>}
+      {post.visualRequest === 'failed' && <p className="hint">Le nouveau visuel n’a pas pu être préparé : réessayez ou gardez l’image.</p>}
+      {post.visualRequest === null && post.visualReview !== null && <p className="hint">{post.visualReview.textChanged ? 'L’image reprend encore l’ancien texte : refaites-la ou gardez-la.' : 'L’image a un défaut à vérifier avant de valider.'}</p>}
     </li>
   );
 }

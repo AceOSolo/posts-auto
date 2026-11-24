@@ -11,7 +11,7 @@
 import { ModelError, type TextModel } from '@posts-auto/ai';
 import { addMinutes } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
-import { sendBackToValidation, workspaceMayUseAi } from '@posts-auto/services';
+import { alertDeciders, sendBackToValidation, workspaceMayUseAi } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import { activeAiHold } from '../generation/ai-guard.ts';
 import type { MediaStore } from '../media/media-store.ts';
@@ -84,7 +84,7 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
       .selectFrom('visual_tasks as t')
       .innerJoin('posts as p', 'p.id', 't.post_id')
       .innerJoin('post_versions as v', 'v.id', 'p.current_version_id')
-      .select(['t.instruction', 't.photo_mode', 't.attempts', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.source_note', 'p.current_version_id', 'v.body'])
+      .select(['t.instruction', 't.photo_mode', 't.attempts', 't.created_at as requested_at', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.source_note', 'p.current_version_id', 'v.body'])
       .where('t.post_id', '=', postId)
       .executeTakeFirst(),
   );
@@ -124,12 +124,16 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
         await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
         return false;
       }
+      // La demande a été relancée ou close pendant la préparation : ce visuel n'est plus attendu.
+      const live = await trx.selectFrom('visual_tasks').select(['created_at', 'from_validated']).where('post_id', '=', postId).forUpdate().executeTakeFirst();
+      if (live === undefined || live.created_at.getTime() !== task.requested_at.getTime()) return false;
       // Le texte a pu changer pendant la préparation : l'image reste liée à celui qu'elle reprend.
       await storeVisual(trx, prepared, { workspaceId: task.workspace_id, accountId: task.account_id, postId, runId: null, usdToEur: deps.usdToEur ?? 0.86, replacesAssetId: previous?.assetId ?? null, textVersionId: task.current_version_id }, clock());
       await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
       // Personne n'a encore vu ce visuel : un post validé ne part pas sans nouvelle validation,
-      // et le titulaire le sait même s'il a quitté la page.
+      // et ceux qui décident le savent même s'ils ont quitté la page.
       if (current.status === 'valide') await sendBackToValidation(trx, current, NEW_VISUAL_REASON, 'visuel', clock());
+      else if (live.from_validated && current.status === 'a_valider') await alertDeciders(trx, current, 'visuel');
       return true;
     });
     return stored ? 'done' : 'dropped';
@@ -147,13 +151,17 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
     }
     const retryable = !(error instanceof FinalError) && (error instanceof ModelError ? error.retryable : true);
     const failed = !retryable || task.attempts >= VISUAL_TASK_MAX_ATTEMPTS;
-    await asSystem(db, (trx) =>
-      trx
+    await asSystem(db, async (trx) => {
+      const current = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status']).where('id', '=', postId).forUpdate().executeTakeFirst();
+      const updated = await trx
         .updateTable('visual_tasks')
         .set({ lease_until: null, error: message, ...(failed && { failed_at: clock() }) })
         .where('post_id', '=', postId)
-        .execute(),
-    );
+        .where('created_at', '=', task.requested_at)
+        .executeTakeFirst();
+      // Y1-01 : l'image reste écartée. Ceux qui décident savent qu'il faut réessayer ou la garder.
+      if (failed && updated.numUpdatedRows === 1n && current?.status === 'a_valider') await alertDeciders(trx, current, 'visuel_echec');
+    });
     return failed ? 'failed' : 'retrying';
   }
 }

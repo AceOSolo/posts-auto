@@ -17,6 +17,7 @@ const candidate = (values: Partial<SendCandidate> = {}): SendCandidate => ({
   hasBlockingMarkers: false,
   validationStale: false,
   visualNeedsReview: false,
+  visualRequestOpen: false,
   block: null,
   holdsSlot: true,
   isRetry: false,
@@ -44,6 +45,16 @@ describe('la règle unique de départ', () => {
   it('une image restée sur l’ancien texte renvoie en validation, même à une relance (X2-01)', () => {
     expect(decideSend(candidate({ visualNeedsReview: true }), SLOT, ctx())).toEqual({ kind: 'revalidate', cause: 'visuel' });
     expect(decideSend(candidate({ visualNeedsReview: true, isRetry: true, holdsSlot: false, block: 'compte_en_pause' }), SLOT, ctx())).toEqual({ kind: 'revalidate', cause: 'visuel' });
+  });
+
+  it('une image écartée par une demande de visuel ne part par aucune voie (Y1-01)', () => {
+    const open = { visualRequestOpen: true };
+    const expected = { kind: 'revalidate', cause: 'visuel_demande' };
+    expect(decideSend(candidate(open), SLOT, ctx())).toEqual(expected);
+    expect(decideSend(candidate({ ...open, isRetry: true, holdsSlot: false }), SLOT, ctx())).toEqual(expected);
+    expect(decideSend(candidate({ ...open, block: 'compte_en_pause' }), SLOT, ctx())).toEqual(expected);
+    expect(decideSend(candidate({ ...open, mustPublishBy: utc('2026-11-17T10:00:00Z') }), SLOT, ctx())).toEqual(expected);
+    expect(decideSend(candidate({ ...open, scheduledAt: utc('2026-11-20T11:00:00Z') }), SLOT, ctx())).toEqual(expected);
   });
 
   it('un blocage retient le post', () => {

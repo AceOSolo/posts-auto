@@ -256,15 +256,18 @@ async function overrideValidation(trx: Tx, post: LoadedPost, access: Access, dec
 }
 
 /**
- * Valider un post dont l'image n'a pas suivi le texte, ou porte un défaut, demande de l'avoir vu :
- * la personne la refait, ou la garde expressément pour cette version du texte.
+ * Valider un post dont l'image n'a pas suivi le texte, porte un défaut ou a été écartée par une
+ * demande de nouveau visuel demande de l'avoir vu. En préparation, personne ne peut décider ; après
+ * un échec, la personne relance la demande ou garde expressément l'image, ce qui clôt la demande.
  */
 async function settleVisualReview(trx: Tx, post: LoadedPost, access: Access, decision: Extract<Decision, { type: 'validate' }>, now: Date): Promise<void> {
-  if (post.current_version_id === null || !(await needsVisualReview(trx, post.id))) return;
-  const preparing = await trx.selectFrom('visual_tasks').select('post_id').where('post_id', '=', post.id).where('failed_at', 'is', null).executeTakeFirst();
-  if (preparing !== undefined) throw new RefusedError('visuel_en_preparation', 'Un nouveau visuel est en préparation : il arrive dans une à deux minutes.');
+  const request = await trx.selectFrom('visual_tasks').select('failed_at').where('post_id', '=', post.id).forUpdate().executeTakeFirst();
+  if (request !== undefined && request.failed_at === null) throw new RefusedError('visuel_en_preparation', 'Un nouveau visuel est en préparation : il arrive dans une à deux minutes.');
+  const needsReview = post.current_version_id !== null && (await needsVisualReview(trx, post.id));
+  if (request === undefined && !needsReview) return;
   if (decision.keepVisual !== true) throw new RefusedError('visuel_a_revoir', 'L’image de ce post est à revoir : refaites-la ou gardez-la avant de valider.');
-  await keepVisualForVersion(trx, post.id, post.current_version_id);
+  if (request !== undefined) await trx.deleteFrom('visual_tasks').where('post_id', '=', post.id).execute();
+  if (post.current_version_id !== null) await keepVisualForVersion(trx, post.id, post.current_version_id);
   await trx
     .insertInto('post_status_history')
     .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: post.status, to_status: post.status, actor_kind: 'user', actor_user_id: access.userId, reason: 'Image gardée telle quelle après relecture', at: now })
@@ -274,69 +277,75 @@ async function settleVisualReview(trx: Tx, post: LoadedPost, access: Access, dec
 
 /** VAL-02 : valider, demander une modification ou refuser. */
 export async function decidePost(db: Database, userId: string, postId: string, decision: Decision, now: Date): Promise<DecisionOutcome> {
-  return asUser(db, userId, async (trx) => {
-    const post = await loadPost(trx, postId);
-    const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
+  return asUser(db, userId, (trx) => decidePostInTransaction(trx, userId, postId, decision, now));
+}
 
-    if (access.relation !== 'none') {
-      const unchanged = decision.contentStamp === undefined || decision.contentStamp === (await currentContentStamp(trx, post));
-      // Double clic : la même personne vient de valider ce même contenu, rien à refaire.
-      const justValidated =
-        decision.type === 'validate' &&
-        VALIDATED_STATUSES.has(post.status) &&
-        post.decided_by === userId &&
-        post.decided_at !== null &&
-        Math.abs(now.getTime() - post.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
-      if (justValidated && unchanged) {
-        return { status: post.status, scheduledAt: post.scheduled_at, departsNow: post.scheduled_at.getTime() <= now.getTime() };
-      }
-      if (post.status === 'a_valider' && !unchanged) {
-        throw new RefusedError('contenu_change', 'Ce post a changé depuis son affichage : relisez-le avant de décider.');
-      }
-      if (decision.type !== 'validate' && OVERRIDABLE.has(post.status)) return overrideValidation(trx, post, access, decision, now);
+/**
+ * La décision, dans une transaction ouverte sous l'identité de la personne. Le lien de validation
+ * l'appelle en tenant déjà le verrou du post : ce qu'il a lu reste vrai jusqu'à la décision.
+ */
+export async function decidePostInTransaction(trx: Tx, userId: string, postId: string, decision: Decision, now: Date): Promise<DecisionOutcome> {
+  const post = await loadPost(trx, postId);
+  const access = await loadAccess(trx, userId, post.workspace_id, post.account_id);
+
+  if (access.relation !== 'none') {
+    const unchanged = decision.contentStamp === undefined || decision.contentStamp === (await currentContentStamp(trx, post));
+    // Double clic : la même personne vient de valider ce même contenu, rien à refaire.
+    const justValidated =
+      decision.type === 'validate' &&
+      VALIDATED_STATUSES.has(post.status) &&
+      post.decided_by === userId &&
+      post.decided_at !== null &&
+      Math.abs(now.getTime() - post.decided_at.getTime()) <= SAME_DECISION_WINDOW_MS;
+    if (justValidated && unchanged) {
+      return { status: post.status, scheduledAt: post.scheduled_at, departsNow: post.scheduled_at.getTime() <= now.getTime() };
     }
-
-    if (decision.type === 'validate' && access.relation !== 'none' && post.status === 'a_valider' && !post.has_blocking_markers) await settleVisualReview(trx, post, access, decision, now);
-
-    // Une nouvelle demande de modification repart avec tous ses essais de reprise. Un refus laisse
-    // un court délai pour être annulé avant que la reprise ne remplace le post.
-    const reworkReset =
-      decision.type === 'requestChanges' ? { rework_attempts: 0, rework_retry_at: null } : decision.type === 'refuse' ? { rework_attempts: 0, rework_retry_at: afterUndoWindow(now), last_error: null } : {};
-    const status = await applyAndRecord(trx, post, access, decision, now, reworkReset);
-    await audit(trx, access, post.workspace_id, `post.${decision.type}`, post.id, { asDelegate: access.relation === 'delegate' }, now);
-
-    if (decision.type !== 'validate' || post.scheduled_at.getTime() > now.getTime()) {
-      return { status, scheduledAt: post.scheduled_at, departsNow: false };
+    if (post.status === 'a_valider' && !unchanged) {
+      throw new RefusedError('contenu_change', 'Ce post a changé depuis son affichage : relisez-le avant de décider.');
     }
+    if (decision.type !== 'validate' && OVERRIDABLE.has(post.status)) return overrideValidation(trx, post, access, decision, now);
+  }
 
-    // RÈG-06 : validé après son créneau.
-    const context = await slotContext(trx, post.workspace_id, now);
-    const departure = departureForValidatedPost(
-      {
-        postId: post.id,
-        accountId: post.account_id,
-        scheduledAt: post.scheduled_at,
-        ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
-      },
-      now,
-      context,
+  if (decision.type === 'validate' && access.relation !== 'none' && post.status === 'a_valider' && !post.has_blocking_markers) await settleVisualReview(trx, post, access, decision, now);
+
+  // Une nouvelle demande de modification repart avec tous ses essais de reprise. Un refus laisse
+  // un court délai pour être annulé avant que la reprise ne remplace le post.
+  const reworkReset =
+    decision.type === 'requestChanges' ? { rework_attempts: 0, rework_retry_at: null } : decision.type === 'refuse' ? { rework_attempts: 0, rework_retry_at: afterUndoWindow(now), last_error: null } : {};
+  const status = await applyAndRecord(trx, post, access, decision, now, reworkReset);
+  await audit(trx, access, post.workspace_id, `post.${decision.type}`, post.id, { asDelegate: access.relation === 'delegate' }, now);
+
+  if (decision.type !== 'validate' || post.scheduled_at.getTime() > now.getTime()) {
+    return { status, scheduledAt: post.scheduled_at, departsNow: false };
+  }
+
+  // RÈG-06 : validé après son créneau.
+  const context = await slotContext(trx, post.workspace_id, now);
+  const departure = departureForValidatedPost(
+    {
+      postId: post.id,
+      accountId: post.account_id,
+      scheduledAt: post.scheduled_at,
+      ...(post.must_publish_by === null ? {} : { mustPublishBy: post.must_publish_by }),
+    },
+    now,
+    context,
+  );
+  if (departure.kind === 'abandon') {
+    throw new RefusedError(
+      departure.reason,
+      departure.reason === 'evenement_passe'
+        ? 'L’événement annoncé par ce post est passé : il ne peut plus être publié.'
+        : 'Aucun créneau libre n’a été trouvé pour ce post.',
     );
-    if (departure.kind === 'abandon') {
-      throw new RefusedError(
-        departure.reason,
-        departure.reason === 'evenement_passe'
-          ? 'L’événement annoncé par ce post est passé : il ne peut plus être publié.'
-          : 'Aucun créneau libre n’a été trouvé pour ce post.',
-      );
-    }
-    const at = departure.at;
-    await trx
-      .updateTable('posts')
-      .set({ scheduled_at: at, week_start: weekStartOf(at, context.calendar) })
-      .where('id', '=', post.id)
-      .execute();
-    return { status, scheduledAt: at, departsNow: departure.kind === 'depart_now' };
-  });
+  }
+  const at = departure.at;
+  await trx
+    .updateTable('posts')
+    .set({ scheduled_at: at, week_start: weekStartOf(at, context.calendar) })
+    .where('id', '=', post.id)
+    .execute();
+  return { status, scheduledAt: at, departsNow: departure.kind === 'depart_now' };
 }
 
 export interface TextEditOutcome {
@@ -556,20 +565,22 @@ export async function retryPublication(db: Database, userId: string, postId: str
 export async function retryPublicationOutcome(db: Database, userId: string, postId: string, now: Date, options: RetryOptions = {}): Promise<RetryOutcome> {
   const outcome = await tryRetry(db, userId, postId, now, options);
   if (!('revalidate' in outcome)) return outcome;
-  const visual = outcome.revalidate === 'visuel';
+  const cause = outcome.revalidate;
+  const visual = cause === 'visuel' || cause === 'visuel_demande';
   // Écrit après la transaction de la personne, qui tient le verrou du post : seul le système
   // change ce statut et écrit ces notifications. Le statut est relu sous verrou.
   const status = await asSystem(db, async (trx) => {
     const post = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'scheduled_at', 'must_publish_by']).where('id', '=', postId).forUpdate().executeTakeFirstOrThrow();
     if (post.status !== 'erreur') return post.status;
-    return visual
+    if (cause === 'visuel_demande') return sendFailedPostBackToValidation(trx, post, DISCARDED_VISUAL, 'visuel_demande', now, { exceptUserId: userId });
+    return cause === 'visuel'
       ? sendFailedPostBackToValidation(trx, post, OUTDATED_VISUAL, 'visuel_ancien', now, { exceptUserId: userId })
       : sendFailedPostBackToValidation(trx, post, DISCONNECTED_SINCE_VALIDATION, 'deconnexion', now, { exceptUserId: userId, stopReason: 'compte_deconnecte' });
   });
   return { status, postponedTo: null, ...(visual && { outdatedVisual: true as const }) };
 }
 
-type RetryStep = RetryOutcome | { readonly revalidate: 'deconnexion' | 'visuel' };
+type RetryStep = RetryOutcome | { readonly revalidate: 'deconnexion' | 'visuel' | 'visuel_demande' };
 
 async function tryRetry(db: Database, userId: string, postId: string, now: Date, options: RetryOptions): Promise<RetryStep> {
   return refusingSlotRace(() => asUser(db, userId, async (trx): Promise<RetryStep> => {
@@ -659,6 +670,7 @@ const RETRY_WAIT_REASONS: Record<SendWaitCause, string> = {
 
 const DISCONNECTED_SINCE_VALIDATION = 'Compte LinkedIn déconnecté depuis la validation : nouvelle validation nécessaire';
 const OUTDATED_VISUAL = 'L’image reprend un ancien texte ou porte un défaut : nouvelle validation nécessaire';
+const DISCARDED_VISUAL = 'Un nouveau visuel a été demandé : l’image actuelle ne part pas, nouvelle validation nécessaire';
 
 /** Même droit que la commande « retry » du moteur, sans changer le statut. */
 function canRetry(post: LoadedPost, access: Access): boolean {

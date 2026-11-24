@@ -67,6 +67,7 @@ export function describeNotification(kind: string, payload: Record<string, unkno
       if (payload['cause'] === 'titulaire') {
         return { title: payload['decision'] === 'refuse' ? `Le titulaire a refusé un post de ${account} que vous aviez validé` : `Le titulaire a demandé une modification d’un post de ${account} que vous aviez validé`, href: post };
       }
+      if (payload['cause'] === 'visuel_echec') return { title: `Le nouveau visuel d’un post de ${account} n’a pas pu être préparé : réessayez ou gardez l’image`, href: post };
       return { title: `Un post validé de ${account} attend de nouveau votre validation`, href: post };
     case 'commentaire_echec':
       return { title: `Le premier commentaire d’un post de ${account} n’est pas parti : à ajouter à la main`, href: post };
@@ -114,6 +115,8 @@ export function describeNotification(kind: string, payload: Record<string, unkno
       };
     case 'publication_manuelle':
       return { title: `À publier maintenant sur ${account} (publication manuelle) : texte et images envoyés par e-mail`, href: post };
+    case 'publication_manuelle_info':
+      return { title: `${str(payload['publisherName']) || 'Une personne de l’équipe'} publie un post sur ${account} : rien à faire de votre côté`, href: post };
     case 'impaye':
       return {
         title: payload['step'] === 'j14' ? 'Abonnement impayé : rédaction et publication suspendues' : 'Paiement de l’abonnement en échec : mettez à jour votre moyen de paiement',

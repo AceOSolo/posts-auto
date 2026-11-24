@@ -104,6 +104,8 @@ export interface PostCard {
   readonly publicationBlock: PublicationBlock | null;
   /** L'image est à refaire ou à garder avant de valider ; null : rien à revoir. */
   readonly visualReview: VisualReview | null;
+  /** Un nouveau visuel est demandé : en préparation, ou en échec. L'image actuelle est écartée. */
+  readonly visualRequest: 'pending' | 'failed' | null;
 }
 
 /** Statuts montrés dans « Mes posts » : ce qui attend une décision ou va partir. */
@@ -176,6 +178,7 @@ function baseQuery(trx: Tx) {
       'p.rework_retry_at',
       'v.body',
       'v.has_blocking_markers',
+      sql<'pending' | 'failed' | null>`(select case when t.failed_at is null then 'pending' else 'failed' end from visual_tasks t where t.post_id = p.id)`.as('visual_request'),
     ]);
 }
 
@@ -275,6 +278,7 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date, bl
     contentStamp: contentStamp({ versionId: row.current_version_id, firstComment: row.first_comment, media }),
     publicationBlock,
     visualReview: visualReviewOf(media, row.current_version_id),
+    visualRequest: row.visual_request,
   };
 }
 

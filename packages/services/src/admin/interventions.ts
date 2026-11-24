@@ -293,7 +293,7 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
     // La règle unique de départ : le support ne devance pas un créneau, ni les plages autorisées.
     const { decision, weekOf } = await decideRetry(trx, { ...post, block: null }, now);
     if (decision.kind === 'revalidate') {
-      const code = decision.cause === 'marqueur' ? 'marqueur_present' : decision.cause === 'visuel' ? 'visuel_a_revoir' : 'validation_perimee';
+      const code = decision.cause === 'marqueur' ? 'marqueur_present' : decision.cause === 'visuel' || decision.cause === 'visuel_demande' ? 'visuel_a_revoir' : 'validation_perimee';
       throw new RefusedError(code, RETRY_BLOCK_TEXT[code]);
     }
     if (decision.kind === 'blocked') throw new RefusedError('compte_non_connecte', RETRY_BLOCK_TEXT.compte_non_connecte);

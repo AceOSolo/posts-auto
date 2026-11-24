@@ -10,9 +10,10 @@
  * - la remise en file après une reconnexion (`requeue`), qui décide du créneau.
  *
  * Elle dit ce qui l'empêche, dans l'ordre : un marqueur (VAL-03), une validation antérieure à une
- * déconnexion (LNK-05), une image restée sur un ancien texte ou signalée défectueuse sans que
- * personne l'ait gardée, un blocage du compte ou du service (RÈG-22, FAC-06), l'événement passé
- * (RÈG-11), le créneau à venir, puis les plages autorisées et les créneaux occupés (RÈG-03, RÈG-06).
+ * déconnexion (LNK-05), une image écartée par une demande de nouveau visuel non réglée, une image
+ * restée sur un ancien texte ou signalée défectueuse sans que personne l'ait gardée, un blocage du
+ * compte ou du service (RÈG-22, FAC-06), l'événement passé (RÈG-11), le créneau à venir, puis les
+ * plages autorisées et les créneaux occupés (RÈG-03, RÈG-06).
  */
 import { type SlotContext, LATE_GRACE_MINUTES, OVERDUE_SEARCH_DAYS, departureForValidatedPost, firstFreeSlot } from '../scheduling/slots.ts';
 import { addMinutes, isWithinAllowedHours } from '../calendar/workspace-calendar.ts';
@@ -29,6 +30,11 @@ export interface SendCandidate {
   readonly validationStale: boolean;
   /** Le visuel reprend un texte antérieur ou porte un défaut, et personne ne l'a gardé. */
   readonly visualNeedsReview: boolean;
+  /**
+   * Un nouveau visuel a été demandé et n'est pas réglé (en préparation ou en échec) : l'image
+   * actuelle est écartée tant qu'une personne qui décide n'a pas validé la nouvelle ou gardé celle-ci.
+   */
+  readonly visualRequestOpen: boolean;
   /** Ce qui retient le post (compte, espace, abonnement). */
   readonly block: PublicationBlock | null;
   /** Validé ou en envoi : il occupe son créneau. En erreur, un autre post a pu le prendre. */
@@ -54,7 +60,7 @@ export type SendDecision =
   /** Il ne part pas maintenant : il attend ce créneau. */
   | { readonly kind: 'wait'; readonly at: Date; readonly cause: SendWaitCause }
   /** Il doit de nouveau être validé. */
-  | { readonly kind: 'revalidate'; readonly cause: 'marqueur' | 'deconnexion' | 'visuel' }
+  | { readonly kind: 'revalidate'; readonly cause: 'marqueur' | 'deconnexion' | 'visuel_demande' | 'visuel' }
   /** Il ne peut plus partir. */
   | { readonly kind: 'stop'; readonly reason: 'evenement_passe' | 'plus_de_creneau' }
   /** Il attend qu'un blocage soit levé. */
@@ -70,6 +76,7 @@ function slotTaken(post: SendCandidate, context: SlotContext): boolean {
 export function decideSend(post: SendCandidate, now: Date, context: SlotContext): SendDecision {
   if (post.hasBlockingMarkers) return { kind: 'revalidate', cause: 'marqueur' };
   if (post.validationStale) return { kind: 'revalidate', cause: 'deconnexion' };
+  if (post.visualRequestOpen) return { kind: 'revalidate', cause: 'visuel_demande' };
   if (post.visualNeedsReview) return { kind: 'revalidate', cause: 'visuel' };
   if (post.block !== null) return { kind: 'blocked', block: post.block };
   const deadline = post.mustPublishBy ?? null;

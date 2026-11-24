@@ -154,6 +154,7 @@ export interface ApiKeys {
 
 export interface ApprovalLinks {
   action: string;
+  click_started_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   expires_at: Timestamp;
   post_id: string;
@@ -929,6 +930,7 @@ export interface VisualTasks {
   created_at: Generated<Timestamp>;
   error: string | null;
   failed_at: Timestamp | null;
+  from_validated: Generated<boolean>;
   instruction: string | null;
   lease_until: Timestamp | null;
   photo_mode: Generated<string>;

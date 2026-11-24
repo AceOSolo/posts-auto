@@ -8,7 +8,7 @@ import type { Tx } from '@posts-auto/db';
 import { RefusedError } from '../errors.ts';
 import { recoverSlot } from './slot-recovery.ts';
 
-export type RevalidationCause = 'marqueur' | 'modification' | 'visuel' | 'visuel_ancien' | 'deconnexion';
+export type RevalidationCause = 'marqueur' | 'modification' | 'visuel' | 'visuel_demande' | 'visuel_echec' | 'visuel_ancien' | 'deconnexion';
 
 export interface RevalidatedPost {
   readonly id: string;
@@ -51,20 +51,27 @@ export async function sendBackToValidation(
     .insertInto('post_status_history')
     .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: post.status, to_status: result.status, actor_kind: 'system', reason, at: now })
     .execute();
+  await alertDeciders(trx, post, cause, options);
+  return true;
+}
 
+/** Ceux qui décident du post sont prévenus ; sans personne pour décider, les administrateurs. */
+export async function alertDeciders(
+  trx: Tx,
+  post: Pick<RevalidatedPost, 'id' | 'workspace_id' | 'account_id'>,
+  cause: RevalidationCause,
+  options: { readonly exceptUserId?: string } = {},
+): Promise<void> {
   const { name, userIds } = await decidersOf(trx, post.account_id);
-  // Personne ne décide de ce compte : les administrateurs savent qu'un post attend.
   const noDecider = userIds.length === 0;
   const targets = noDecider ? await workspaceManagers(trx, post.workspace_id) : userIds;
   const recipients = targets.filter((id) => id !== options.exceptUserId);
-  if (recipients.length > 0) {
-    const payload = JSON.stringify({ postId: post.id, accountName: name, cause, ...(noDecider && { noDecider: true, workspaceId: post.workspace_id }) });
-    await trx
-      .insertInto('notifications')
-      .values(recipients.flatMap((userId) => (['email', 'in_app'] as const).map((channel) => ({ user_id: userId, workspace_id: post.workspace_id, kind: 'post_a_revalider', channel, payload }))))
-      .execute();
-  }
-  return true;
+  if (recipients.length === 0) return;
+  const payload = JSON.stringify({ postId: post.id, accountName: name, cause, ...(noDecider && { noDecider: true, workspaceId: post.workspace_id }) });
+  await trx
+    .insertInto('notifications')
+    .values(recipients.flatMap((userId) => (['email', 'in_app'] as const).map((channel) => ({ user_id: userId, workspace_id: post.workspace_id, kind: 'post_a_revalider', channel, payload }))))
+    .execute();
 }
 
 /** Ceux qui décident du compte. */
