@@ -38,7 +38,8 @@ export interface EmailDispatchReport {
 }
 
 export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDispatchReport> {
-  const now = (deps.clock ?? (() => new Date()))();
+  const clock = deps.clock ?? (() => new Date());
+  const now = clock();
   const staleBefore = new Date(now.getTime() - STALE_AFTER_DAYS * 86_400_000);
 
   const stale = await asSystem(deps.db, async (trx) => {
@@ -92,8 +93,10 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
       // inscrite dans cette transaction : un refus l'emporte s'il arrive avant, et trouve un envoi
       // en cours s'il arrive après. L'e-mail porte le contenu relu ici, jamais une copie plus ancienne.
       const sendId = typeof payload['sendId'] === 'string' ? payload['sendId'] : null;
+      // Q1-03 : un ordre est jugé et inscrit à l'heure où il part, pas à celle du début du passage.
+      const orderAt = manualPostId === null ? now : clock();
       if (manualPostId !== null) {
-        const gate = await holdManualEmail(trx, manualPostId, sendId, row.delivery_attempts > 0, now);
+        const gate = await holdManualEmail(trx, manualPostId, sendId, row.delivery_attempts > 0, orderAt);
         if (gate.kind === 'cancelled') {
           await trx.updateTable('notifications').set({ delivery_status: 'skipped', last_error: gate.reason }).where('id', '=', row.id).execute();
           if (gate.keepNotice !== true) await withdrawManualNotice(trx, manualPostId, sendId);
@@ -121,7 +124,7 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
         pref?.email === false || outdated ? null : notificationMail(row.kind, payload, { appUrl: deps.appUrl, recipientName: row.full_name, timeZone: row.timezone ?? 'Europe/Paris', now });
       if (mail === null) {
         await trx.updateTable('notifications').set({ delivery_status: 'skipped' }).where('id', '=', row.id).execute();
-        if (manualPostId !== null) await settleManualPublication(trx, manualPostId, now);
+        if (manualPostId !== null) await settleManualPublication(trx, manualPostId, orderAt);
         report.skipped.push(row.id);
         return true;
       }
@@ -159,7 +162,7 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
 
       const message: MailMessage = { to: { email: row.email, name: row.full_name }, ...mail, tag: row.kind, ...(attachments.length > 0 && { attachments }) };
       if (manualPostId !== null && row.workspace_id !== null) {
-        const attemptId = await beginManualSend(trx, manualPostId, row.workspace_id, sendId, now);
+        const attemptId = await beginManualSend(trx, manualPostId, row.workspace_id, sendId, row.user_id, orderAt);
         // Un envoi est déjà en cours pour ce post : son issue sera réglée par la reprise.
         if (attemptId === null) return true;
         await trx.updateTable('notifications').set({ delivery_status: 'sending', delivery_attempts: row.delivery_attempts + 1 }).where('id', '=', row.id).execute();
@@ -183,7 +186,7 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
       return true;
     });
     if (processed === false) break;
-    if (processed !== true) await deliverManualOrder(deps, processed, now, report);
+    if (processed !== true) await deliverManualOrder(deps, processed, clock, report);
   }
   return report;
 }
@@ -202,7 +205,7 @@ interface ManualOrder {
  * l'ordre n'est pas parti ; toute autre erreur laisse l'issue inconnue et il n'est pas renvoyé.
  * Si le processus s'arrête ici, la file de publication classe l'envoi comme incertain.
  */
-async function deliverManualOrder(deps: EmailDispatchDeps, order: ManualOrder, now: Date, report: EmailDispatchReport): Promise<void> {
+async function deliverManualOrder(deps: EmailDispatchDeps, order: ManualOrder, clock: () => Date, report: EmailDispatchReport): Promise<void> {
   let outcome: ManualSendOutcome;
   try {
     await deps.mailer.send(order.message);
@@ -214,6 +217,7 @@ async function deliverManualOrder(deps: EmailDispatchDeps, order: ManualOrder, n
         ? { kind: 'not_sent', retry: error.retryable && order.attempts < MAX_DELIVERY_ATTEMPTS, error: text }
         : { kind: 'unknown', error: text };
   }
+  const now = clock();
   await asSystem(deps.db, (trx) => finishManualSend(trx, order, outcome, now));
   if (outcome.kind === 'sent') report.sent.push(order.notificationId);
   else if (outcome.kind === 'not_sent' && outcome.retry) report.retrying.push(order.notificationId);

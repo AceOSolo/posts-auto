@@ -680,6 +680,7 @@ export interface PublishAttempts {
   idempotency_key: string;
   outcome: string | null;
   post_id: string;
+  recipient_user_id: string | null;
   started_at: Generated<Timestamp>;
   workspace_id: string;
 }

@@ -414,6 +414,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
         `À publier maintenant sur ${account}`,
         [
           `C’est l’heure prévue pour ce post validé. Copiez le texte ci-dessous et publiez-le sur ${account}${images > 0 ? `, avec ${plural(images, 'image')} jointe${images > 1 ? 's' : ''} à cet e-mail` : ''}.`,
+          ...(payload['resend'] === true ? ['Cet e-mail remplace un envoi précédent qui n’a peut-être pas été reçu. Publiez ce post une seule fois.'] : []),
           ...(payload['soleRecipient'] === true ? ['Vous êtes la seule personne chargée de le publier : le reste de l’équipe en est informé.'] : []),
           '———',
           ...str(payload['body']).split(/\n{2,}/),

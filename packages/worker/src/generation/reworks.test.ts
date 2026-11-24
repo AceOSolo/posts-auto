@@ -71,6 +71,18 @@ describe('reprise « à modifier » (GEN-07, RÈG-12)', () => {
     expect((await successor(id))?.scheduled_at).toEqual(paris('2026-11-16T13:00'));
   });
 
+  it('une demande de visuel encore ouverte suit la reprise, avec sa consigne et son choix de photo (Q1-01)', async () => {
+    const id = await decided('modif', 'Plus court.', { scheduled_at: paris('2026-11-18T12:00') });
+    await asSystem(db, (trx) =>
+      trx.insertInto('visual_tasks').values({ post_id: id, workspace_id: workspaceId, reason: 'redo', instruction: 'Changer de photo : pas celle-ci', photo_mode: 'new', requested_by: holder, from_validated: true }).execute(),
+    );
+    await runReworkTick({ db, model: new FakeModel(), clock: () => NOW });
+    const next = await successor(id);
+    expect(next?.status).toBe('a_valider');
+    const tasks = await asSystem(db, (trx) => trx.selectFrom('visual_tasks').select(['post_id', 'instruction', 'photo_mode', 'requested_by', 'from_validated', 'attempts']).where('post_id', 'in', [id, next?.id as string]).execute());
+    expect(tasks).toEqual([{ post_id: next?.id, instruction: 'Changer de photo : pas celle-ci', photo_mode: 'new', requested_by: holder, from_validated: true, attempts: 0 }]);
+  });
+
   it('sans note, la reprise attend (RÈG-23)', async () => {
     const id = await decided('modif', null, { scheduled_at: paris('2026-11-19T12:00') });
     expect((await runReworkTick({ db, model: new FakeModel(), clock: () => NOW })).waiting).toContain(id);

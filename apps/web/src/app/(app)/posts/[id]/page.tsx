@@ -120,7 +120,10 @@ export default async function PostPage({
   const refuseOpen = can.has('refuse') && query['action'] === 'refuser';
   const dateOpen = post.actions.canReschedule && query['action'] === 'date';
   // PUB-03 : issue incertaine : republier est un choix explicite, confirmé sur un second écran.
-  const republishOpen = post.uncertain && can.has('retry') && query['action'] === 'republier';
+  // Q1-02 : l'ordre manuel est peut-être dans la messagerie de son destinataire : lui seul décide d'un renvoi.
+  const recipientDecides = post.uncertainRecipient !== null && !post.uncertainRecipient.isMe;
+  const canRepublish = post.uncertain && can.has('retry') && !recipientDecides;
+  const republishOpen = canRepublish && query['action'] === 'republier';
   const carousel = post.media.some((item) => item.isDocument);
   const hooks = post.actions.canEdit && post.status === 'a_valider' ? await pendingHooks(database(), userId, post.id, now) : [];
   // Essai terminé, résiliation ou suspension : les boutons d'IA laissent place à l'explication.
@@ -447,6 +450,14 @@ export default async function PostPage({
             </form>
           )}
 
+          {post.uncertainRecipient?.isMe === true && (
+            <p className="hint">Cet e-mail vous était adressé. S’il est dans votre messagerie, publiez le post depuis cet e-mail. Vérifiez LinkedIn, puis indiquez ici s’il est en ligne : rien ne sera renvoyé sans votre accord.</p>
+          )}
+          {recipientDecides && (
+            <p className="hint">
+              Cet e-mail était adressé à {post.uncertainRecipient?.name}. Seule cette personne peut demander un renvoi. Si vous voyez le post sur LinkedIn, indiquez-le ici.
+            </p>
+          )}
           {post.uncertain && can.has('confirmPublished') && (
             <form action={declarePublishedAction.bind(null, post.id)} className="stack">
               <label htmlFor="lien-en-ligne">Lien du post sur LinkedIn (facultatif)</label>
@@ -454,7 +465,7 @@ export default async function PostPage({
               <SubmitOnce className="primary">Il est bien en ligne</SubmitOnce>
             </form>
           )}
-          {post.uncertain && can.has('retry') && !republishOpen && (
+          {canRepublish && !republishOpen && (
             <Link href={`/posts/${post.id}?action=republier#decision`} className="button">
               Il n’y est pas, republier
             </Link>

@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStore } from '../media/media-store.ts';
 import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { TokenCipher } from '../secrets/token-cipher.ts';
-import { MANUAL_ORDER_UNCERTAIN, MANUAL_SEND_LEASE_MINUTES, runPublicationTick } from './publication.ts';
+import { MANUAL_ORDER_UNCERTAIN, MANUAL_ORDER_UNCERTAIN_STATUS, MANUAL_SEND_LEASE_MINUTES, runPublicationTick } from './publication.ts';
 
 let db: Database;
 const cipher = new TokenCipher(new Map([['k1', randomBytes(32)]]), 'k1');
@@ -374,12 +374,77 @@ describe('un ordre de publier n’est jamais envoyé deux fois (Z1-04)', () => {
 
     expect(lost.received).toHaveLength(1);
     expect(await orderStatus(postId)).toEqual(['unknown']);
-    expect(await row(postId)).toMatchObject({ status: 'erreur', last_error: MANUAL_ORDER_UNCERTAIN, published_at: null });
+    expect(await row(postId)).toMatchObject({ status: 'erreur', last_error: MANUAL_ORDER_UNCERTAIN_STATUS, published_at: null });
     expect((await attempts(postId)).map((attempt) => attempt.outcome)).toEqual(['unknown']);
     const alerts = await alertsFor(postId);
     expect(alerts.filter((alert) => alert.channel === 'email').map((alert) => alert.user_id)).toEqual([s.holderId]);
     expect(alerts.filter((alert) => alert.channel === 'in_app').map((alert) => alert.user_id)).toEqual(expect.arrayContaining([s.holderId, admin]));
     expect(alerts[0]?.payload).toMatchObject({ uncertain: true });
+    // La consigne « votre messagerie » ne va qu'à la personne qui a reçu l'ordre.
+    for (const alert of alerts) expect(alert.payload).toMatchObject({ message: alert.user_id === s.holderId ? MANUAL_ORDER_UNCERTAIN : MANUAL_ORDER_UNCERTAIN_STATUS });
+  });
+
+  it('issue incertaine : seule la personne qui a reçu l’ordre peut demander un renvoi (Q1-02)', async () => {
+    const s = await scene();
+    const admin = await createUser(db, 'admin');
+    await addMember(db, s.workspaceId, admin, 'admin');
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    await dispatch(minutes(2), lostResponse(postId).mailer);
+
+    expect((await getPostDetail(db, admin, postId, minutes(3))).uncertainRecipient).toEqual({ name: expect.any(String), isMe: false });
+    expect((await getPostDetail(db, s.holderId, postId, minutes(3))).uncertainRecipient).toMatchObject({ isMe: true });
+    await expect(retryPublication(db, admin, postId, minutes(3), { confirmedAbsent: true })).rejects.toMatchObject({ code: 'renvoi_destinataire' });
+    expect((await row(postId)).status).toBe('erreur');
+
+    // Le destinataire décide : un seul nouvel ordre, qui dit remplacer le précédent.
+    await retryPublication(db, s.holderId, postId, minutes(3), { confirmedAbsent: true });
+    await runPublicationTick(s.deps(minutes(3)));
+    const mailer = new ConsoleMailer();
+    await dispatch(minutes(4), mailer);
+    const resent = manualMails(mailer, postId);
+    expect(resent).toHaveLength(1);
+    expect(resent[0]?.text).toContain('remplace un envoi précédent');
+    expect((await row(postId)).status).toBe('publie');
+  });
+
+  it('issue incertaine, destinataire sans accès : l’administrateur reprend la main (Q1-02)', async () => {
+    const s = await scene();
+    const admin = await createUser(db, 'admin');
+    await addMember(db, s.workspaceId, admin, 'admin');
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    await dispatch(minutes(2), lostResponse(postId).mailer);
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('social_accounts').set({ holder_user_id: null }).where('id', '=', s.accountId).execute();
+      await trx.deleteFrom('workspace_members').where('workspace_id', '=', s.workspaceId).where('user_id', '=', s.holderId).execute();
+    });
+    expect((await getPostDetail(db, admin, postId, minutes(3))).uncertainRecipient).toBeNull();
+    expect(await retryPublication(db, admin, postId, minutes(3), { confirmedAbsent: true })).toBe('en_publication');
+  });
+
+  it('passage d’envoi long : l’ordre parti n’est pas déclaré incertain (Q1-03)', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    // Le passage commence à F+1 ; l'ordre n'est atteint que 7 minutes plus tard, et la file de
+    // publication tourne pendant son envoi.
+    let calls = 0;
+    const clock = () => (calls++ === 0 ? minutes(1) : minutes(8));
+    let during: string[] = [];
+    await runEmailDispatch({
+      db,
+      appUrl: 'https://app.test',
+      clock,
+      mailer: {
+        send: async (message) => {
+          if (isOrder(message, postId)) during = (await runPublicationTick(s.deps(minutes(8.5)))).uncertain;
+        },
+      },
+    });
+    expect(during).not.toContain(postId);
+    expect(await row(postId)).toMatchObject({ status: 'publie' });
+    expect((await alertsFor(postId)).filter((alert) => alert.channel === 'email')).toHaveLength(0);
   });
 
   it('worker arrêté entre l’envoi et l’enregistrement : pas de renvoi, issue incertaine', async () => {
@@ -411,7 +476,7 @@ describe('un ordre de publier n’est jamais envoyé deux fois (Z1-04)', () => {
 
     expect(manualMails(second, postId)).toHaveLength(0);
     expect(await orderStatus(postId)).toEqual(['unknown']);
-    expect(await row(postId)).toMatchObject({ status: 'erreur', last_error: MANUAL_ORDER_UNCERTAIN });
+    expect(await row(postId)).toMatchObject({ status: 'erreur', last_error: MANUAL_ORDER_UNCERTAIN_STATUS });
     expect((await alertsFor(postId)).some((alert) => alert.channel === 'email' && alert.user_id === s.holderId)).toBe(true);
   });
 

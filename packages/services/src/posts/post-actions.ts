@@ -35,6 +35,7 @@ import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
 import { lastAttemptOutcome, refuseReviewWhileUncertain } from './post-media.ts';
 import { sendFailedPostBackToValidation } from './revalidation.ts';
 import { decideRetry, isValidationStale, postponedRetry, recoverSlot, refusingSlotRace } from './slot-recovery.ts';
+import { uncertainOrderRecipient } from './uncertain-order.ts';
 import { hasRenderedVisual, keepVisualForVersion, needsVisualReview } from './visual-review.ts';
 
 const MAX_BODY_LENGTH = 3000;
@@ -603,6 +604,11 @@ async function tryRetry(db: Database, userId: string, postId: string, now: Date,
     // RÈG-11 : dit avant la vérification sur LinkedIn, qui n'aurait plus d'objet.
     if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) {
       throw new RefusedError('evenement_passe', 'L’événement annoncé par ce post est passé : il ne peut plus être publié.');
+    }
+    // Q1-02 : l'ordre manuel est peut-être dans la messagerie de son destinataire : lui seul décide d'un renvoi.
+    const recipient = await uncertainOrderRecipient(db, post.id);
+    if (recipient !== null && recipient.userId !== userId) {
+      throw new RefusedError('renvoi_destinataire', `Seule la personne qui a reçu l’e-mail « À publier maintenant » (${recipient.name}) peut demander un renvoi.`);
     }
     if (options.confirmedAbsent !== true && (await lastAttemptOutcome(trx, post.id)) === 'unknown') {
       throw new RefusedError('confirmation_republication', 'Vérifiez sur LinkedIn que le post n’y est pas, puis confirmez.');

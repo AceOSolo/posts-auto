@@ -486,6 +486,8 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
   const images = await trx.selectFrom('post_media').select('asset_id').where('post_id', '=', post.id).execute();
   const { publisherId, publisherName, informed } = await manualPublisher(trx, post.workspace_id, post.account_id);
   const accountName = post.display_name ?? 'votre compte LinkedIn';
+  // Q1-02 : un ordre précédent est peut-être arrivé : celui-ci le dit, pour une seule publication.
+  const earlier = await trx.selectFrom('publish_attempts').select('id').where('post_id', '=', post.id).where('outcome', '=', 'unknown').where('idempotency_key', 'like', 'manuel:%').executeTakeFirst();
   if (publisherId !== null) {
     await notify(
       trx,
@@ -502,6 +504,7 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
         firstComment: post.first_comment,
         images: images.length,
         soleRecipient: informed.length > 0,
+        ...(earlier !== undefined && { resend: true }),
       },
       ['email', 'in_app'],
     );
@@ -516,6 +519,8 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
 const MANUAL_EMAIL_FAILED = 'L’e-mail de publication n’a pas pu être envoyé : le post n’est pas parti. Utilisez « Réessayer la publication ».';
 export const MANUAL_ORDER_UNCERTAIN =
   'L’e-mail « À publier maintenant » est peut-être parti, sans confirmation. S’il est dans votre messagerie, publiez le post depuis cet e-mail. Vérifiez LinkedIn, puis indiquez ici s’il est en ligne : rien ne sera renvoyé sans votre accord.';
+/** Q1-02 : ce que voit toute l'équipe sur le post ; la page dit ensuite qui décide d'un renvoi. */
+export const MANUAL_ORDER_UNCERTAIN_STATUS = 'L’e-mail « À publier maintenant » est peut-être parti, sans confirmation : il n’a pas été renvoyé.';
 /** Couvre le délai maximal d'un appel au fournisseur d'e-mails (15 s), avec une large marge. */
 export const MANUAL_SEND_LEASE_MINUTES = 5;
 
@@ -524,14 +529,15 @@ export const MANUAL_SEND_LEASE_MINUTES = 5;
  * une tentative vers LinkedIn (PUB-03). Si l'issue se perd, elle reste inscrite : l'ordre n'est
  * pas renvoyé. Renvoie null si un envoi est déjà en cours pour ce post. Sous le verrou du post.
  */
-export async function beginManualSend(trx: Tx, postId: string, workspaceId: string, sendId: string | null, now: Date): Promise<string | null> {
+export async function beginManualSend(trx: Tx, postId: string, workspaceId: string, sendId: string | null, recipientUserId: string, now: Date): Promise<string | null> {
   const running = await trx.selectFrom('publish_attempts').select('id').where('post_id', '=', postId).where('finished_at', 'is', null).executeTakeFirst();
   if (running !== undefined) return null;
   const last = await trx.selectFrom('publish_attempts').select((eb) => eb.fn.max('attempt').as('attempt')).where('post_id', '=', postId).executeTakeFirst();
   const attempt = (last?.attempt ?? 0) + 1;
   const row = await trx
     .insertInto('publish_attempts')
-    .values({ workspace_id: workspaceId, post_id: postId, attempt, idempotency_key: `manuel:${sendId ?? postId}:${attempt}`, started_at: now })
+    // Q1-02 : le destinataire est inscrit avec l'envoi : si l'issue se perd, c'est lui qui décide d'un renvoi.
+    .values({ workspace_id: workspaceId, post_id: postId, attempt, idempotency_key: `manuel:${sendId ?? postId}:${attempt}`, started_at: now, recipient_user_id: recipientUserId })
     .returning('id')
     .executeTakeFirstOrThrow();
   await trx.updateTable('posts').set({ publish_lease_until: addMinutes(now, MANUAL_SEND_LEASE_MINUTES), next_publish_attempt_at: null }).where('id', '=', postId).execute();
@@ -594,18 +600,19 @@ async function markManualOrderUncertain(trx: Tx, post: PostRef & { readonly acco
     .where(sql<string>`payload ->> 'postId'`, '=', post.id)
     .returning('user_id')
     .execute();
-  await transition(trx, post, { type: 'markFailed', message: MANUAL_ORDER_UNCERTAIN }, now, {
+  await transition(trx, post, { type: 'markFailed', message: MANUAL_ORDER_UNCERTAIN_STATUS }, now, {
     publish_lease_until: null,
     next_publish_attempt_at: null,
     publish_resume_until: null,
-    last_error: MANUAL_ORDER_UNCERTAIN,
+    last_error: MANUAL_ORDER_UNCERTAIN_STATUS,
   });
   const everyone = await alertRecipients(trx, post.workspace_id, post.account_id);
-  const designated = orders[0]?.user_id ?? (await manualPublisher(trx, post.workspace_id, post.account_id)).publisherId;
-  const payload = { postId: post.id, message: MANUAL_ORDER_UNCERTAIN, uncertain: true };
-  await notify(trx, designated === null ? everyone : [designated], post.workspace_id, 'publication_erreur', payload, ['email', 'in_app']);
+  const attempt = await trx.selectFrom('publish_attempts').select('recipient_user_id').where('post_id', '=', post.id).orderBy('attempt', 'desc').limit(1).executeTakeFirst();
+  const designated = attempt?.recipient_user_id ?? orders[0]?.user_id ?? (await manualPublisher(trx, post.workspace_id, post.account_id)).publisherId;
+  await notify(trx, designated === null ? everyone : [designated], post.workspace_id, 'publication_erreur', { postId: post.id, message: designated === null ? MANUAL_ORDER_UNCERTAIN_STATUS : MANUAL_ORDER_UNCERTAIN, uncertain: true }, ['email', 'in_app']);
   const others = designated === null ? [] : everyone.filter((id) => id !== designated);
   if (others.length > 0) {
+    const payload = { postId: post.id, message: MANUAL_ORDER_UNCERTAIN_STATUS, uncertain: true };
     await trx
       .insertInto('notifications')
       .values(others.map((userId) => ({ user_id: userId, workspace_id: post.workspace_id, kind: 'publication_erreur', channel: 'in_app', payload: JSON.stringify(payload) })))

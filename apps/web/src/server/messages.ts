@@ -28,6 +28,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   'declare-en-ligne': { tone: 'success', text: 'C’est noté : le post est marqué comme publié, rien n’a été renvoyé à LinkedIn.' },
   confirmation_republication: { tone: 'error', text: 'Vérifiez d’abord sur LinkedIn que le post n’y est pas, puis confirmez.' },
   pas_incertain: { tone: 'error', text: 'Ce post n’est pas parti : utilisez « Réessayer la publication ».' },
+  renvoi_destinataire: { tone: 'error', text: 'Seule la personne qui a reçu l’e-mail « À publier maintenant » peut demander un renvoi.' },
   publication_a_verifier: { tone: 'error', text: 'Vérifiez d’abord sur LinkedIn si ce post est en ligne, puis indiquez-le ci-dessous.' },
   compte_en_pause: { tone: 'error', text: 'Ce compte est en pause : reprenez-le pour publier.' },
   compte_a_reconnecter: { tone: 'error', text: 'Reconnectez ce compte LinkedIn pour publier.' },

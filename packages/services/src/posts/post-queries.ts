@@ -28,6 +28,7 @@ import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
 import { reworkHasStarted } from './post-actions.ts';
 import { editablePost } from './post-media.ts';
 import { reworkNotice } from './rework-notice.ts';
+import { uncertainOrderRecipient } from './uncertain-order.ts';
 import { type VisualReview, visualReviewOf } from './visual-review.ts';
 
 export interface PostMedia {
@@ -396,6 +397,8 @@ export interface PostDetail extends PostCard {
   readonly canSetManualUrl: boolean;
   /** PUB-03 : LinkedIn n'a pas confirmé l'envoi : le post est peut-être déjà en ligne. */
   readonly uncertain: boolean;
+  /** Q1-02 : issue incertaine d'un ordre manuel : la personne qui l'a reçu, seule à décider d'un renvoi. */
+  readonly uncertainRecipient: { readonly name: string; readonly isMe: boolean } | null;
   /** Qui a validé ce post, tant qu'il est validé ou en cours d'envoi. */
   readonly validatedBy: string | null;
   /** La personne peut rétablir elle-même la connexion de ce compte (son profil). */
@@ -438,13 +441,16 @@ export async function accountDeciderNames(db: Database, accountIds: readonly str
 }
 
 export async function getPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<PostDetail> {
-  const detail = await readPostDetail(db, userId, postId, now);
+  const read = await readPostDetail(db, userId, postId, now);
+  // Lu en contexte système, après la vérification d'accès : le destinataire peut être hors de vue.
+  const recipient = read.uncertain ? await uncertainOrderRecipient(db, postId) : null;
+  const detail = { ...read, uncertainRecipient: recipient === null ? null : { name: recipient.name, isMe: recipient.userId === userId } };
   if (detail.waitingFor === null) return detail;
   const people = (await accountDeciderNames(db, [detail.accountId])).get(detail.accountId) ?? [];
   return { ...detail, waitingFor: people.map((person) => person.name) };
 }
 
-async function readPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<PostDetail> {
+async function readPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<Omit<PostDetail, 'uncertainRecipient'>> {
   return asUser(db, userId, async (trx) => {
     const row = await baseQuery(trx)
       .leftJoin('users as decider', 'decider.id', 'p.decided_by')

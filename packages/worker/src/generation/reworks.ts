@@ -404,6 +404,13 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
         // Un visuel recopié reste lié à l'ancien texte : sans nouveau rendu, il sera à revoir.
         const media = await trx.selectFrom('post_media').select(['asset_id', 'position', 'alt_text', 'visual_text_version_id']).where('post_id', '=', post.id).orderBy('position').execute();
         for (const m of media) await trx.insertInto('post_media').values({ workspace_id: workspaceId, post_id: id, asset_id: m.asset_id, position: m.position, alt_text: m.alt_text, visual_text_version_id: m.visual_text_version_id }).execute();
+        // Q1-01 : une demande de visuel encore ouverte suit la reprise, avec sa consigne et son choix
+        // de photo : le nouveau visuel sera préparé sur le nouveau texte, et la validation l'attendra.
+        const request = await trx.selectFrom('visual_tasks').select(['reason', 'instruction', 'photo_mode', 'requested_by', 'from_validated']).where('post_id', '=', post.id).forUpdate().executeTakeFirst();
+        if (request !== undefined) {
+          await trx.insertInto('visual_tasks').values({ post_id: id, workspace_id: workspaceId, ...request, created_at: clock() }).execute();
+          await trx.deleteFrom('visual_tasks').where('post_id', '=', post.id).execute();
+        }
       }
       await recordUsage(trx, { workspaceId, accountId: post.account_id, runId: run.id, postId: id, calls: outcome.calls, usdToEur: deps.usdToEur ?? 0.86, countsInQuota: false }, clock());
       if (visual?.prepared) {
