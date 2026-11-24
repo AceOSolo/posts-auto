@@ -7,11 +7,13 @@
  * - Une notification de plus de 3 jours n'est plus envoyée (un rappel périmé égare plus
  *   qu'il n'aide) : elle est écartée.
  * - Une ligne n'est traitée que par un processus à la fois (verrou de ligne).
+ * - Un ordre de publication manuelle (PUB-09) a sa propre garantie : son intention d'envoi est
+ *   validée avant l'appel au fournisseur, et une issue inconnue n'est jamais renvoyée (Z1-04).
  */
 import { type Database, asSystem } from '@posts-auto/db';
 import { MailError, type MailMessage, type Mailer, createApprovalLink, monthlyReportData, notificationMail, parisMonth, renderMonthlyReportPdf, statsVisibleAccounts, workspaceRole } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
-import { holdManualEmail, settleManualPublication, withdrawManualNotice } from '../publication/publication.ts';
+import { type ManualSendOutcome, beginManualSend, finishManualSend, holdManualEmail, settleManualPublication, withdrawManualNotice } from '../publication/publication.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_DELIVERY_ATTEMPTS = 5;
@@ -59,7 +61,7 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
 
   const done: string[] = [];
   for (let i = 0; i < BATCH; i += 1) {
-    const processed = await asSystem(deps.db, async (trx) => {
+    const processed = await asSystem(deps.db, async (trx): Promise<boolean | ManualOrder> => {
       let query = trx
         .selectFrom('notifications as n')
         .innerJoin('users as u', 'u.id', 'n.user_id')
@@ -86,11 +88,11 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
       // L'espace de la notification sert aux liens (ex. page des comptes pour reconnecter, REC-09).
       const payload: Record<string, unknown> = { ...((row.payload ?? {}) as Record<string, unknown>), ...(row.workspace_id ? { workspaceId: row.workspace_id } : {}) };
       const manualPostId = row.kind === 'publication_manuelle' && typeof payload['postId'] === 'string' && UUID.test(payload['postId']) ? payload['postId'] : null;
-      // PUB-09 : dernier contrôle avant l'envoi, sous le verrou du post, gardé jusqu'à la fin de
-      // cette transaction : un refus attend l'envoi, ou l'emporte s'il arrive avant. L'e-mail porte
-      // le contenu relu ici, jamais une copie plus ancienne.
+      // PUB-09 : dernier contrôle avant l'envoi, sous le verrou du post. L'intention d'envoi est
+      // inscrite dans cette transaction : un refus l'emporte s'il arrive avant, et trouve un envoi
+      // en cours s'il arrive après. L'e-mail porte le contenu relu ici, jamais une copie plus ancienne.
+      const sendId = typeof payload['sendId'] === 'string' ? payload['sendId'] : null;
       if (manualPostId !== null) {
-        const sendId = typeof payload['sendId'] === 'string' ? payload['sendId'] : null;
         const gate = await holdManualEmail(trx, manualPostId, sendId, row.delivery_attempts > 0, now);
         if (gate.kind === 'cancelled') {
           await trx.updateTable('notifications').set({ delivery_status: 'skipped', last_error: gate.reason }).where('id', '=', row.id).execute();
@@ -155,8 +157,17 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
         attachments = [{ name: `rapport-${label}.pdf`, content: await renderMonthlyReportPdf(data) }];
       }
 
+      const message: MailMessage = { to: { email: row.email, name: row.full_name }, ...mail, tag: row.kind, ...(attachments.length > 0 && { attachments }) };
+      if (manualPostId !== null && row.workspace_id !== null) {
+        const attemptId = await beginManualSend(trx, manualPostId, row.workspace_id, sendId, now);
+        // Un envoi est déjà en cours pour ce post : son issue sera réglée par la reprise.
+        if (attemptId === null) return true;
+        await trx.updateTable('notifications').set({ delivery_status: 'sending', delivery_attempts: row.delivery_attempts + 1 }).where('id', '=', row.id).execute();
+        return { notificationId: row.id, postId: manualPostId, attemptId, attempts: row.delivery_attempts + 1, message };
+      }
+
       try {
-        await deps.mailer.send({ to: { email: row.email, name: row.full_name }, ...mail, tag: row.kind, ...(attachments.length > 0 && { attachments }) });
+        await deps.mailer.send(message);
         await trx.updateTable('notifications').set({ delivery_status: 'sent', sent_at: now, delivery_attempts: row.delivery_attempts + 1 }).where('id', '=', row.id).execute();
         report.sent.push(row.id);
       } catch (error) {
@@ -169,11 +180,42 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
           .execute();
         (retry ? report.retrying : report.failed).push(row.id);
       }
-      // PUB-09 : le post n'est « publié » qu'une fois l'e-mail réellement parti.
-      if (manualPostId !== null) await settleManualPublication(trx, manualPostId, now);
       return true;
     });
-    if (!processed) break;
+    if (processed === false) break;
+    if (processed !== true) await deliverManualOrder(deps, processed, now, report);
   }
   return report;
+}
+
+/** Un ordre de publication dont l'intention d'envoi est déjà validée en base. */
+interface ManualOrder {
+  readonly notificationId: string;
+  readonly postId: string;
+  readonly attemptId: string;
+  readonly attempts: number;
+  readonly message: MailMessage;
+}
+
+/**
+ * Z1-04 : l'appel au fournisseur, hors de toute transaction. Seul un refus explicite prouve que
+ * l'ordre n'est pas parti ; toute autre erreur laisse l'issue inconnue et il n'est pas renvoyé.
+ * Si le processus s'arrête ici, la file de publication classe l'envoi comme incertain.
+ */
+async function deliverManualOrder(deps: EmailDispatchDeps, order: ManualOrder, now: Date, report: EmailDispatchReport): Promise<void> {
+  let outcome: ManualSendOutcome;
+  try {
+    await deps.mailer.send(order.message);
+    outcome = { kind: 'sent' };
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    outcome =
+      error instanceof MailError && error.provedNotSent
+        ? { kind: 'not_sent', retry: error.retryable && order.attempts < MAX_DELIVERY_ATTEMPTS, error: text }
+        : { kind: 'unknown', error: text };
+  }
+  await asSystem(deps.db, (trx) => finishManualSend(trx, order, outcome, now));
+  if (outcome.kind === 'sent') report.sent.push(order.notificationId);
+  else if (outcome.kind === 'not_sent' && outcome.retry) report.retrying.push(order.notificationId);
+  else report.failed.push(order.notificationId);
 }

@@ -110,6 +110,32 @@ describe('envoi par Brevo', () => {
     await expect(mailer.send(message)).rejects.toMatchObject({ retryable: true });
   });
 
+  it.each([
+    [400, true],
+    [401, true],
+    [429, true],
+    [500, false],
+    [503, false],
+  ])('HTTP %i → preuve que rien n’est parti : %s (Z1-04)', async (status, provedNotSent) => {
+    const mailer = new BrevoMailer({
+      apiKey: 'k',
+      sender: { email: 'a@b.c', name: 'x' },
+      fetch: (async () => Response.json({ message: 'refusé' }, { status })) as unknown as typeof fetch,
+    });
+    await expect(mailer.send(message)).rejects.toMatchObject({ provedNotSent });
+  });
+
+  it('réponse perdue : rien ne prouve que le message n’est pas parti (Z1-04)', async () => {
+    const mailer = new BrevoMailer({
+      apiKey: 'k',
+      sender: { email: 'a@b.c', name: 'x' },
+      fetch: (async () => {
+        throw new DOMException('The operation timed out.', 'TimeoutError');
+      }) as unknown as typeof fetch,
+    });
+    await expect(mailer.send(message)).rejects.toMatchObject({ retryable: true, provedNotSent: false });
+  });
+
   it('sans configuration Brevo, les e-mails vont dans la console', () => {
     expect(mailerFromEnv({})).toBeInstanceOf(ConsoleMailer);
     expect(mailerFromEnv({ BREVO_API_KEY: 'k', MAIL_FROM: 'a@b.c' })).toBeInstanceOf(BrevoMailer);

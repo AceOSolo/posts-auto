@@ -6,13 +6,13 @@ import { randomBytes } from 'node:crypto';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { FakeLinkedIn } from '@posts-auto/linkedin';
-import { ConsoleMailer, MailError, type Mailer, decidePost, disconnectAccount, editPostText, undoRefusal } from '@posts-auto/services';
+import { ConsoleMailer, MailError, type MailMessage, type Mailer, decidePost, declarePublished, disconnectAccount, editPostText, getPostDetail, retryPublication, undoRefusal } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { MemoryMediaStore } from '../media/media-store.ts';
 import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { TokenCipher } from '../secrets/token-cipher.ts';
-import { runPublicationTick } from './publication.ts';
+import { MANUAL_ORDER_UNCERTAIN, MANUAL_SEND_LEASE_MINUTES, runPublicationTick } from './publication.ts';
 
 let db: Database;
 const cipher = new TokenCipher(new Map([['k1', randomBytes(32)]]), 'k1');
@@ -125,7 +125,7 @@ describe('l’e-mail en file repasse par la règle unique (X1-01)', () => {
     expect((await row(postId)).status).toBe('refuse');
   });
 
-  it('un refus pendant l’envoi attend sa fin : il ne peut pas annuler un e-mail déjà parti', async () => {
+  it('un refus pendant l’envoi reçoit la raison exacte : il ne peut pas annuler un e-mail déjà parti', async () => {
     const s = await scene();
     const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
     await runPublicationTick(s.deps(minutes(1)));
@@ -133,19 +133,19 @@ describe('l’e-mail en file repasse par la règle unique (X1-01)', () => {
     const mailer: Mailer = {
       send: async () => {
         refusal = decidePost(db, s.holderId, postId, { type: 'refuse', reason: 'mauvais_moment' }, minutes(2)).catch((error: { code?: string }) => error.code);
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await refusal;
       },
     };
     await dispatch(minutes(2), mailer);
-    expect(await refusal).toBe('transition_not_allowed');
+    expect(await refusal).toBe('envoi_en_cours');
     expect((await row(postId)).status).toBe('publie');
   });
 
-  it('panne d’e-mail puis déconnexion : le nouvel essai ne part pas', async () => {
+  it('e-mail refusé par le fournisseur puis déconnexion : le nouvel essai ne part pas', async () => {
     const s = await scene();
     const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
     await runPublicationTick(s.deps(minutes(1)));
-    await dispatch(minutes(2), { send: () => Promise.reject(new MailError('Service indisponible', true)) });
+    await dispatch(minutes(2), { send: () => Promise.reject(new MailError('Limite d’envoi atteinte', true, { provedNotSent: true })) });
     expect((await row(postId)).status).toBe('en_publication');
     await disconnectAccount(db, s.holderId, s.accountId, minutes(3));
     const mailer = new ConsoleMailer();
@@ -318,6 +318,155 @@ describe('une seule personne reçoit l’ordre de publier (Y1-03)', () => {
     await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'paused' }).where('id', '=', s.accountId).execute());
     await dispatch(minutes(2));
     expect(await informed(postId)).toEqual([]);
+  });
+});
+
+describe('un ordre de publier n’est jamais envoyé deux fois (Z1-04)', () => {
+  const attempts = (id: string) => asSystem(db, (trx) => trx.selectFrom('publish_attempts').select(['outcome', 'finished_at']).where('post_id', '=', id).orderBy('attempt').execute());
+  const orderStatus = async (id: string) => (await mails(id)).filter((mail) => mail.channel === 'email').map((mail) => mail.delivery_status);
+  const alertsFor = (id: string) =>
+    asSystem(db, (trx) => trx.selectFrom('notifications').select(['user_id', 'channel', 'payload']).where('kind', '=', 'publication_erreur').where(sql<string>`payload ->> 'postId'`, '=', id).execute());
+  /** La base est partagée entre les tests : seul l'ordre de ce post subit la panne simulée. */
+  const isOrder = (message: MailMessage, id: string) => message.tag === 'publication_manuelle' && message.text.includes(id);
+  /** Le fournisseur accepte l'e-mail, mais sa réponse se perd. */
+  const lostResponse = (id: string) => {
+    const received: MailMessage[] = [];
+    const mailer: Mailer = {
+      send: async (message) => {
+        if (!isOrder(message, id)) return;
+        received.push(message);
+        throw new MailError('Brevo injoignable : délai dépassé', true);
+      },
+    };
+    return { received, mailer };
+  };
+
+  it('l’intention d’envoi est écrite et validée avant l’appel au fournisseur', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    let during: { orders: readonly (string | null)[]; running: number } | null = null;
+    await dispatch(minutes(2), {
+      send: async (message) => {
+        if (!isOrder(message, postId)) return;
+        // Lu depuis une autre connexion : seul ce qui est validé est visible.
+        during = { orders: await orderStatus(postId), running: (await attempts(postId)).filter((attempt) => attempt.finished_at === null).length };
+      },
+    });
+    expect(during).toEqual({ orders: ['sending'], running: 1 });
+    expect(await orderStatus(postId)).toEqual(['sent']);
+    expect((await attempts(postId)).map((attempt) => attempt.outcome)).toEqual(['published']);
+    expect((await row(postId)).status).toBe('publie');
+  });
+
+  it('réponse perdue : pas de renvoi, issue incertaine, la personne désignée est prévenue', async () => {
+    const s = await scene();
+    const admin = await createUser(db, 'admin');
+    await addMember(db, s.workspaceId, admin, 'admin');
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    const lost = lostResponse(postId);
+    await dispatch(minutes(2), lost.mailer);
+    await runPublicationTick(s.deps(minutes(3)));
+    await dispatch(minutes(3), lost.mailer);
+    await runPublicationTick(s.deps(minutes(30)));
+    await dispatch(minutes(30), lost.mailer);
+
+    expect(lost.received).toHaveLength(1);
+    expect(await orderStatus(postId)).toEqual(['unknown']);
+    expect(await row(postId)).toMatchObject({ status: 'erreur', last_error: MANUAL_ORDER_UNCERTAIN, published_at: null });
+    expect((await attempts(postId)).map((attempt) => attempt.outcome)).toEqual(['unknown']);
+    const alerts = await alertsFor(postId);
+    expect(alerts.filter((alert) => alert.channel === 'email').map((alert) => alert.user_id)).toEqual([s.holderId]);
+    expect(alerts.filter((alert) => alert.channel === 'in_app').map((alert) => alert.user_id)).toEqual(expect.arrayContaining([s.holderId, admin]));
+    expect(alerts[0]?.payload).toMatchObject({ uncertain: true });
+  });
+
+  it('worker arrêté entre l’envoi et l’enregistrement : pas de renvoi, issue incertaine', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    let accepted: () => void = () => {};
+    const inProvider = new Promise<void>((resolve) => {
+      accepted = resolve;
+    });
+    // Le fournisseur a pris l'e-mail ; le processus ne reviendra jamais de cet appel.
+    void dispatch(minutes(2), {
+      send: (message) => {
+        if (!isOrder(message, postId)) return Promise.resolve();
+        accepted();
+        return new Promise<void>(() => {});
+      },
+    });
+    await inProvider;
+    expect(await orderStatus(postId)).toEqual(['sending']);
+
+    // Pendant le verrou, personne ne renvoie ; à son expiration, la reprise conclut à l'incertain.
+    const second = new ConsoleMailer();
+    await dispatch(minutes(3), second);
+    expect((await runPublicationTick(s.deps(minutes(3)))).uncertain).toEqual([]);
+    const recovered = await runPublicationTick(s.deps(minutes(2 + MANUAL_SEND_LEASE_MINUTES + 1)));
+    expect(recovered.uncertain).toEqual([postId]);
+    await dispatch(minutes(30), second);
+
+    expect(manualMails(second, postId)).toHaveLength(0);
+    expect(await orderStatus(postId)).toEqual(['unknown']);
+    expect(await row(postId)).toMatchObject({ status: 'erreur', last_error: MANUAL_ORDER_UNCERTAIN });
+    expect((await alertsFor(postId)).some((alert) => alert.channel === 'email' && alert.user_id === s.holderId)).toBe(true);
+  });
+
+  it('« Il est bien en ligne » clôt le post, sans nouvel ordre', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    await dispatch(minutes(2), lostResponse(postId).mailer);
+    expect((await getPostDetail(db, s.holderId, postId, minutes(3))).uncertain).toBe(true);
+    await declarePublished(db, s.holderId, postId, '', minutes(3));
+    const after = new ConsoleMailer();
+    await runPublicationTick(s.deps(minutes(4)));
+    await dispatch(minutes(4), after);
+    expect(manualMails(after, postId)).toHaveLength(0);
+    expect(await row(postId)).toMatchObject({ status: 'publie', published_declared: true });
+  });
+
+  it('republier exige la confirmation, puis envoie un seul nouvel ordre', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    await dispatch(minutes(2), lostResponse(postId).mailer);
+    await expect(retryPublication(db, s.holderId, postId, minutes(3))).rejects.toMatchObject({ code: 'confirmation_republication' });
+
+    await retryPublication(db, s.holderId, postId, minutes(3), { confirmedAbsent: true });
+    await runPublicationTick(s.deps(minutes(3)));
+    const mailer = new ConsoleMailer();
+    await dispatch(minutes(4), mailer);
+    await runPublicationTick(s.deps(minutes(5)));
+    await dispatch(minutes(5), mailer);
+    expect(manualMails(mailer, postId)).toHaveLength(1);
+    expect((await row(postId)).status).toBe('publie');
+  });
+
+  it('refus explicite du fournisseur : rien n’est parti, le nouvel essai porte un seul ordre', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    await dispatch(minutes(2), { send: (message) => (isOrder(message, postId) ? Promise.reject(new MailError('Limite d’envoi', true, { provedNotSent: true })) : Promise.resolve()) });
+    expect(await row(postId)).toMatchObject({ status: 'en_publication', publish_lease_until: null });
+    expect(await orderStatus(postId)).toEqual([null]);
+    const mailer = new ConsoleMailer();
+    await dispatch(minutes(3), mailer);
+    expect(manualMails(mailer, postId)).toHaveLength(1);
+    expect((await attempts(postId)).map((attempt) => attempt.outcome)).toEqual(['not_created', 'published']);
+    expect((await row(postId)).status).toBe('publie');
+  });
+
+  it('une erreur inattendue du client d’e-mail vaut une issue inconnue', async () => {
+    const s = await scene();
+    const postId = await createPost(db, s.workspaceId, s.accountId, { status: 'valide', scheduled_at: NOON });
+    await runPublicationTick(s.deps(minutes(1)));
+    await dispatch(minutes(2), { send: (message) => (isOrder(message, postId) ? Promise.reject(new Error('Socket fermé')) : Promise.resolve()) });
+    expect(await orderStatus(postId)).toEqual(['unknown']);
+    expect((await row(postId)).status).toBe('erreur');
   });
 });
 

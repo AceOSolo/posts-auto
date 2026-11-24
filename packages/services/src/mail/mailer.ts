@@ -22,9 +22,16 @@ export class MailError extends Error {
   override readonly name = 'MailError';
   /** Échec passager (réseau, limite, indisponibilité) : un nouvel essai a du sens. */
   readonly retryable: boolean;
-  constructor(message: string, retryable: boolean) {
+  /**
+   * Le fournisseur a dit qu'il n'a pas pris le message en charge. Sans cette preuve (réseau coupé,
+   * réponse perdue, panne du fournisseur), le message est peut-être parti : un ordre de publication
+   * n'est alors jamais renvoyé seul.
+   */
+  readonly provedNotSent: boolean;
+  constructor(message: string, retryable: boolean, options: { readonly provedNotSent?: boolean } = {}) {
     super(message);
     this.retryable = retryable;
+    this.provedNotSent = options.provedNotSent ?? !retryable;
   }
 }
 
@@ -69,7 +76,8 @@ export class BrevoMailer implements Mailer {
     }
     if (!response.ok) {
       const detail = ((await response.json().catch(() => null)) as { message?: string } | null)?.message ?? `HTTP ${response.status}`;
-      throw new MailError(`Brevo a refusé l’envoi : ${detail}`, response.status === 429 || response.status >= 500);
+      // 4xx, dont la limite d'envoi (429) : Brevo a refusé le message. 5xx : l'issue n'est pas connue.
+      throw new MailError(`Brevo a refusé l’envoi : ${detail}`, response.status === 429 || response.status >= 500, { provedNotSent: response.status < 500 });
     }
   }
 }

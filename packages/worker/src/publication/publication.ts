@@ -250,7 +250,7 @@ async function recoverInterruptedSends(deps: PublicationDeps, now: Date, report:
   await asSystem(deps.db, async (trx) => {
     const stale = await trx
       .selectFrom('posts')
-      .select(['id', 'workspace_id', 'account_id', 'status'])
+      .select(['id', 'workspace_id', 'account_id', 'status', 'published_manually'])
       .where('status', '=', 'en_publication')
       .where('publish_lease_until', '<', now)
       .forUpdate()
@@ -266,6 +266,12 @@ async function recoverInterruptedSends(deps: PublicationDeps, now: Date, report:
       if (running.numUpdatedRows === 0n) {
         // Verrou expiré sans tentative en cours : rien n'est parti, on remet le post en file.
         await trx.updateTable('posts').set({ publish_lease_until: null, next_publish_attempt_at: now }).where('id', '=', post.id).execute();
+        continue;
+      }
+      // PUB-09 : le processus s'est arrêté pendant l'envoi de l'ordre : il est peut-être parti.
+      if (post.published_manually) {
+        await markManualOrderUncertain(trx, post, now);
+        report.uncertain.push(post.id);
         continue;
       }
       await transition(trx, post, { type: 'markFailed', message: INTERRUPTED_MESSAGE }, now, {
@@ -508,6 +514,105 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
 }
 
 const MANUAL_EMAIL_FAILED = 'L’e-mail de publication n’a pas pu être envoyé : le post n’est pas parti. Utilisez « Réessayer la publication ».';
+export const MANUAL_ORDER_UNCERTAIN =
+  'L’e-mail « À publier maintenant » est peut-être parti, sans confirmation. S’il est dans votre messagerie, publiez le post depuis cet e-mail. Vérifiez LinkedIn, puis indiquez ici s’il est en ligne : rien ne sera renvoyé sans votre accord.';
+/** Couvre le délai maximal d'un appel au fournisseur d'e-mails (15 s), avec une large marge. */
+export const MANUAL_SEND_LEASE_MINUTES = 5;
+
+/**
+ * Z1-04 : l'intention d'envoyer l'ordre, inscrite et validée AVANT l'appel au fournisseur, comme
+ * une tentative vers LinkedIn (PUB-03). Si l'issue se perd, elle reste inscrite : l'ordre n'est
+ * pas renvoyé. Renvoie null si un envoi est déjà en cours pour ce post. Sous le verrou du post.
+ */
+export async function beginManualSend(trx: Tx, postId: string, workspaceId: string, sendId: string | null, now: Date): Promise<string | null> {
+  const running = await trx.selectFrom('publish_attempts').select('id').where('post_id', '=', postId).where('finished_at', 'is', null).executeTakeFirst();
+  if (running !== undefined) return null;
+  const last = await trx.selectFrom('publish_attempts').select((eb) => eb.fn.max('attempt').as('attempt')).where('post_id', '=', postId).executeTakeFirst();
+  const attempt = (last?.attempt ?? 0) + 1;
+  const row = await trx
+    .insertInto('publish_attempts')
+    .values({ workspace_id: workspaceId, post_id: postId, attempt, idempotency_key: `manuel:${sendId ?? postId}:${attempt}`, started_at: now })
+    .returning('id')
+    .executeTakeFirstOrThrow();
+  await trx.updateTable('posts').set({ publish_lease_until: addMinutes(now, MANUAL_SEND_LEASE_MINUTES), next_publish_attempt_at: null }).where('id', '=', postId).execute();
+  return row.id;
+}
+
+export type ManualSendOutcome =
+  | { readonly kind: 'sent' }
+  /** Le fournisseur a refusé le message : rien n'est parti, un nouvel essai est possible. */
+  | { readonly kind: 'not_sent'; readonly retry: boolean; readonly error: string }
+  /** Réponse perdue, panne : le message est peut-être parti. */
+  | { readonly kind: 'unknown'; readonly error: string };
+
+/** Enregistre l'issue de l'envoi de l'ordre et en tire le sort du post. */
+export async function finishManualSend(trx: Tx, order: { readonly notificationId: string; readonly postId: string; readonly attemptId: string }, outcome: ManualSendOutcome, now: Date): Promise<void> {
+  const post = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status']).where('id', '=', order.postId).forUpdate().executeTakeFirst();
+  const closed = await trx
+    .updateTable('publish_attempts')
+    .set({
+      finished_at: now,
+      outcome: outcome.kind === 'sent' ? 'published' : outcome.kind === 'unknown' ? 'unknown' : 'not_created',
+      ...(outcome.kind !== 'sent' && { error_code: 'email_manuel', error_message: outcome.error }),
+    })
+    .where('id', '=', order.attemptId)
+    .where('finished_at', 'is', null)
+    .executeTakeFirst();
+  // La reprise a déjà classé cet envoi comme incertain : une personne vérifie, le post n'est pas touché.
+  if (closed.numUpdatedRows === 0n || post === undefined) {
+    if (outcome.kind === 'sent') await trx.updateTable('notifications').set({ delivery_status: 'sent', sent_at: now, last_error: null }).where('id', '=', order.notificationId).execute();
+    return;
+  }
+  if (outcome.kind === 'sent') {
+    await trx.updateTable('notifications').set({ delivery_status: 'sent', sent_at: now }).where('id', '=', order.notificationId).execute();
+    await trx.updateTable('posts').set({ publish_lease_until: null }).where('id', '=', post.id).execute();
+    await settleManualPublication(trx, post.id, now);
+    return;
+  }
+  if (outcome.kind === 'unknown') {
+    if (post.status === 'en_publication') await markManualOrderUncertain(trx, post, now);
+    else await trx.updateTable('notifications').set({ delivery_status: 'unknown', last_error: outcome.error }).where('id', '=', order.notificationId).execute();
+    return;
+  }
+  await trx.updateTable('notifications').set({ delivery_status: outcome.retry ? null : 'failed', last_error: outcome.error }).where('id', '=', order.notificationId).execute();
+  await trx.updateTable('posts').set({ publish_lease_until: null }).where('id', '=', post.id).execute();
+  await settleManualPublication(trx, post.id, now);
+}
+
+/**
+ * Z1-04 : l'ordre est peut-être parti. Il n'est pas renvoyé : le post passe en issue incertaine
+ * (« Il est bien en ligne » ou republier en connaissance de cause). La personne désignée reçoit
+ * l'alerte par e-mail ; les autres la voient dans l'application.
+ */
+async function markManualOrderUncertain(trx: Tx, post: PostRef & { readonly account_id: string }, now: Date): Promise<void> {
+  const orders = await trx
+    .updateTable('notifications')
+    .set({ delivery_status: 'unknown', last_error: 'Issue de l’envoi inconnue : non renvoyé' })
+    .where('kind', '=', 'publication_manuelle')
+    .where('channel', '=', 'email')
+    .where('delivery_status', '=', 'sending')
+    .where(sql<string>`payload ->> 'postId'`, '=', post.id)
+    .returning('user_id')
+    .execute();
+  await transition(trx, post, { type: 'markFailed', message: MANUAL_ORDER_UNCERTAIN }, now, {
+    publish_lease_until: null,
+    next_publish_attempt_at: null,
+    publish_resume_until: null,
+    last_error: MANUAL_ORDER_UNCERTAIN,
+  });
+  const everyone = await alertRecipients(trx, post.workspace_id, post.account_id);
+  const designated = orders[0]?.user_id ?? (await manualPublisher(trx, post.workspace_id, post.account_id)).publisherId;
+  const payload = { postId: post.id, message: MANUAL_ORDER_UNCERTAIN, uncertain: true };
+  await notify(trx, designated === null ? everyone : [designated], post.workspace_id, 'publication_erreur', payload, ['email', 'in_app']);
+  const others = designated === null ? [] : everyone.filter((id) => id !== designated);
+  if (others.length > 0) {
+    await trx
+      .insertInto('notifications')
+      .values(others.map((userId) => ({ user_id: userId, workspace_id: post.workspace_id, kind: 'publication_erreur', channel: 'in_app', payload: JSON.stringify(payload) })))
+      .execute();
+  }
+  await audit(trx, post.workspace_id, 'post.publication_incertaine', post.id, { cause: 'email_manuel' }, now);
+}
 
 /**
  * PUB-09 : le sort de l'e-mail décide du sort du post. Un seul e-mail reçu suffit ; tant qu'un
@@ -534,7 +639,7 @@ export async function settleManualPublication(trx: Tx, postId: string, now: Date
     await transition(trx, post, { type: 'markPublished' }, now, { published_at: now, last_error: null });
     return;
   }
-  if (mails.some((mail) => mail.delivery_status === null)) return;
+  if (mails.some((mail) => mail.delivery_status === null || mail.delivery_status === 'sending')) return;
   await transition(trx, post, { type: 'markFailed', message: MANUAL_EMAIL_FAILED }, now, { last_error: MANUAL_EMAIL_FAILED });
   const recipients = await alertRecipients(trx, post.workspace_id, post.account_id);
   await notify(trx, recipients, post.workspace_id, 'publication_erreur', { postId: post.id, message: MANUAL_EMAIL_FAILED, uncertain: false }, ['email', 'in_app']);
@@ -549,8 +654,9 @@ export type ManualEmailGate =
 /**
  * PUB-09 : juste avant l'envoi de l'e-mail, sous le verrou du post, la règle unique de départ
  * s'applique comme juste avant un appel à LinkedIn. Après une déconnexion, une pause, un refus ou
- * la fin de l'événement, rien ne part et le post ne devient pas « publié ». Le verrou reste tenu
- * par l'appelant jusqu'à la fin de sa transaction, envoi compris.
+ * la fin de l'événement, rien ne part et le post ne devient pas « publié ». L'appelant inscrit
+ * l'intention d'envoi dans cette même transaction (`beginManualSend`) : une fois validée, un refus
+ * trouve un envoi en cours.
  */
 export async function holdManualEmail(trx: Tx, postId: string, sendId: string | null, isRetry: boolean, now: Date): Promise<ManualEmailGate> {
   const post = await trx
