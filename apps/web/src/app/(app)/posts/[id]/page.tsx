@@ -258,6 +258,7 @@ export default async function PostPage({
         <aside id="decision" className={styles.side} aria-label="Décision">
           <div className={styles.when}>
             <p className="departure">{post.departure}</p>
+            {post.waitingFor !== null && <p>{post.waitingFor.length > 0 ? <>En attente de : <strong>{post.waitingFor.join(', ')}</strong></> : 'Personne n’est encore désigné pour valider ce compte.'}</p>}
             {post.actions.canReschedule && <Link href={dateOpen ? `/posts/${post.id}#decision` : `/posts/${post.id}?action=date#decision`}>{dateOpen ? 'Fermer' : 'Changer'}</Link>}
           </div>
           {dateOpen && (

@@ -9,14 +9,15 @@ export const STEP_COOKIE_MAX_AGE = 24 * 60 * 60;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function encodeStepCookie(workspaceId: string, step: OnboardingStepKey): string {
-  return `${workspaceId}.${step}`;
+/** La marque distingue deux départs vers la même étape : la barre réapparaît pour le second. */
+export function encodeStepCookie(workspaceId: string, step: OnboardingStepKey, mark: string = Date.now().toString(36)): string {
+  return `${workspaceId}.${step}.${mark}`;
 }
 
-export function parseStepCookie(value: string | undefined): { workspaceId: string; step: OnboardingStepKey } | null {
+export function parseStepCookie(value: string | undefined): { workspaceId: string; step: OnboardingStepKey; mark: string } | null {
   if (value === undefined) return null;
-  const [workspaceId, step, ...rest] = value.split('.');
-  if (rest.length > 0 || workspaceId === undefined || !UUID.test(workspaceId)) return null;
+  const [workspaceId, step, mark = '', ...rest] = value.split('.');
+  if (rest.length > 0 || workspaceId === undefined || !UUID.test(workspaceId) || !/^[0-9a-z]{0,16}$/.test(mark)) return null;
   const key = ONBOARDING_STEP_KEYS.find((candidate) => candidate === step);
-  return key === undefined ? null : { workspaceId, step: key };
+  return key === undefined ? null : { workspaceId, step: key, mark };
 }

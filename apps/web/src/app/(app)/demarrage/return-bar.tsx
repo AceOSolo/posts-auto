@@ -29,6 +29,7 @@ export async function OnboardingReturnBar() {
   return (
     <ReturnBarView
       href={`/demarrage/${origin.workspaceId}`}
+      mark={`${origin.workspaceId}.${origin.step}.${origin.mark}`}
       done={step.done}
       label={step.done ? `${step.title} : c’est fait.` : `Démarrage · étape ${index + 1} sur ${total} : ${step.title}`}
       cta={step.done ? 'Passer à l’étape suivante' : 'Revenir aux étapes'}

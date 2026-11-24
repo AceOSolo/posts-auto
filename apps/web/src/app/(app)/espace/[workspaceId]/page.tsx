@@ -4,6 +4,8 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../../components/submit-token.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
@@ -70,6 +72,7 @@ export default async function WorkspaceSettingsPage({
             </p>
           )}
           <form action={inviteAction.bind(null, workspaceId)} className="stack">
+            <SubmitToken />
             <label htmlFor="invite-email">Adresse e-mail</label>
             <input id="invite-email" name="email" type="email" required autoComplete="off" />
             <label htmlFor="invite-nom">Nom (facultatif)</label>
@@ -83,9 +86,9 @@ export default async function WorkspaceSettingsPage({
               ))}
             </select>
             <p className="hint">La personne reçoit un lien de connexion. Pour publier sur son profil, elle le connecte elle-même ensuite.</p>
-            <button type="submit" className="primary">
+            <SubmitButton className="primary" pendingLabel="Envoi…">
               Envoyer l’invitation
-            </button>
+            </SubmitButton>
           </form>
           {members.length > 1 && (
             <p>
@@ -110,9 +113,10 @@ export default async function WorkspaceSettingsPage({
                 </p>
                 {canManage && member.invitationPending && (
                   <form action={resendInvitationAction.bind(null, workspaceId, member.userId)}>
-                    <button type="submit" className="link">
+                    <SubmitToken />
+                    <SubmitButton className="link" pendingLabel="Envoi…">
                       Renvoyer l’invitation
-                    </button>
+                    </SubmitButton>
                   </form>
                 )}
               </div>

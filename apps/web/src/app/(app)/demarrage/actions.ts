@@ -10,14 +10,18 @@ import {
   ONBOARDING_STEP_KEYS,
   type OnboardingStepKey,
   RefusedError,
+  SUBMIT_TOKEN_FIELD,
   applySuggestedSlots,
+  assignValidator,
   cleanAnswers,
   discardEditorialDraft,
   launchFirstGeneration,
+  inviteValidator,
   prepareEditorialDraft,
   saveCompanyInfo,
   setOnboardingClosed,
   startEmptyDraft,
+  submissionToken,
   updateDraftField,
   validateAccountsMyself,
   validateEditorialDraft,
@@ -27,8 +31,9 @@ import { revalidatePath } from 'next/cache';
 import { cookies } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
 import { database, model, usdToEur } from '../../../server/context.ts';
+import { sendInvitation } from '../../../server/invitations.ts';
 import { requireUserId } from '../../../server/session.ts';
-import { STEP_COOKIE, STEP_COOKIE_MAX_AGE, encodeStepCookie } from './step-cookie.ts';
+import { STEP_COOKIE, STEP_COOKIE_MAX_AGE, encodeStepCookie, parseStepCookie } from './step-cookie.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -59,13 +64,19 @@ async function rememberStep(workspaceId: string, step: OnboardingStepKey): Promi
   });
 }
 
+/** X2-07 : la personne est revenue aux étapes, ce détour-là est clos. Un nouveau départ n'est pas touché. */
+export async function forgetStepAction(mark: string): Promise<void> {
+  const jar = await cookies();
+  const current = parseStepCookie(jar.get(STEP_COOKIE)?.value);
+  if (current !== null && `${current.workspaceId}.${current.step}.${current.mark}` === mark) jar.delete(STEP_COOKIE);
+}
+
 /** Pages où une étape se poursuit ; la cible vient d'une liste fermée, jamais d'une adresse reçue. */
 function stepTarget(workspaceId: string, target: string): string | null {
   const fixed: Record<string, string> = {
     profil: `/comptes/${workspaceId}/connecter`,
     comptes: `/comptes/${workspaceId}`,
     ligne: `/ligne/${workspaceId}?proposer=1#proposer`,
-    validateurs: `/comptes/${workspaceId}`,
     charte: `/visuels/${workspaceId}#proposer-charte`,
     import: `/planning/${workspaceId}/import?depuis=demarrage`,
     redaction: `/planning/${workspaceId}/redactions`,
@@ -197,6 +208,25 @@ export async function validateMyselfAction(workspaceId: string): Promise<void> {
   await run(workspaceId, `/demarrage/${workspaceId}`, async (userId, now) => {
     await validateAccountsMyself(database(), userId, workspaceId, now);
     return 'validateur-designe';
+  });
+}
+
+/** X2-04, étape 4 : un membre de l'espace valide les comptes qui n'ont personne. */
+export async function assignValidatorAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, `/demarrage/${workspaceId}`, async (userId, now) => {
+    const memberId = String(form.get('membre') ?? '');
+    if (!UUID.test(memberId)) throw new RefusedError('delegue_hors_espace', 'Choisissez une personne de l’espace.');
+    await assignValidator(database(), userId, workspaceId, memberId, now);
+    return 'validateur-choisi';
+  });
+}
+
+/** X2-04, étape 4 : invite la personne qui décide et la nomme validatrice, en une action. */
+export async function inviteValidatorAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, `/demarrage/${workspaceId}`, async (userId, now) => {
+    const invited = await inviteValidator(database(), userId, workspaceId, { email: String(form.get('email') ?? ''), fullName: String(form.get('nom') ?? ''), submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) }, now);
+    if (!invited.repeated) await sendInvitation(userId, workspaceId, invited.email, 'contributor', now, 'valider');
+    return 'validateur-invite';
   });
 }
 

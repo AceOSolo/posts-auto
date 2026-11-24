@@ -15,7 +15,8 @@ const STEPS: Record<OnboardingStepKey, { title: string; text: string; cta: strin
  */
 export function NextStep({ onboarding, always = false }: { onboarding: Onboarding; always?: boolean }) {
   if (onboarding.current === null || (onboarding.closed && !always)) return null;
-  const step = STEPS[onboarding.current];
+  // X2-05 : sur l'espace d'un client, le compte à connecter est le sien.
+  const step = onboarding.current === 'comptes' && onboarding.agencyClient ? { title: 'Invitez votre client à connecter son compte', text: 'Ses posts partiront sur son profil, après sa validation.', cta: 'Inviter mon client' } : STEPS[onboarding.current];
   return (
     <section className="card next-step no-print" aria-labelledby="prochaine-etape">
       <div>

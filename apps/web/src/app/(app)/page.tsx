@@ -1,5 +1,5 @@
 import type { PostStatus } from '@posts-auto/core';
-import { type PostCard, type PublishedPost, hasConnectedProfile, listMyPosts, listMyPublishedPosts, listMyWorkspaces, pendingOnboardings } from '@posts-auto/services';
+import { type PostCard, type PublishedPost, hasConnectedProfile, listMyPosts, listMyPublishedPosts, listMyWorkspaces, pendingOnboardings, shouldOfferProfile } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
@@ -120,6 +120,9 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
   const piloted = workspaces.filter((workspace) => workspace.role !== 'viewer');
   const rememberedId = (await cookies()).get('rostra_espace')?.value;
   const firstWorkspace = piloted.find((workspace) => workspace.id === rememberedId) ?? piloted[0];
+  // X2-03, X2-05 : ni le validateur d'une page, ni l'agence sur l'espace de son client.
+  const offerProfile = !connected && firstWorkspace !== undefined && (await shouldOfferProfile(database(), userId, firstWorkspace.id));
+  const pilots = firstWorkspace?.role === 'admin' || firstWorkspace?.role === 'editor';
   // Plusieurs clients dans la file : leur nom sur chaque post, et un filtre. Un seul : rien ne change.
   const clients = [...new Map(allPosts.map((post) => [post.workspaceId, post.workspaceName])).entries()].map(([id, name]) => ({ id, name, toValidate: allPosts.filter((post) => post.workspaceId === id && post.status === 'a_valider').length })).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
   const severalClients = clients.length > 1;
@@ -158,10 +161,10 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
         </p>
       ))}
       {/* Pendant le démarrage, son encart suffit : une seule chose à faire à la fois. */}
-      {!connected && firstWorkspace && onboardings.length === 0 && (
+      {!connected && firstWorkspace && onboardings.length === 0 && (pilots || offerProfile) && (
         <p className="card">
           {/* La com' pilote : son profil personnel reste une option, pas sa première tâche. */}
-          {firstWorkspace.role === 'admin' || firstWorkspace.role === 'editor' ? (
+          {pilots ? (
             <>
               {piloted.length > 1 ? (
                 <>
@@ -171,8 +174,13 @@ export default async function MyPostsPage({ searchParams }: { searchParams: Prom
                 <>
                   Vous pilotez la communication de {firstWorkspace.name} depuis le <Link href={`/planning/${firstWorkspace.id}`}>planning</Link>.
                 </>
-              )}{' '}
-              Pour publier aussi en votre nom, <Link href={`/comptes/${firstWorkspace.id}/connecter`}>connectez votre profil LinkedIn</Link>.
+              )}
+              {offerProfile && (
+                <>
+                  {' '}
+                  Pour publier aussi en votre nom, <Link href={`/comptes/${firstWorkspace.id}/connecter`}>connectez votre profil LinkedIn</Link>.
+                </>
+              )}
             </>
           ) : (
             <>
