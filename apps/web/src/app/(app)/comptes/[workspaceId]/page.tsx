@@ -33,6 +33,7 @@ function accountState(account: AccountSummary): { text: string; tone: 'stateOk' 
     return { text: 'Connexion à renouveler : les posts de ce compte ne partiront pas.', tone: 'stateError' };
   }
   if (account.status === 'paused') return { text: 'Compte arrêté : rien n’est rédigé ni publié, et il n’est plus facturé à partir du mois suivant.', tone: 'stateWarning' };
+  if (!account.hasValidator) return { text: 'Personne ne valide ce compte : ses posts ne partiront pas. Choisissez qui les valide.', tone: 'stateError' };
   if (account.status === 'expiring') {
     return { text: `La connexion expire le ${dateFormat.format(account.connectionExpiresAt)} : reconnectez ce compte pour que ses posts continuent de partir.`, tone: 'stateWarning' };
   }
@@ -199,7 +200,7 @@ export default async function AccountsPage({
                 ) : (
                   mainAction === 'fiche' && ficheLink
                 )}
-                <details className={styles.options}>
+                <details className={styles.options} open={!account.hasValidator && canManage}>
                   <summary>Options</summary>
                   <div className={styles.optionsBody}>
                     <p className="muted">
@@ -239,7 +240,7 @@ export default async function AccountsPage({
                     {canManage && (
                       <form action={delegatesAction.bind(null, workspaceId, account.id)} className="stack">
                         <fieldset>
-                          <legend>Peuvent valider à la place du titulaire</legend>
+                          <legend>{account.holderUserId === null ? 'Peuvent valider les posts de ce compte' : 'Peuvent valider à la place du titulaire'}</legend>
                           {members
                             .filter((member) => member.userId !== account.holderUserId && member.role !== 'viewer')
                             .map((member) => (

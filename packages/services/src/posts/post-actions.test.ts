@@ -350,7 +350,7 @@ describe('correction du texte (révisions, RÈG-07)', () => {
   it('le titulaire corrige un post validé : nouvelle révision, le post reste validé', async () => {
     const postId = await newPost({ status: 'valide' });
     const outcome = await editPostText(db, people.holder, postId, 'Texte corrigé.', NOW);
-    expect(outcome).toEqual({ revision: 2, status: 'valide', hasBlockingMarkers: false });
+    expect(outcome).toEqual({ revision: 2, status: 'valide', hasBlockingMarkers: false, visualNeedsReview: false });
     const current = await asSystem(db, (trx) =>
       trx
         .selectFrom('posts as p')
@@ -559,9 +559,10 @@ describe('la décision du titulaire l’emporte tant que le post n’est pas par
     expect((await row(postId)).status).toBe('en_publication');
   });
 
-  it('e-mail de publication manuelle déjà parti : même message', async () => {
+  it('e-mail de publication manuelle encore en file : rien n’est parti, le refus l’emporte (X1-01)', async () => {
     const postId = await newPost({ status: 'en_publication', scheduled_at: justPassed(), published_manually: true, next_publish_attempt_at: null });
-    await expect(decidePost(db, people.holder, postId, refusal, NOW)).rejects.toMatchObject({ code: 'envoi_en_cours' });
+    expect(await decidePost(db, people.holder, postId, refusal, NOW)).toMatchObject({ status: 'refuse', overrodeValidation: true });
+    expect(await row(postId)).toMatchObject({ status: 'refuse', published_manually: false });
   });
 
   it('post publié : plus aucune décision possible', async () => {

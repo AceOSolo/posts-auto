@@ -32,6 +32,7 @@ export * from './posts/post-media.ts';
 export * from './posts/content-stamp.ts';
 export * from './posts/revalidation.ts';
 export { validationStaleSql } from './posts/slot-recovery.ts';
+export * from './posts/visual-review.ts';
 export * from './posts/mentions.ts';
 export * from './posts/post-queries.ts';
 export * from './posts/rework-notice.ts';

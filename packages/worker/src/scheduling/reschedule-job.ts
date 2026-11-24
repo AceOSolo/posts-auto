@@ -16,7 +16,7 @@ import {
 } from '@posts-auto/core';
 import { type Database, asSystem, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
 import { workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
-import { deciders, notify } from '../notifications/recipients.ts';
+import { decidersOrManagers, notify } from '../notifications/recipients.ts';
 
 export const MISSED_SLOT_GRACE_MINUTES = 60;
 const BATCH = 100;
@@ -130,14 +130,16 @@ export async function runRescheduleTick(deps: RescheduleDeps): Promise<Reschedul
           .insertInto('post_status_history')
           .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: 'a_valider', to_status: 'a_valider', actor_kind: 'system', reason, at: now })
           .execute();
-        // Changement de semaine : l'e-mail s'ajoute à la notification de l'application.
+        // Changement de semaine : l'e-mail s'ajoute à la notification de l'application. Sans personne
+        // pour décider, les administrateurs sont prévenus par e-mail dès le premier report.
+        const moved = await decidersOrManagers(trx, post.workspace_id, post.account_id);
         await notify(
           trx,
-          await deciders(trx, post.account_id),
+          moved.userIds,
           post.workspace_id,
           'post_replanifie',
-          { postId: post.id, accountName: post.display_name, from: post.scheduled_at.toISOString(), to: decision.at.toISOString(), movedToAnotherWeek: decision.movedToAnotherWeek },
-          decision.movedToAnotherWeek ? ['email', 'in_app'] : ['in_app'],
+          { postId: post.id, accountName: post.display_name, from: post.scheduled_at.toISOString(), to: decision.at.toISOString(), movedToAnotherWeek: decision.movedToAnotherWeek, ...moved.extra },
+          decision.movedToAnotherWeek || moved.extra.noDecider === true ? ['email', 'in_app'] : ['in_app'],
         );
         report.moved.push(post.id);
         continue;
@@ -150,14 +152,8 @@ export async function runRescheduleTick(deps: RescheduleDeps): Promise<Reschedul
         .insertInto('post_status_history')
         .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: result.change.from, to_status: result.change.to, actor_kind: 'system', reason: result.change.reason, at: now })
         .execute();
-      await notify(
-        trx,
-        await deciders(trx, post.account_id),
-        post.workspace_id,
-        'post_abandonne',
-        { postId: post.id, reason: decision.reason, accountName: post.display_name },
-        ['email', 'in_app'],
-      );
+      const out = await decidersOrManagers(trx, post.workspace_id, post.account_id);
+      await notify(trx, out.userIds, post.workspace_id, 'post_abandonne', { postId: post.id, reason: decision.reason, accountName: post.display_name, ...out.extra }, ['email', 'in_app']);
       report.abandoned.push(post.id);
     }
   });

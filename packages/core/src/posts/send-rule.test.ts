@@ -16,6 +16,7 @@ const candidate = (values: Partial<SendCandidate> = {}): SendCandidate => ({
   mustPublishBy: null,
   hasBlockingMarkers: false,
   validationStale: false,
+  visualNeedsReview: false,
   block: null,
   holdsSlot: true,
   isRetry: false,
@@ -38,6 +39,11 @@ describe('la règle unique de départ', () => {
 
   it('une validation antérieure à une déconnexion ne vaut plus (W1-02)', () => {
     expect(decideSend(candidate({ validationStale: true, isRetry: true, holdsSlot: false }), SLOT, ctx())).toEqual({ kind: 'revalidate', cause: 'deconnexion' });
+  });
+
+  it('une image restée sur l’ancien texte renvoie en validation, même à une relance (X2-01)', () => {
+    expect(decideSend(candidate({ visualNeedsReview: true }), SLOT, ctx())).toEqual({ kind: 'revalidate', cause: 'visuel' });
+    expect(decideSend(candidate({ visualNeedsReview: true, isRetry: true, holdsSlot: false, block: 'compte_en_pause' }), SLOT, ctx())).toEqual({ kind: 'revalidate', cause: 'visuel' });
   });
 
   it('un blocage retient le post', () => {

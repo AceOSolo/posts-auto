@@ -12,7 +12,7 @@ import { DEFAULT_WORKSPACE_CALENDAR, isoWeekBounds, localDate, toLocal } from '@
 import { type Database, asSystem } from '@posts-auto/db';
 import { workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
 import { sql } from 'kysely';
-import { deciders, notify } from './recipients.ts';
+import { deciders, decidersOrManagers, notify } from './recipients.ts';
 
 const HOUR = 3_600_000;
 export const REMINDER_THRESHOLDS_HOURS = [24, 3] as const;
@@ -59,13 +59,13 @@ export async function runValidationReminders(deps: RemindersDeps): Promise<Remin
       const due = crossed.filter((t) => !post.reminders_sent.includes(`${t}h@${slot}`));
       if (due.length === 0) continue;
       const hours = Math.min(...due); // le plus urgent seulement
-      const recipients = await deciders(trx, post.account_id);
+      const { userIds, extra } = await decidersOrManagers(trx, post.workspace_id, post.account_id);
       await notify(
         trx,
-        recipients,
+        userIds,
         post.workspace_id,
         'rappel_validation',
-        { postId: post.id, accountName: post.display_name, scheduledAt: slot, hours, timeZone: post.timezone },
+        { postId: post.id, accountName: post.display_name, scheduledAt: slot, hours, timeZone: post.timezone, ...extra },
         ['email', 'in_app'],
       );
       await trx

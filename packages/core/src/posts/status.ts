@@ -126,6 +126,8 @@ export type PostCommand =
   | { readonly type: 'overrideRefuse'; readonly reason: RefusalReason; readonly details?: string }
   /** Le titulaire demande une modification d'un post déjà validé, tant qu'il n'est pas parti. */
   | { readonly type: 'overrideRequestChanges'; readonly note: string }
+  /** Un refus fait par erreur, annulé tant que la reprise n'a pas commencé : le post est à revalider. */
+  | { readonly type: 'undoRefuse' }
   /** VAL-08 : retirer un post validé tant qu'il n'est pas parti. */
   | { readonly type: 'withdraw'; readonly reason?: string }
   /** File de publication : l'envoi à LinkedIn commence. */
@@ -179,6 +181,8 @@ export const TRANSITIONS: Readonly<Record<PostCommandType, TransitionRule>> = {
   // (`mayOverrideValidation`) : ces états ne disent pas à eux seuls que le post n'est pas parti.
   overrideRefuse: { from: ['valide', 'en_publication', 'erreur'], to: 'refuse', by: ['decider'] },
   overrideRequestChanges: { from: ['valide', 'en_publication', 'erreur'], to: 'modif', by: ['decider'] },
+  // Le service vérifie en plus que la reprise n'a pas commencé.
+  undoRefuse: { from: ['refuse'], to: 'a_valider', by: ['decider'] },
   withdraw: { from: ['valide'], to: 'a_valider', by: ['decider', 'manager', 'system'] },
   startPublishing: { from: ['valide'], to: 'en_publication', by: ['system'] },
   markPublished: { from: ['en_publication'], to: 'publie', by: ['system'] },
@@ -301,6 +305,8 @@ function reasonOf(command: PostCommand): string | null {
       return 'Nouvel essai automatique après une panne de LinkedIn';
     case 'confirmPublished':
       return 'Déclaré en ligne après vérification sur LinkedIn';
+    case 'undoRefuse':
+      return 'Refus annulé : le post attend de nouveau une décision';
     case 'requestChanges':
     case 'overrideRequestChanges':
       return command.note.trim();
@@ -399,8 +405,12 @@ export type TextEditOutcome =
  * Un post « à modifier » corrigé à la main repasse « à valider » : la personne a fait la
  * modification elle-même, y compris quand la reprise par l'IA a échoué.
  * Le droit de corriger (rôle éditeur, admin, titulaire) est vérifié en amont.
+ *
+ * `visualOutdated` : le post a un visuel tiré de l'ancien texte. La validation portait sur un
+ * ensemble texte et image qui n'existe plus : le post repasse « à valider », quel que soit
+ * l'auteur de la correction, et l'image est à refaire ou à garder expressément.
  */
-export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newTextHasMarkers = false): TextEditOutcome {
+export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newTextHasMarkers = false, visualOutdated = false): TextEditOutcome {
   if (!EDITABLE_STATUSES.has(post.status)) return { allowed: false };
 
   if (post.status === 'valide' && newTextHasMarkers) {
@@ -412,6 +422,18 @@ export function onTextEdited(post: PostSnapshot, actor: Actor, at: Date, newText
         actor,
         at,
         reason: 'Marqueur [À COMPLÉTER] ou [À VÉRIFIER] ajouté : nouvelle validation nécessaire',
+      },
+    };
+  }
+  if ((post.status === 'valide' || post.status === 'erreur') && visualOutdated) {
+    return {
+      allowed: true,
+      statusChange: {
+        from: post.status,
+        to: 'a_valider',
+        actor,
+        at,
+        reason: 'Texte corrigé : l’image reprend encore l’ancien texte, nouvelle validation nécessaire',
       },
     };
   }

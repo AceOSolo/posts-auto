@@ -62,7 +62,7 @@ export async function makeCarousel(
     trx
       .selectFrom('post_media as pm')
       .innerJoin('media_assets as m', 'm.id', 'pm.asset_id')
-      .select(['m.render_content'])
+      .select(['m.render_content', 'pm.visual_text_version_id', 'pm.visual_kept_version_id'])
       .where('pm.post_id', '=', postId)
       .where('m.kind', '=', 'rendered')
       .where('m.mime', '<>', 'application/pdf')
@@ -104,7 +104,11 @@ export async function makeCarousel(
       .values({ id: assetId, workspace_id: post.workspace_id, kind: 'rendered', storage_key: storageKey, mime: 'application/pdf', bytes: bytes.length, label: 'Carrousel', uploaded_by: userId, created_at: now })
       .execute();
     await trx.deleteFrom('post_media').where('post_id', '=', postId).execute();
-    await trx.insertInto('post_media').values({ workspace_id: post.workspace_id, post_id: postId, asset_id: assetId, position: 1, alt_text: title.slice(0, 200) }).execute();
+    // Le carrousel reprend les mots du visuel : il hérite de la version du texte dont celui-ci est tiré.
+    await trx
+      .insertInto('post_media')
+      .values({ workspace_id: post.workspace_id, post_id: postId, asset_id: assetId, position: 1, alt_text: title.slice(0, 200), visual_text_version_id: visual?.visual_text_version_id ?? null, visual_kept_version_id: visual?.visual_kept_version_id ?? null })
+      .execute();
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', post.workspace_id).executeTakeFirstOrThrow();
     await trx
       .insertInto('audit_log')

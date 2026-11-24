@@ -84,7 +84,7 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
       .selectFrom('visual_tasks as t')
       .innerJoin('posts as p', 'p.id', 't.post_id')
       .innerJoin('post_versions as v', 'v.id', 'p.current_version_id')
-      .select(['t.instruction', 't.photo_mode', 't.attempts', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.source_note', 'v.body'])
+      .select(['t.instruction', 't.photo_mode', 't.attempts', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.source_note', 'p.current_version_id', 'v.body'])
       .where('t.post_id', '=', postId)
       .executeTakeFirst(),
   );
@@ -124,7 +124,8 @@ async function processTask(deps: VisualJobDeps, postId: string, clock: () => Dat
         await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
         return false;
       }
-      await storeVisual(trx, prepared, { workspaceId: task.workspace_id, accountId: task.account_id, postId, runId: null, usdToEur: deps.usdToEur ?? 0.86, replacesAssetId: previous?.assetId ?? null }, clock());
+      // Le texte a pu changer pendant la préparation : l'image reste liée à celui qu'elle reprend.
+      await storeVisual(trx, prepared, { workspaceId: task.workspace_id, accountId: task.account_id, postId, runId: null, usdToEur: deps.usdToEur ?? 0.86, replacesAssetId: previous?.assetId ?? null, textVersionId: task.current_version_id }, clock());
       await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
       // Personne n'a encore vu ce visuel : un post validé ne part pas sans nouvelle validation,
       // et le titulaire le sait même s'il a quitté la page.

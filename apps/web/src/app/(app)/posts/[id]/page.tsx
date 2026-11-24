@@ -35,6 +35,7 @@ import {
   mentionAction,
   setFirstCommentAction,
   setManualUrlAction,
+  undoRefusalAction,
   validateAction,
   withdrawAction,
 } from '../actions.ts';
@@ -162,7 +163,14 @@ export default async function PostPage({
 
   // « Plus d'options » s'ouvre seul quand une de ses parties demande de l'attention ou vient de servir.
   const showVisual = visual !== null || task !== null || post.actions.canRedoVisual;
-  const visualOpen = task?.status === 'pending' || task?.status === 'failed' || (visual?.visual?.issues.length ?? 0) > 0 || messageCode.startsWith('visuel') || messageCode.startsWith('carrousel');
+  // L'image à revoir : celui qui décide le voit au-dessus de sa décision, les autres dans « Visuel ».
+  const visualReview = post.status === 'a_valider' && can.has('validate') ? post.visualReview : null;
+  const visualOpen =
+    task?.status === 'pending' ||
+    task?.status === 'failed' ||
+    (visualReview === null && ((visual?.visual?.issues.length ?? 0) > 0 || (post.status === 'a_valider' && post.visualReview !== null))) ||
+    messageCode.startsWith('visuel') ||
+    messageCode.startsWith('carrousel');
   const assistOpen = hooks.length > 0 || messageCode.startsWith('accroche');
   const photosOpen = messageCode.startsWith('photo');
   const commentOpen = post.firstCommentStatus === 'failed' || post.firstCommentHasMarkers || messageCode.startsWith('commentaire');
@@ -308,9 +316,44 @@ export default async function PostPage({
             </GuardedForm>
           )}
 
+          {visualReview !== null && (
+            <div id="image-a-revoir" className={styles.visualCheck} role="alert">
+              <p>
+                <strong>{visualReview.textChanged ? 'L’image reprend encore l’ancien texte.' : 'L’image a un défaut à vérifier.'}</strong>
+              </p>
+              {visualReview.issues.length > 0 && (
+                <ul>
+                  {visualReview.issues.map((issue) => (
+                    <li key={issue}>{issue}</li>
+                  ))}
+                </ul>
+              )}
+              {task?.status === 'pending' ? (
+                <p>Nouveau visuel en préparation : la validation sera possible dès qu’il sera prêt.</p>
+              ) : (
+                <>
+                  {post.actions.canRedoVisual && aiPause === null && (
+                    <GuardedForm action={redoVisualAction.bind(null, post.id)}>
+                      {shown}
+                      <input type="hidden" name="photo" value="keep" />
+                      <SubmitButton className="primary" pendingLabel="Envoi de la demande…">
+                        Refaire le visuel
+                      </SubmitButton>
+                    </GuardedForm>
+                  )}
+                  <form action={validateAction.bind(null, post.id)}>
+                    {shown}
+                    <input type="hidden" name="garder-visuel" value="oui" />
+                    <SubmitOnce>Garder cette image et valider</SubmitOnce>
+                  </form>
+                </>
+              )}
+            </div>
+          )}
+
           {(can.has('validate') || canModify || can.has('refuse')) && (
             <div className={`${decision.bar} ${decision.stacked}`}>
-              {can.has('validate') && (
+              {can.has('validate') && visualReview === null && (
                 <form action={validateAction.bind(null, post.id)}>
                   <input type="hidden" name="contenu" value={post.contentStamp} />
                   <SubmitOnce
@@ -380,6 +423,13 @@ export default async function PostPage({
                 Annuler
               </Link>
             </div>
+          )}
+
+          {/* Un refus fait par erreur se rattrape tant que la reprise n'a pas commencé. */}
+          {post.canUndoRefusal && (
+            <form action={undoRefusalAction.bind(null, post.id)}>
+              <SubmitOnce className="primary">Annuler ce refus</SubmitOnce>
+            </form>
           )}
 
           {post.uncertain && can.has('confirmPublished') && (

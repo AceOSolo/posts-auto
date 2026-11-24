@@ -31,6 +31,7 @@ const SAMPLE_COMMANDS: Record<PostCommand['type'], PostCommand> = {
   refuse: { type: 'refuse', reason: 'deja_traite' },
   overrideRefuse: { type: 'overrideRefuse', reason: 'sujet_sensible' },
   overrideRequestChanges: { type: 'overrideRequestChanges', note: 'Retirer le chiffre' },
+  undoRefuse: { type: 'undoRefuse' },
   withdraw: { type: 'withdraw' },
   startPublishing: { type: 'startPublishing' },
   markPublished: { type: 'markPublished' },

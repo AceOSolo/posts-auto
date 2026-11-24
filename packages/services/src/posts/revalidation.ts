@@ -8,13 +8,26 @@ import type { Tx } from '@posts-auto/db';
 import { RefusedError } from '../errors.ts';
 import { recoverSlot } from './slot-recovery.ts';
 
-export type RevalidationCause = 'marqueur' | 'modification' | 'visuel' | 'deconnexion';
+export type RevalidationCause = 'marqueur' | 'modification' | 'visuel' | 'visuel_ancien' | 'deconnexion';
 
 export interface RevalidatedPost {
   readonly id: string;
   readonly workspace_id: string;
   readonly account_id: string;
   readonly status: PostStatus;
+}
+
+/** Administrateurs de l'espace et propriétaires de l'organisation. */
+export async function workspaceManagers(trx: Tx, workspaceId: string): Promise<string[]> {
+  const admins = await trx.selectFrom('workspace_members').select('user_id').where('workspace_id', '=', workspaceId).where('role', '=', 'admin').execute();
+  const owners = await trx
+    .selectFrom('org_members as o')
+    .innerJoin('workspaces as w', 'w.org_id', 'o.org_id')
+    .select('o.user_id')
+    .where('w.id', '=', workspaceId)
+    .where('o.role', '=', 'owner')
+    .execute();
+  return [...new Set([...admins, ...owners].map((row) => row.user_id))];
 }
 
 /** Renvoie false si le statut du post ne permet pas ce retour. */
@@ -31,7 +44,7 @@ export async function sendBackToValidation(
   if (!result.ok) return false;
   await trx
     .updateTable('posts')
-    .set({ status: result.status, reminders_sent: [], next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null })
+    .set({ status: result.status, reminders_sent: [], next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null, published_manually: false, manual_send_id: null })
     .where('id', '=', post.id)
     .execute();
   await trx
@@ -39,11 +52,13 @@ export async function sendBackToValidation(
     .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: post.status, to_status: result.status, actor_kind: 'system', reason, at: now })
     .execute();
 
-  const account = await trx.selectFrom('social_accounts').select(['holder_user_id', 'display_name']).where('id', '=', post.account_id).executeTakeFirst();
-  const delegates = await trx.selectFrom('account_delegates').select('user_id').where('account_id', '=', post.account_id).execute();
-  const recipients = [...new Set([account?.holder_user_id, ...delegates.map((d) => d.user_id)])].filter((id): id is string => typeof id === 'string' && id !== options.exceptUserId);
+  const { name, userIds } = await decidersOf(trx, post.account_id);
+  // Personne ne décide de ce compte : les administrateurs savent qu'un post attend.
+  const noDecider = userIds.length === 0;
+  const targets = noDecider ? await workspaceManagers(trx, post.workspace_id) : userIds;
+  const recipients = targets.filter((id) => id !== options.exceptUserId);
   if (recipients.length > 0) {
-    const payload = JSON.stringify({ postId: post.id, accountName: account?.display_name ?? null, cause });
+    const payload = JSON.stringify({ postId: post.id, accountName: name, cause, ...(noDecider && { noDecider: true, workspaceId: post.workspace_id }) });
     await trx
       .insertInto('notifications')
       .values(recipients.flatMap((userId) => (['email', 'in_app'] as const).map((channel) => ({ user_id: userId, workspace_id: post.workspace_id, kind: 'post_a_revalider', channel, payload }))))
@@ -86,18 +101,20 @@ export async function sendFailedPostBackToValidation(
     const stopReason = options.stopReason ?? (error.code === 'evenement_passe' ? 'evenement_passe' : 'plus_de_creneau');
     const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, { type: 'stopRetry', reason: stopReason, details: reason }, { kind: 'system' }, now);
     if (!result.ok) throw error;
-    await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null }).where('id', '=', post.id).execute();
+    await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null, published_manually: false, manual_send_id: null }).where('id', '=', post.id).execute();
     await trx
       .insertInto('post_status_history')
       .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: post.status, to_status: result.status, actor_kind: 'system', reason: result.change.reason, at: now })
       .execute();
     // Tout le monde est prévenu, l'auteur du geste compris : il ne s'attend pas à cette sortie.
     const { name, userIds } = await decidersOf(trx, post.account_id);
-    if (userIds.length > 0) {
-      const payload = JSON.stringify({ postId: post.id, reason: stopReason, accountName: name, validated: true });
+    const noDecider = userIds.length === 0;
+    const recipients = noDecider ? await workspaceManagers(trx, post.workspace_id) : userIds;
+    if (recipients.length > 0) {
+      const payload = JSON.stringify({ postId: post.id, reason: stopReason, accountName: name, validated: true, ...(noDecider && { noDecider: true, workspaceId: post.workspace_id }) });
       await trx
         .insertInto('notifications')
-        .values(userIds.flatMap((userId) => (['email', 'in_app'] as const).map((channel) => ({ user_id: userId, workspace_id: post.workspace_id, kind: 'post_abandonne', channel, payload }))))
+        .values(recipients.flatMap((userId) => (['email', 'in_app'] as const).map((channel) => ({ user_id: userId, workspace_id: post.workspace_id, kind: 'post_abandonne', channel, payload }))))
         .execute();
     }
     return 'abandonne';

@@ -11,7 +11,7 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { MailError, type MailMessage, type Mailer, createApprovalLink, monthlyReportData, notificationMail, parisMonth, renderMonthlyReportPdf, statsVisibleAccounts, workspaceRole } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
-import { settleManualPublication } from '../publication/publication.ts';
+import { holdManualEmail, settleManualPublication, withdrawManualNotice } from '../publication/publication.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_DELIVERY_ATTEMPTS = 5;
@@ -86,6 +86,22 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
       // L'espace de la notification sert aux liens (ex. page des comptes pour reconnecter, REC-09).
       const payload: Record<string, unknown> = { ...((row.payload ?? {}) as Record<string, unknown>), ...(row.workspace_id ? { workspaceId: row.workspace_id } : {}) };
       const manualPostId = row.kind === 'publication_manuelle' && typeof payload['postId'] === 'string' && UUID.test(payload['postId']) ? payload['postId'] : null;
+      // PUB-09 : dernier contrôle avant l'envoi, sous le verrou du post, gardé jusqu'à la fin de
+      // cette transaction : un refus attend l'envoi, ou l'emporte s'il arrive avant. L'e-mail porte
+      // le contenu relu ici, jamais une copie plus ancienne.
+      if (manualPostId !== null) {
+        const sendId = typeof payload['sendId'] === 'string' ? payload['sendId'] : null;
+        const gate = await holdManualEmail(trx, manualPostId, sendId, row.delivery_attempts > 0, now);
+        if (gate.kind === 'cancelled') {
+          await trx.updateTable('notifications').set({ delivery_status: 'skipped', last_error: gate.reason }).where('id', '=', row.id).execute();
+          await withdrawManualNotice(trx, manualPostId, sendId);
+          report.skipped.push(row.id);
+          return true;
+        }
+        payload['body'] = gate.body;
+        payload['firstComment'] = gate.firstComment;
+        payload['images'] = gate.images;
+      }
       // VAL-06 : lien « Valider maintenant » créé à l'envoi (le jeton n'existe en clair que dans l'e-mail).
       // Un rappel n'a plus d'objet si le post a été décidé ou déplacé depuis : il est écarté.
       let outdated = false;
@@ -93,7 +109,8 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
         const post = await trx.selectFrom('posts').select(['status', 'scheduled_at']).where('id', '=', payload['postId']).executeTakeFirst();
         const slot = payload['scheduledAt'];
         outdated = post?.status !== 'a_valider' || (typeof slot === 'string' && post.scheduled_at.getTime() !== new Date(slot).getTime());
-        if (!outdated) {
+        // Un administrateur alerté faute de validateur ne valide pas : pas de lien de validation.
+        if (!outdated && payload['noDecider'] !== true) {
           const token = await createApprovalLink(deps.db, payload['postId'], row.user_id, now);
           payload['approvalUrl'] = `${deps.appUrl}/valider/${token}`;
         }

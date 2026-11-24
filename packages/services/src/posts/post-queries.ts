@@ -13,6 +13,7 @@ import {
   findBlockingMarkers,
   hasBlockingMarkers,
   type MarkerSpan,
+  mayOverrideValidation,
   readableReason,
 } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
@@ -24,8 +25,10 @@ import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { VisualTaskState } from '../visuals/visual-requests.ts';
 import { assertContentUnchanged, contentStamp } from './content-stamp.ts';
 import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
+import { reworkHasStarted } from './post-actions.ts';
 import { editablePost } from './post-media.ts';
 import { reworkNotice } from './rework-notice.ts';
+import { type VisualReview, visualReviewOf } from './visual-review.ts';
 
 export interface PostMedia {
   readonly assetId: string;
@@ -38,6 +41,10 @@ export interface PostMedia {
   readonly isDocument: boolean;
   /** Visuel rendu à partir d'un modèle : ce qu'il faut savoir pour le relire (VIS-11, VIS-13). */
   readonly visual: VisualInfo | null;
+  /** Version du texte dont l'image est tirée. */
+  readonly textVersionId: string | null;
+  /** Version du texte pour laquelle une personne qui décide a gardé l'image. */
+  readonly keptVersionId: string | null;
 }
 
 export interface VisualInfo {
@@ -95,6 +102,8 @@ export interface PostCard {
   readonly contentStamp: string;
   /** Ce qui retient le post (compte, espace, abonnement), s'il y a lieu. */
   readonly publicationBlock: PublicationBlock | null;
+  /** L'image est à refaire ou à garder avant de valider ; null : rien à revoir. */
+  readonly visualReview: VisualReview | null;
 }
 
 /** Statuts montrés dans « Mes posts » : ce qui attend une décision ou va partir. */
@@ -106,7 +115,7 @@ async function mediaOf(trx: Tx, postIds: readonly string[]): Promise<Map<string,
   const rows = await trx
     .selectFrom('post_media as pm')
     .innerJoin('media_assets as m', 'm.id', 'pm.asset_id')
-    .select(['pm.post_id', 'pm.asset_id', 'pm.position', 'pm.alt_text', 'm.ai_generated', 'm.kind', 'm.render_content', 'm.mime'])
+    .select(['pm.post_id', 'pm.asset_id', 'pm.position', 'pm.alt_text', 'pm.visual_text_version_id', 'pm.visual_kept_version_id', 'm.ai_generated', 'm.kind', 'm.render_content', 'm.mime'])
     .where('pm.post_id', 'in', postIds)
     .orderBy('pm.position')
     .execute();
@@ -120,6 +129,8 @@ async function mediaOf(trx: Tx, postIds: readonly string[]): Promise<Map<string,
       kind: row.kind as PostMedia['kind'],
       isDocument: row.mime === 'application/pdf',
       visual: row.kind === 'rendered' && row.mime !== 'application/pdf' ? visualInfo(row.render_content) : null,
+      textVersionId: row.visual_text_version_id,
+      keptVersionId: row.visual_kept_version_id,
     });
     map.set(row.post_id, list);
   }
@@ -263,6 +274,7 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date, bl
     firstComment: row.first_comment,
     contentStamp: contentStamp({ versionId: row.current_version_id, firstComment: row.first_comment, media }),
     publicationBlock,
+    visualReview: visualReviewOf(media, row.current_version_id),
   };
 }
 
@@ -389,13 +401,15 @@ export interface PostDetail extends PostCard {
   readonly firstCommentError: string | null;
   /** VIS-13 : visuel demandé, en préparation ou en échec. */
   readonly visualTask: VisualTaskState | null;
+  /** Le refus peut encore être annulé : la reprise n'a pas commencé. */
+  readonly canUndoRefusal: boolean;
 }
 
 export async function getPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<PostDetail> {
   return asUser(db, userId, async (trx) => {
     const row = await baseQuery(trx)
       .leftJoin('users as decider', 'decider.id', 'p.decided_by')
-      .select(['p.external_post_url', 'p.published_declared', 'p.first_comment_status', 'p.first_comment_error', 'decider.full_name as decided_by_name'])
+      .select(['p.external_post_url', 'p.published_declared', 'p.first_comment_status', 'p.first_comment_error', 'p.decided_by', 'decider.full_name as decided_by_name'])
       .where('p.id', '=', postId)
       .executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Post');
@@ -426,6 +440,7 @@ export async function getPostDetail(db: Database, userId: string, postId: string
       .select(['instruction', 'photo_mode', 'failed_at', 'error', 'created_at'])
       .where('post_id', '=', postId)
       .executeTakeFirst();
+    const canUndoRefusal = row.status === 'refuse' && mayOverrideValidation(access.relation, userId, row.decided_by) && !(await reworkHasStarted(trx, postId, now));
     return {
       ...card,
       origin: await originOf(trx, postId, versions.some((v) => v.author_kind === 'ai')),
@@ -452,7 +467,8 @@ export async function getPostDetail(db: Database, userId: string, postId: string
       canReconnectProfile: access.relation === 'holder' && row.account_kind === 'profile',
       firstCommentStatus: row.first_comment_status as 'posted' | 'failed' | 'skipped' | null,
       firstCommentError: row.first_comment_error,
-      canSetManualUrl: row.published_manually && (access.relation === 'holder' || access.actor.kind === 'user' && access.actor.isWorkspaceManager),
+      canUndoRefusal,
+      canSetManualUrl: row.status === 'publie' && row.published_manually && (access.relation === 'holder' || access.actor.kind === 'user' && access.actor.isWorkspaceManager),
       visualTask:
         task === undefined
           ? null

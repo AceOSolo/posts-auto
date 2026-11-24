@@ -575,7 +575,8 @@ describe('carrousel PDF (VIS-10)', () => {
       const key = `${s.workspaceId}/visuels/c.pdf`;
       await s.media.write(key, new Uint8Array([0x25, 0x50, 0x44, 0x46]));
       const asset = await trx.insertInto('media_assets').values({ workspace_id: s.workspaceId, kind: 'rendered', storage_key: key, mime: 'application/pdf' }).returning('id').executeTakeFirstOrThrow();
-      await trx.insertInto('post_media').values({ workspace_id: s.workspaceId, post_id: postId, asset_id: asset.id, position: 1, alt_text: 'Trois réflexes' }).execute();
+      const { current_version_id: version } = await trx.selectFrom('posts').select('current_version_id').where('id', '=', postId).executeTakeFirstOrThrow();
+      await trx.insertInto('post_media').values({ workspace_id: s.workspaceId, post_id: postId, asset_id: asset.id, position: 1, alt_text: 'Trois réflexes', visual_text_version_id: version }).execute();
     });
     await runPublicationTick(s.deps(() => minutes(1)));
     await runPublicationTick(s.deps(() => minutes(2)));

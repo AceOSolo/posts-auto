@@ -401,8 +401,9 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       }
       // Les photos du post suivent sa reprise « à modifier » (même sujet).
       if (post.status === 'modif') {
-        const media = await trx.selectFrom('post_media').select(['asset_id', 'position', 'alt_text']).where('post_id', '=', post.id).orderBy('position').execute();
-        for (const m of media) await trx.insertInto('post_media').values({ workspace_id: workspaceId, post_id: id, asset_id: m.asset_id, position: m.position, alt_text: m.alt_text }).execute();
+        // Un visuel recopié reste lié à l'ancien texte : sans nouveau rendu, il sera à revoir.
+        const media = await trx.selectFrom('post_media').select(['asset_id', 'position', 'alt_text', 'visual_text_version_id']).where('post_id', '=', post.id).orderBy('position').execute();
+        for (const m of media) await trx.insertInto('post_media').values({ workspace_id: workspaceId, post_id: id, asset_id: m.asset_id, position: m.position, alt_text: m.alt_text, visual_text_version_id: m.visual_text_version_id }).execute();
       }
       await recordUsage(trx, { workspaceId, accountId: post.account_id, runId: run.id, postId: id, calls: outcome.calls, usdToEur: deps.usdToEur ?? 0.86, countsInQuota: false }, clock());
       if (visual?.prepared) {

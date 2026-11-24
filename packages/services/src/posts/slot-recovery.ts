@@ -18,6 +18,7 @@ import {
 import { type Tx, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { RefusedError } from '../errors.ts';
+import { needsVisualReview } from './visual-review.ts';
 
 export interface SlotHolder {
   readonly id: string;
@@ -132,6 +133,7 @@ export async function decideRetry(trx: Tx, post: RetryFacts, now: Date): Promise
       mustPublishBy: post.must_publish_by,
       hasBlockingMarkers: post.has_blocking_markers !== false || post.first_comment_has_markers,
       validationStale: post.validation_stale,
+      visualNeedsReview: await needsVisualReview(trx, post.id),
       block: post.block,
       holdsSlot: false,
       isRetry: true,

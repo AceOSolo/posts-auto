@@ -173,9 +173,28 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
   // REC-09 : lien direct vers la page des comptes de l'espace, où se trouve « Reconnecter ».
   const workspaceId = str(payload['workspaceId']);
   const accountsAction = { label: 'Reconnecter le compte', url: workspaceId ? `${ctx.appUrl}/comptes/${encodeURIComponent(workspaceId)}` : `${ctx.appUrl}/` };
+  // Personne ne décide de ce compte : l'administrateur reçoit l'alerte et l'endroit où agir.
+  const validatorAction = { label: 'Choisir qui valide', url: accountsAction.url };
 
   switch (kind) {
+    case 'compte_sans_validateur':
+      return compose(
+        ctx,
+        `Personne ne valide plus ${account}`,
+        ['Les posts de ce compte ne peuvent plus être validés : sans validation, ils seront décalés, puis sortiront du circuit.', 'Choisissez la personne qui valide ses posts.'],
+        validatorAction,
+        footer,
+      );
     case 'rappel_validation': {
+      if (payload['noDecider'] === true) {
+        return compose(
+          ctx,
+          `Personne ne peut valider un post de ${account}`,
+          [`Le post prévu sur ${account} le ${when(payload['scheduledAt'], ctx.timeZone)} n’a personne pour le valider.`, 'Choisissez un validateur : sans validation, ce post sera décalé, puis sortira du circuit.'],
+          validatorAction,
+          footer,
+        );
+      }
       const hours = Number(payload['hours']);
       // VAL-06 : « Valider maintenant » sans connexion, si un lien a été préparé à l'envoi.
       const approvalUrl = str(payload['approvalUrl']);
@@ -213,8 +232,8 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       return compose(
         ctx,
         payload['validated'] === true ? `Un post validé de ${account} ne partira pas` : `Un post de ${account} est sorti du circuit`,
-        [abandonReasonText(payload['reason'])],
-        postAction,
+        [abandonReasonText(payload['reason']), ...(payload['noDecider'] === true ? ['Personne ne valide ce compte : choisissez un validateur pour que ses prochains posts partent.'] : [])],
+        payload['noDecider'] === true ? validatorAction : postAction,
         footer,
       );
     case 'post_replanifie': {
@@ -227,8 +246,9 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
           payload['late'] === true
             ? `Il n’a pas pu partir à l’heure prévue. Nouveau départ : ${when(payload['to'], ctx.timeZone)}.`
             : `Faute de validation, il est décalé au ${when(payload['to'], ctx.timeZone)}.`,
+          ...(payload['noDecider'] === true ? ['Personne ne valide ce compte : choisissez un validateur pour que ce post puisse partir.'] : []),
         ],
-        postAction,
+        payload['noDecider'] === true ? validatorAction : postAction,
         footer,
       );
     }
@@ -245,17 +265,20 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       }
       return compose(
         ctx,
-        `Un post de ${account} attend de nouveau votre validation`,
+        payload['noDecider'] === true ? `Un post de ${account} attend une validation` : `Un post de ${account} attend de nouveau votre validation`,
         [
           payload['cause'] === 'marqueur'
             ? 'Ce post validé contient un passage à compléter : il ne partira pas tant qu’il n’est pas complété et validé.'
             : payload['cause'] === 'visuel'
               ? 'Un nouveau visuel a été préparé pour ce post : relisez-le et validez-le pour qu’il parte à son créneau.'
-              : payload['cause'] === 'deconnexion'
-                ? 'Le compte LinkedIn a été déconnecté avant le départ de ce post : une fois le compte reconnecté, relisez-le et validez-le pour qu’il parte.'
-                : 'Ce post validé a été modifié par une autre personne : relisez-le et validez-le pour qu’il parte.',
+              : payload['cause'] === 'visuel_ancien'
+                ? 'L’image de ce post reprend un ancien texte ou porte un défaut : refaites-la ou gardez-la, puis validez pour qu’il parte.'
+                : payload['cause'] === 'deconnexion'
+                  ? 'Le compte LinkedIn a été déconnecté avant le départ de ce post : une fois le compte reconnecté, relisez-le et validez-le pour qu’il parte.'
+                  : 'Ce post validé a été modifié par une autre personne : relisez-le et validez-le pour qu’il parte.',
+          ...(payload['noDecider'] === true ? ['Personne ne valide ce compte : choisissez un validateur.'] : []),
         ],
-        postAction,
+        payload['noDecider'] === true ? validatorAction : postAction,
         footer,
       );
     case 'commentaire_echec':

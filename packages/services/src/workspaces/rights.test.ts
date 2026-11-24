@@ -98,8 +98,8 @@ describe('retrait d’une personne (A2-08)', () => {
     const published = await createPost(db, ws, profile, { status: 'publie', scheduled_at: days(-3), published_at: days(-3), external_post_urn: 'urn:li:share:retrait' });
     const untouched = await createPost(db, ws, other, { status: 'valide', scheduled_at: days(2) });
 
-    expect(await memberRemovalImpact(db, org.ownerId, ws, leaving)).toEqual({ disconnected: 1, withdrawn: 2 });
-    expect(await removeMember(db, org.ownerId, ws, leaving, NOW)).toEqual({ disconnected: 1, withdrawn: 2 });
+    expect(await memberRemovalImpact(db, org.ownerId, ws, leaving)).toEqual({ disconnected: 1, withdrawn: 2, withoutValidator: [] });
+    expect(await removeMember(db, org.ownerId, ws, leaving, NOW)).toEqual({ disconnected: 1, withdrawn: 2, withoutValidator: [] });
 
     const statusOf = async (id: string) => (await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', id).executeTakeFirstOrThrow())).status;
     expect(await statusOf(validated)).toBe('abandonne');

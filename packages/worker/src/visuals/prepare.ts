@@ -501,6 +501,11 @@ export interface VisualTarget {
   readonly usdToEur: number;
   /** Visuel remplacé (« refaire le visuel ») : le nouveau prend sa place. */
   readonly replacesAssetId?: string | null;
+  /**
+   * Version du texte d'où le visuel est tiré, si elle a été lue avant sa préparation. Par défaut,
+   * la version courante du post, écrite dans la même transaction.
+   */
+  readonly textVersionId?: string | null;
 }
 
 /**
@@ -581,9 +586,11 @@ export async function storeVisual(trx: Tx, prepared: PreparedVisual, target: Vis
     // Le visuel devient la couverture ; les autres images reculent d'un rang.
     for (const m of media) await trx.updateTable('post_media').set({ position: m.position + 1 }).where('id', '=', m.id).execute();
   }
+  const textVersionId =
+    target.textVersionId ?? (await trx.selectFrom('posts').select('current_version_id').where('id', '=', target.postId).executeTakeFirstOrThrow()).current_version_id;
   await trx
     .insertInto('post_media')
-    .values({ workspace_id: target.workspaceId, post_id: target.postId, asset_id: prepared.assetId, position, alt_text: prepared.altText })
+    .values({ workspace_id: target.workspaceId, post_id: target.postId, asset_id: prepared.assetId, position, alt_text: prepared.altText, visual_text_version_id: textVersionId })
     .execute();
   const textUsd = await recordUsage(
     trx,
