@@ -210,14 +210,14 @@ interface RetryingPost {
 
 /**
  * Posts du compte qui pourraient encore repartir seuls ou sur un clic, sans qu'aucun envoi ne
- * soit en cours. Restent à part : l'envoi en cours (il va au bout), l'issue incertaine (le post
- * est peut-être en ligne : une personne doit vérifier) et l'e-mail de publication manuelle déjà
- * parti.
+ * soit en cours. Restent à part : l'envoi en cours (il va au bout) et l'issue incertaine (le post
+ * est peut-être en ligne : une personne doit vérifier). Un e-mail de publication manuelle encore
+ * en file n'est pas parti : il s'arrête comme une relance. Parti, le post est déjà « publié ».
  */
 async function unsentRetries(trx: Tx, accountId: string, now: Date): Promise<RetryingPost[]> {
   const rows = await trx
     .selectFrom('posts as p')
-    .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.must_publish_by', 'p.publish_lease_until', 'p.next_publish_attempt_at', 'p.published_manually'])
+    .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.status', 'p.scheduled_at', 'p.must_publish_by', 'p.publish_lease_until'])
     .select((eb) => [
       eb.exists(eb.selectFrom('publish_attempts as t').select('t.id').whereRef('t.post_id', '=', 'p.id').where('t.finished_at', 'is', null)).as('sending'),
       eb.selectFrom('publish_attempts as t').select('t.outcome').whereRef('t.post_id', '=', 'p.id').orderBy('t.attempt', 'desc').limit(1).as('last_outcome'),
@@ -229,8 +229,7 @@ async function unsentRetries(trx: Tx, accountId: string, now: Date): Promise<Ret
   return rows.filter((row) => {
     if (row.status === 'erreur') return row.last_outcome !== 'unknown';
     if (row.sending) return false;
-    if (row.publish_lease_until !== null && row.publish_lease_until.getTime() > now.getTime()) return false;
-    return !(row.published_manually && row.next_publish_attempt_at === null);
+    return row.publish_lease_until === null || row.publish_lease_until.getTime() <= now.getTime();
   });
 }
 
@@ -310,7 +309,7 @@ export async function stopAccountInTx(trx: Tx, workspaceId: string, accountId: s
     const command = post.status === 'en_publication' || post.status === 'erreur' ? ({ type: 'stopRetry', reason: 'compte_deconnecte', details } as const) : ({ type: 'abandon', reason: 'compte_deconnecte', details } as const);
     const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, command, { kind: 'system' }, now);
     if (!result.ok) continue;
-    await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null }).where('id', '=', post.id).execute();
+    await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, published_manually: false, manual_send_id: null }).where('id', '=', post.id).execute();
     await trx
       .insertInto('post_status_history')
       .values({ workspace_id: workspaceId, post_id: post.id, from_status: result.change.from, to_status: result.change.to, actor_kind: 'system', reason: result.change.reason, at: now })
@@ -413,7 +412,7 @@ export async function setAutoValidate(db: Database, userId: string, accountId: s
         const command = post.status === 'valide' ? ({ type: 'withdraw', reason: AUTO_VALIDATE_OFF_REASON } as const) : ({ type: 'requireRevalidation', reason: AUTO_VALIDATE_OFF_REASON } as const);
         const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, command, system, now);
         if (!result.ok) continue;
-        await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null }).where('id', '=', post.id).execute();
+        await trx.updateTable('posts').set({ status: result.status, next_publish_attempt_at: null, publish_lease_until: null, publish_resume_until: null, last_error: null, published_manually: false, manual_send_id: null }).where('id', '=', post.id).execute();
         await trx
           .insertInto('post_status_history')
           .values({ workspace_id: account.workspace_id, post_id: post.id, from_status: post.status, to_status: result.status, actor_kind: 'user', actor_user_id: userId, reason: AUTO_VALIDATE_OFF_REASON, at: now })
@@ -473,6 +472,8 @@ export interface AccountSummary {
   readonly autoValidate: boolean;
   /** Au moins un créneau habituel : sans lui, aucun post n'a encore d'heure de départ. */
   readonly hasUsualSlots: boolean;
+  /** Quelqu'un peut valider ses posts : son titulaire ou un validateur désigné. */
+  readonly hasValidator: boolean;
 }
 
 /** LNK-03 : comptes d'un espace avec l'état de leur connexion. */
@@ -530,6 +531,14 @@ export async function listWorkspaceAccounts(db: Database, userId: string, worksp
       .where('revoked_at', 'is', null)
       .execute(),
   );
+  const delegated = await asSystem(db, (trx) =>
+    trx
+      .selectFrom('account_delegates')
+      .select('account_id')
+      .where('account_id', 'in', accounts.rows.map((row) => row.id))
+      .execute(),
+  );
+  const withDelegate = new Set(delegated.map((row) => row.account_id));
   return accounts.rows.map((row) => {
     const token = tokens.find((t) => t.account_id === row.id);
     const isMine = row.holder_user_id === userId;
@@ -551,6 +560,7 @@ export async function listWorkspaceAccounts(db: Database, userId: string, worksp
       })(),
       autoValidate: autoValidated.some((consent) => consent.account_id === row.id && consent.user_id === row.holder_user_id),
       hasUsualSlots: row.usual_slots > 0,
+      hasValidator: row.holder_user_id !== null || withDelegate.has(row.id),
     };
   });
 }

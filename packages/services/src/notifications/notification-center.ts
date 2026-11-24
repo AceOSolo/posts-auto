@@ -25,6 +25,7 @@ export const NOTIFICATION_KINDS = {
   nouvelle_version: 'Nouvelle version d’un post après votre demande de modification ou votre refus',
   generation_terminee: 'Rédaction de la semaine terminée (équipe de rédaction)',
   reprise_manuelle: 'Post à reprendre à la main après 3 reprises (équipe de rédaction)',
+  compte_sans_validateur: 'Compte sans personne pour valider ses posts',
 } as const;
 export type NotificationKind = keyof typeof NOTIFICATION_KINDS;
 
@@ -45,16 +46,24 @@ export function describeNotification(kind: string, payload: Record<string, unkno
   const post = str(payload['postId']) ? `/posts/${encodeURIComponent(str(payload['postId']))}` : null;
   const account = str(payload['accountName']) || 'un compte LinkedIn';
   switch (kind) {
+    case 'compte_sans_validateur':
+      return { title: `Personne ne valide plus ${account} : choisissez qui valide ses posts`, href: accountsPage(payload) };
     case 'rappel_validation':
+      if (payload['noDecider'] === true) {
+        return { title: `Personne ne peut valider un post de ${account}, prévu avant ${deadlineLabel(payload['scheduledAt'], str(payload['timeZone']) || 'Europe/Paris')} : choisissez qui valide`, href: accountsPage(payload) };
+      }
       return { title: `Un post de ${account} attend votre validation, avant ${deadlineLabel(payload['scheduledAt'], str(payload['timeZone']) || 'Europe/Paris')}`, href: post };
     case 'recap_hebdo':
       return { title: `${postCount(payload['count'])} à valider cette semaine`, href: '/' };
     case 'post_replanifie':
       if (payload['late'] === true) return { title: `Un post validé de ${account} n’a pas pu partir à l’heure : nouveau créneau prévu`, href: post };
+      if (payload['noDecider'] === true) return { title: `Un post de ${account} est reporté : personne ne peut le valider`, href: accountsPage(payload) };
       return { title: payload['movedToAnotherWeek'] === true ? 'Un post a été replanifié la semaine prochaine faute de validation' : 'Un post a été replanifié faute de validation', href: post };
     case 'post_abandonne':
+      if (payload['noDecider'] === true) return { title: `Un post de ${account} est sorti du circuit : personne ne pouvait le valider`, href: accountsPage(payload) };
       return { title: `Un post est sorti du circuit. ${abandonReasonText(payload['reason'])}`, href: post };
     case 'post_a_revalider':
+      if (payload['noDecider'] === true) return { title: `Un post de ${account} attend une validation, mais personne ne peut la donner : choisissez qui valide`, href: accountsPage(payload) };
       if (payload['cause'] === 'titulaire') {
         return { title: payload['decision'] === 'refuse' ? `Le titulaire a refusé un post de ${account} que vous aviez validé` : `Le titulaire a demandé une modification d’un post de ${account} que vous aviez validé`, href: post };
       }

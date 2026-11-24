@@ -13,6 +13,7 @@ import { type TokenEncryptor, stopAccountInTx } from '../accounts/accounts.ts';
 import { normalizeEmail } from '../auth/auth.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { checkPublicUrl } from '../net/safe-fetch.ts';
+import { workspaceManagers } from '../posts/revalidation.ts';
 
 export type MemberRole = 'admin' | 'editor' | 'contributor' | 'viewer';
 export const MEMBER_ROLES: readonly MemberRole[] = ['admin', 'editor', 'contributor', 'viewer'];
@@ -138,6 +139,7 @@ async function adminCount(trx: Tx, workspaceId: string): Promise<number> {
 export async function changeMemberRole(db: Database, userId: string, workspaceId: string, memberId: string, role: MemberRole, now: Date): Promise<void> {
   if (!MEMBER_ROLES.includes(role)) throw new RefusedError('role_invalide', 'Rôle inconnu.');
   const orgId = await requireManager(db, userId, workspaceId, 'changeRole');
+  let orphaned: { readonly id: string; readonly name: string }[] = [];
   await asUser(db, userId, async (trx) => {
     const current = await trx
       .selectFrom('workspace_members')
@@ -150,11 +152,13 @@ export async function changeMemberRole(db: Database, userId: string, workspaceId
     if (current.role === 'admin' && role !== 'admin' && (await adminCount(trx, workspaceId)) <= 1) {
       throw new RefusedError('dernier_admin', 'L’espace doit garder au moins un administrateur.');
     }
+    orphaned = role === 'viewer' ? await accountsOnlyValidatedBy(trx, workspaceId, memberId) : [];
     await trx.updateTable('workspace_members').set({ role }).where('workspace_id', '=', workspaceId).where('user_id', '=', memberId).execute();
     // Matrice 3.3 : un lecteur ne valide pas ; ses délégations tombent avec le changement de rôle.
     if (role === 'viewer') await trx.deleteFrom('account_delegates').where('workspace_id', '=', workspaceId).where('user_id', '=', memberId).execute();
     await audit(trx, orgId, workspaceId, userId, 'membre.role', 'user', memberId, { from: current.role, to: role }, now);
   });
+  await asSystem(db, (trx) => alertNoValidator(trx, workspaceId, orphaned));
 }
 
 export interface MemberRemoval {
@@ -162,6 +166,43 @@ export interface MemberRemoval {
   readonly disconnected: number;
   /** Posts non partis sortis du circuit. */
   readonly withdrawn: number;
+  /** Comptes qui n'auraient plus personne pour valider leurs posts. */
+  readonly withoutValidator: readonly string[];
+}
+
+/**
+ * Comptes actifs sans titulaire dont `memberId` est le seul validateur : le retirer les laisse
+ * sans personne pour décider.
+ */
+async function accountsOnlyValidatedBy(trx: Tx, workspaceId: string, memberId: string): Promise<{ readonly id: string; readonly name: string }[]> {
+  const rows = await trx
+    .selectFrom('social_accounts as a')
+    .innerJoin('account_delegates as d', 'd.account_id', 'a.id')
+    .select(['a.id', 'a.display_name'])
+    .where('a.workspace_id', '=', workspaceId)
+    .where('a.holder_user_id', 'is', null)
+    .where('a.status', '<>', 'revoked')
+    .where('d.user_id', '=', memberId)
+    .where(({ exists, not, selectFrom }) => not(exists(selectFrom('account_delegates as other').select('other.user_id').whereRef('other.account_id', '=', 'a.id').where('other.user_id', '<>', memberId))))
+    .execute();
+  return rows.map((row) => ({ id: row.id, name: row.display_name ?? 'Compte LinkedIn' }));
+}
+
+/** Plus personne ne valide ces comptes : les administrateurs le savent et savent où agir. */
+async function alertNoValidator(trx: Tx, workspaceId: string, accounts: readonly { readonly id: string; readonly name: string }[]): Promise<void> {
+  if (accounts.length === 0) return;
+  const managers = await workspaceManagers(trx, workspaceId);
+  if (managers.length === 0) return;
+  await trx
+    .insertInto('notifications')
+    .values(
+      accounts.flatMap((account) =>
+        managers.flatMap((userId) =>
+          (['email', 'in_app'] as const).map((channel) => ({ user_id: userId, workspace_id: workspaceId, kind: 'compte_sans_validateur', channel, payload: JSON.stringify({ accountId: account.id, accountName: account.name, workspaceId }) })),
+        ),
+      ),
+    )
+    .execute();
 }
 
 const LEFT_WORKSPACE = 'Titulaire retiré de l’espace';
@@ -170,6 +211,7 @@ const LEFT_WORKSPACE = 'Titulaire retiré de l’espace';
 export async function memberRemovalImpact(db: Database, userId: string, workspaceId: string, memberId: string): Promise<MemberRemoval> {
   await requireManager(db, userId, workspaceId, 'removeMember');
   return asSystem(db, async (trx) => {
+    const withoutValidator = (await accountsOnlyValidatedBy(trx, workspaceId, memberId)).map((account) => account.name);
     const accounts = await trx
       .selectFrom('social_accounts')
       .select('id')
@@ -178,14 +220,14 @@ export async function memberRemovalImpact(db: Database, userId: string, workspac
       .where('kind', '=', 'profile')
       .where('status', '<>', 'revoked')
       .execute();
-    if (accounts.length === 0) return { disconnected: 0, withdrawn: 0 };
+    if (accounts.length === 0) return { disconnected: 0, withdrawn: 0, withoutValidator };
     const posts = await trx
       .selectFrom('posts')
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('account_id', 'in', accounts.map((a) => a.id))
       .where('status', 'in', ['brouillon', 'a_valider', 'modif', 'refuse', 'valide'])
       .executeTakeFirstOrThrow();
-    return { disconnected: accounts.length, withdrawn: Number(posts.n) };
+    return { disconnected: accounts.length, withdrawn: Number(posts.n), withoutValidator };
   });
 }
 
@@ -216,10 +258,12 @@ export async function removeMember(db: Database, userId: string, workspaceId: st
         await trx.updateTable('social_accounts').set({ holder_user_id: null }).where('id', '=', account.id).execute();
       }
     }
+    const orphaned = await accountsOnlyValidatedBy(trx, workspaceId, memberId);
     await trx.deleteFrom('account_delegates').where('workspace_id', '=', workspaceId).where('user_id', '=', memberId).execute();
     await trx.deleteFrom('workspace_members').where('workspace_id', '=', workspaceId).where('user_id', '=', memberId).execute();
     await audit(trx, orgId, workspaceId, userId, 'membre.retire', 'user', memberId, { role: current.role, disconnected, withdrawn }, now);
-    return { disconnected, withdrawn };
+    await alertNoValidator(trx, workspaceId, orphaned);
+    return { disconnected, withdrawn, withoutValidator: orphaned.map((account) => account.name) };
   });
 }
 
@@ -284,8 +328,8 @@ export async function askHolderToReconnect(db: Database, userId: string, account
 /** ROL-01 : l'administrateur choisit qui peut valider à la place du titulaire. */
 export async function setDelegates(db: Database, userId: string, accountId: string, delegateIds: readonly string[], now: Date): Promise<void> {
   const unique = [...new Set(delegateIds)];
-  await asUser(db, userId, async (trx) => {
-    const account = await trx.selectFrom('social_accounts').select(['workspace_id', 'holder_user_id']).where('id', '=', accountId).executeTakeFirst();
+  const emptied = await asUser(db, userId, async (trx) => {
+    const account = await trx.selectFrom('social_accounts').select(['workspace_id', 'holder_user_id', 'display_name', 'status']).where('id', '=', accountId).executeTakeFirst();
     if (account === undefined) throw new NotFoundError('Compte');
     if (!(await isManager(trx, userId, account.workspace_id))) throw new ForbiddenError('setDelegates');
     if (unique.length > 0) {
@@ -300,13 +344,17 @@ export async function setDelegates(db: Database, userId: string, accountId: stri
       if (members.some((m) => m.role === 'viewer' && m.user_id !== account.holder_user_id)) throw new RefusedError('delegue_lecteur', 'Un lecteur ne peut pas valider de posts.');
     }
     const delegates = unique.filter((id) => id !== account.holder_user_id); // le titulaire n'a pas besoin d'être son propre délégué
+    const before = await trx.selectFrom('account_delegates').select('user_id').where('account_id', '=', accountId).execute();
     await trx.deleteFrom('account_delegates').where('account_id', '=', accountId).execute();
     if (delegates.length > 0) {
       await trx.insertInto('account_delegates').values(delegates.map((id) => ({ account_id: accountId, workspace_id: account.workspace_id, user_id: id }))).execute();
     }
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', account.workspace_id).executeTakeFirstOrThrow();
     await audit(trx, ws.org_id, account.workspace_id, userId, 'compte.delegues', 'social_account', accountId, { delegates }, now);
+    const lastRemoved = account.holder_user_id === null && account.status !== 'revoked' && before.length > 0 && delegates.length === 0;
+    return lastRemoved ? { workspaceId: account.workspace_id, name: account.display_name ?? 'Compte LinkedIn' } : null;
   });
+  if (emptied !== null) await asSystem(db, (trx) => alertNoValidator(trx, emptied.workspaceId, [{ id: accountId, name: emptied.name }]));
 }
 
 export async function listDelegates(db: Database, userId: string, accountId: string): Promise<string[]> {

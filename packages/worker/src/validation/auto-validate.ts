@@ -10,11 +10,12 @@
  *   que soit son origine déclarée : le modèle peut avoir suivi la consigne sans le dire ;
  * - une reprise, car le titulaire a demandé à revoir ce post ;
  * - un post déjà touché par une personne (correction, retrait de la validation…) ;
- * - un visuel en préparation, en échec ou illisible ;
+ * - un visuel en préparation, en échec, illisible ou tiré d'un texte antérieur ;
  * - un compte en pause, déconnecté, ou un créneau déjà passé (RÈG-06 à RÈG-11).
  */
 import { type PostOrigin, applyPostCommand } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
+import { visualNeedsReviewSql } from '@posts-auto/services';
 import { sql } from 'kysely';
 
 export const AUTO_VALIDATED_ORIGINS: readonly PostOrigin[] = ['planning', 'event', 'ai_idea'];
@@ -59,6 +60,7 @@ export async function runAutoValidationTick(deps: AutoValidationDeps): Promise<{
           ),
         ),
       )
+      .where(sql<boolean>`not ${visualNeedsReviewSql}`)
       .forUpdate('p')
       .skipLocked()
       .execute();

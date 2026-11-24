@@ -80,6 +80,8 @@ export async function runLearningTick(deps: GenerationDeps): Promise<LearningRep
         .where('p.account_id', '=', account.id)
         .where('h.actor_kind', '=', 'user')
         .where('h.to_status', 'in', ['modif', 'refuse'])
+        // Un refus annulé était une erreur de geste : il n'apprend rien sur les goûts du titulaire.
+        .where(({ exists, not, selectFrom }) => not(exists(selectFrom('post_status_history as undone').select('undone.id').whereRef('undone.post_id', '=', 'h.post_id').whereRef('undone.id', '>', 'h.id').where('undone.from_status', '=', 'refuse').where('undone.to_status', '=', 'a_valider'))))
         .where('h.reason', 'is not', null)
         .where('h.at', '>', since)
         .orderBy('h.at', 'desc')

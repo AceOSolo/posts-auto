@@ -12,6 +12,17 @@ export async function deciders(trx: Tx, accountId: string): Promise<string[]> {
   return [...new Set([holder?.holder_user_id, ...delegates.map((d) => d.user_id)].filter((id): id is string => typeof id === 'string'))];
 }
 
+/**
+ * Ceux à prévenir pour une décision à prendre sur un post. Un compte sans titulaire ni validateur
+ * n'a personne pour décider : ce sont alors les administrateurs qui reçoivent l'alerte, marquée
+ * `noDecider` pour leur dire quoi faire (choisir un validateur, et non valider eux-mêmes).
+ */
+export async function decidersOrManagers(trx: Tx, workspaceId: string, accountId: string): Promise<{ readonly userIds: string[]; readonly extra: { readonly noDecider?: true; readonly workspaceId?: string } }> {
+  const userIds = await deciders(trx, accountId);
+  if (userIds.length > 0) return { userIds, extra: {} };
+  return { userIds: await alertRecipients(trx, workspaceId, accountId), extra: { noDecider: true, workspaceId } };
+}
+
 /** Titulaire du compte, délégués, administrateurs de l'espace, propriétaires de l'organisation. */
 export async function alertRecipients(trx: Tx, workspaceId: string, accountId: string): Promise<string[]> {
   const decidingUsers = await deciders(trx, accountId);

@@ -553,6 +553,8 @@ export interface PostMedia {
   id: Generated<string>;
   position: number;
   post_id: string;
+  visual_kept_version_id: string | null;
+  visual_text_version_id: string | null;
   workspace_id: string;
 }
 
@@ -599,6 +601,7 @@ export interface Posts {
   idea_id: string | null;
   is_optional: Generated<boolean>;
   last_error: string | null;
+  manual_send_id: string | null;
   motif: string | null;
   must_publish_by: Timestamp | null;
   needs_human_review: Generated<boolean>;

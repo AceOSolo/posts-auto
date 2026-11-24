@@ -159,6 +159,7 @@ export type PublicationRetryBlock =
   | 'compte_en_manuel'
   | 'evenement_passe'
   | 'marqueur_present'
+  | 'visuel_a_revoir'
   | 'publication_trop_ancienne';
 
 const RETRY_BLOCK_TEXT: Record<PublicationRetryBlock, string> = {
@@ -171,6 +172,7 @@ const RETRY_BLOCK_TEXT: Record<PublicationRetryBlock, string> = {
   evenement_passe: 'L’événement du post est passé.',
   marqueur_present: 'Le texte contient un marqueur à compléter.',
   validation_perimee: 'Le compte a été déconnecté depuis la validation : le client doit revalider ce post.',
+  visuel_a_revoir: 'L’image reprend un ancien texte ou porte un défaut : le client doit la revoir.',
   publication_trop_ancienne: `Créneau passé depuis plus de ${SUPPORT_RETRY_WINDOW_HOURS} heures : au client de décider.`,
 };
 
@@ -291,7 +293,7 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
     // La règle unique de départ : le support ne devance pas un créneau, ni les plages autorisées.
     const { decision, weekOf } = await decideRetry(trx, { ...post, block: null }, now);
     if (decision.kind === 'revalidate') {
-      const code = decision.cause === 'marqueur' ? 'marqueur_present' : 'validation_perimee';
+      const code = decision.cause === 'marqueur' ? 'marqueur_present' : decision.cause === 'visuel' ? 'visuel_a_revoir' : 'validation_perimee';
       throw new RefusedError(code, RETRY_BLOCK_TEXT[code]);
     }
     if (decision.kind === 'blocked') throw new RefusedError('compte_non_connecte', RETRY_BLOCK_TEXT.compte_non_connecte);
