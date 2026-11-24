@@ -155,6 +155,27 @@ describe('X2-03 : un contact ne fait pas monter la facture de l’agence', () =>
     expect(await accountCount(ws)).toBe(1);
   });
 
+  it('un administrateur qui a déjà son profil peut demander une page, et renouveler une page existante sans accord', async () => {
+    const { ws, ownerId } = await paidAgency();
+    const admin = await createUser(db, 'chargee');
+    await addMember(db, ws, admin, 'admin');
+    await createAccount(db, ws, { holder_user_id: admin });
+    expect(await connectionApproval(db, admin, ws)).toEqual({ required: false, requested: false });
+    expect(await connectionApproval(db, admin, ws, 'page')).toEqual({ required: true, requested: false });
+    expect(await requestConnectionApproval(db, admin, ws, NOW, 'page')).toBe(true);
+    expect(await connectionApproval(db, admin, ws, 'page')).toEqual({ required: true, requested: true });
+    expect((await listConnectionRequests(db, ownerId, ws)).map((r) => r.userId)).toEqual([admin]);
+
+    const linkedin = new FakeLinkedInOAuth('http://localhost/retour');
+    const pages = new FakeLinkedInPages();
+    const code = new URL(linkedin.authorizationUrl(`renouvelle-${ws}`, PAGE_SCOPES)).searchParams.get('code') as string;
+    const pendingId = await startPageConnection(db, { oauth: linkedin, pages, cipher }, { userId: admin, workspaceId: ws, code }, NOW);
+    const urn = ((await pendingPageConnection(db, admin, ws, pendingId, NOW)) ?? [])[0]?.urn as string;
+    await createAccount(db, ws, { kind: 'page', holder_user_id: null, external_urn: urn, status: 'expired' });
+    expect(await confirmPageConnection(db, cipher, { userId: admin, workspaceId: ws, pendingId, urns: [urn] }, NOW)).toBe(1);
+    expect(await connectionApproval(db, admin, ws, 'page')).toEqual({ required: true, requested: true });
+  });
+
   it('reprendre un compte arrêté le remet sur la facture : le propriétaire le décide', async () => {
     const { ws, ownerId } = await paidAgency();
     const admin = await createUser(db, 'chargee');

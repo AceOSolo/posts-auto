@@ -122,7 +122,7 @@ export function describeNotification(kind: string, payload: Record<string, unkno
     case 'limite_comptes':
       if (payload['reason'] === 'accord') {
         return {
-          title: `${str(payload['memberName']) || 'Un collaborateur'} demande à connecter son profil LinkedIn à ${str(payload['workspaceName']) || 'votre espace'}`,
+          title: `${str(payload['memberName']) || 'Un collaborateur'} demande à ajouter un compte LinkedIn à ${str(payload['workspaceName']) || 'votre espace'}`,
           href: str(payload['workspaceId']) ? `/comptes/${encodeURIComponent(str(payload['workspaceId']))}#demandes` : null,
         };
       }

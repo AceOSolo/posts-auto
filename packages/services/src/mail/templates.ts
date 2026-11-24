@@ -477,7 +477,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
           ctx,
           'Un nouveau compte LinkedIn attend votre accord',
           [
-            `${str(payload['memberName'], 'Un collaborateur')} demande à connecter son profil LinkedIn à l’espace « ${str(payload['workspaceName'], 'votre espace')} ».`,
+            `${str(payload['memberName'], 'Un collaborateur')} demande à ajouter un compte LinkedIn à l’espace « ${str(payload['workspaceName'], 'votre espace')} ».`,
             'Ce compte s’ajoutera à votre abonnement : c’est vous qui décidez.',
           ],
           { label: 'Voir la demande', url: `${ctx.appUrl}/comptes/${encodeURIComponent(workspaceId)}#demandes` },

@@ -111,8 +111,8 @@ export async function spendConnectionApproval(trx: Tx, userId: string, workspace
 }
 
 /** Le contact demande l'accord : le propriétaire est prévenu, une fois par personne et par jour. */
-export async function requestConnectionApproval(db: Database, userId: string, workspaceId: string, now: Date): Promise<boolean> {
-  const state = await connectionApproval(db, userId, workspaceId);
+export async function requestConnectionApproval(db: Database, userId: string, workspaceId: string, now: Date, kind: 'profile' | 'page' = 'profile'): Promise<boolean> {
+  const state = await connectionApproval(db, userId, workspaceId, kind);
   if (!state.required) return false;
   await asSystem(db, (trx) =>
     trx

@@ -64,6 +64,20 @@ export async function askAgencyAction(workspaceId: string): Promise<void> {
   redirect(`/comptes/${workspaceId}/connecter?message=agence-prevenue`);
 }
 
+/** X2-03 : même demande pour une page d'entreprise, depuis la page des comptes. */
+export async function askAgencyForPageAction(workspaceId: string): Promise<void> {
+  if (!UUID.test(workspaceId)) notFound();
+  const userId = await requireUserId();
+  try {
+    await requestConnectionApproval(database(), userId, workspaceId, new Date(), 'page');
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    throw error;
+  }
+  revalidatePath(`/comptes/${workspaceId}`);
+  redirect(`/comptes/${workspaceId}?message=agence-prevenue`);
+}
+
 /** X2-03 : réponse du propriétaire à une demande de nouveau compte. */
 export async function decideConnectionAction(workspaceId: string, memberId: string, approved: boolean): Promise<void> {
   if (!UUID.test(workspaceId) || !UUID.test(memberId)) notFound();
@@ -131,11 +145,12 @@ export async function startPagesConnection(workspaceId: string): Promise<void> {
   if (!linkedinCommunityApi()) redirect(`/comptes/${workspaceId}?message=pages-indisponibles`);
   // Une nouvelle page serait refusée au retour ; renouveler une page déjà là reste possible.
   const userId = await requireUserId();
-  // X2-03 : une page de plus sur la facture de l'agence se décide avant LinkedIn.
-  if ((await connectionApproval(database(), userId, workspaceId, 'page')).required) redirect(`/comptes/${workspaceId}?message=accord_agence_requis`);
+  const hasPage = await asUser(database(), userId, (trx) => trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspaceId).where('kind', '=', 'page').where('status', '<>', 'revoked').executeTakeFirst());
+  // X2-03 : une page de plus sur la facture de l'agence se décide avant LinkedIn. Renouveler une
+  // page déjà là reste possible ; une page nouvelle choisie au retour sera refusée sans accord.
+  if (hasPage === undefined && (await connectionApproval(database(), userId, workspaceId, 'page')).required) redirect(`/comptes/${workspaceId}?message=accord_agence_requis`);
   const limit = await connectionLimit(database(), userId, workspaceId, new Date());
   if (limit !== null) {
-    const hasPage = await asUser(database(), userId, (trx) => trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspaceId).where('kind', '=', 'page').executeTakeFirst());
     if (hasPage === undefined) redirect(`/comptes/${workspaceId}?message=${limit.canSubscribe ? limit.code : (await isManagedByAgency(database(), userId, workspaceId)) ? 'limite-comptes-agence' : 'limite-comptes'}`);
   }
   const oauth = linkedinOAuth();

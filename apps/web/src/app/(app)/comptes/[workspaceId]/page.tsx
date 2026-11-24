@@ -11,7 +11,7 @@ import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
 import { askReconnectAction, delegatesAction, pauseAction } from '../../espace/actions.ts';
 import { STEP_COOKIE, parseStepCookie } from '../../demarrage/step-cookie.ts';
-import { autoValidateAction, decideConnectionAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
+import { askAgencyForPageAction, autoValidateAction, decideConnectionAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
 import { InviteHolderForm } from '../invite-holder-form.tsx';
 import { AccountAvatar } from './account-avatar.tsx';
 import styles from './comptes.module.css';
@@ -82,7 +82,8 @@ export default async function AccountsPage({
   const approval = await connectionApproval(database(), userId, workspaceId);
   const requests = await listConnectionRequests(database(), userId, workspaceId);
   // X2-03 : reprendre un compte arrêté le remet sur la facture de l'agence.
-  const canResume = canManage && !(await connectionApproval(database(), userId, workspaceId, 'page')).required;
+  const pageApproval = await connectionApproval(database(), userId, workspaceId, 'page');
+  const canResume = canManage && !pageApproval.required;
   // X2-05 : chez une agence, l'action principale invite le client, jamais son propre profil.
   const inviteFirst = canManage && holder.agencyClient;
 
@@ -93,7 +94,13 @@ export default async function AccountsPage({
         action={
           <div className={styles.headerActions}>
             {/* LNK-02 : une personne qui administre les pages sur LinkedIn les ajoute en une fois. */}
-            {showPages && limit === null && (
+            {showPages && limit === null && pageApproval.required && !pageApproval.requested && (
+              <form action={askAgencyForPageAction.bind(null, workspaceId)}>
+                <SubmitButton pendingLabel="Envoi…">Demander à mon agence d’ajouter une page</SubmitButton>
+              </form>
+            )}
+            {showPages && limit === null && pageApproval.required && pageApproval.requested && <p className="hint">Demande envoyée à votre agence.</p>}
+            {showPages && limit === null && !pageApproval.required && (
               <form action={startPagesConnection.bind(null, workspaceId)}>
                 <button type="submit" {...(hasMine ? { className: 'primary' } : {})}>
                   Connecter des pages d’entreprise
@@ -125,7 +132,7 @@ export default async function AccountsPage({
             {requests.map((request) => (
               <li key={request.userId} className="stack">
                 <p>
-                  <strong>{request.name}</strong> demande à connecter son profil LinkedIn.
+                  <strong>{request.name}</strong> demande à ajouter un compte LinkedIn.
                 </p>
                 <form action={decideConnectionAction.bind(null, workspaceId, request.userId, true)}>
                   <SubmitButton className="primary">Autoriser</SubmitButton>
