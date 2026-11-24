@@ -15,7 +15,7 @@ import { describeNotification } from '../notifications/notification-center.ts';
 import { assignValidator, getOnboarding, inviteValidator, postsAwaitingOthers, validateAccountsMyself } from '../onboarding/onboarding.ts';
 import { requestGeneration } from '../planning/generation.ts';
 import { getPostDetail } from '../posts/post-queries.ts';
-import { firstSubmission, inviteMember, inviteToConnect, setDelegates } from '../workspaces/members.ts';
+import { firstSubmission, inviteMember, inviteToConnect, setAccountPaused, setDelegates } from '../workspaces/members.ts';
 import { type TokenEncryptor, connectProfile, disconnectAccount } from './accounts.ts';
 import { connectionApproval, connectionHolder, decideConnectionRequest, listConnectionRequests, requestConnectionApproval, shouldOfferProfile } from './connection-approval.ts';
 import { type TokenCrypto, confirmPageConnection, pendingPageConnection, startPageConnection } from './pages.ts';
@@ -155,6 +155,19 @@ describe('X2-03 : un contact ne fait pas monter la facture de l’agence', () =>
     expect(await accountCount(ws)).toBe(1);
   });
 
+  it('reprendre un compte arrêté le remet sur la facture : le propriétaire le décide', async () => {
+    const { ws, ownerId } = await paidAgency();
+    const admin = await createUser(db, 'chargee');
+    await addMember(db, ws, admin, 'admin');
+    const account = await createAccount(db, ws, { kind: 'page', holder_user_id: null, status: 'connected' });
+    await asSystem(db, (trx) => trx.insertInto('social_tokens').values({ account_id: account, workspace_id: ws, oauth_client_id: 'app-a', access_token_enc: Buffer.from('x'), scopes: [], expires_at: later(24 * 30) }).execute());
+    expect(await setAccountPaused(db, admin, account, true, NOW)).toBe('paused');
+    expect(await refusal(setAccountPaused(db, admin, account, false, NOW))).toBe('accord_agence_requis');
+    const status = await asSystem(db, async (trx) => (await trx.selectFrom('social_accounts').select('status').where('id', '=', account).executeTakeFirstOrThrow()).status);
+    expect(status).toBe('paused');
+    expect(await setAccountPaused(db, ownerId, account, false, NOW)).toBe('connected');
+  });
+
   it('rien ne change pour le propriétaire, pendant l’essai, ni dans une entreprise', async () => {
     const paid = await paidAgency();
     await connect(paid.ownerId, paid.ws);
@@ -189,6 +202,8 @@ describe('X2-05 : sur l’espace d’un client, le profil connecté est celui du
     expect(await shouldOfferProfile(db, ownerId, ws)).toBe(false);
     expect(await connectionHolder(db, ownerId, ws)).toMatchObject({ agencyClient: true, confirmHolder: true });
     expect(await connectionHolder(db, contact, ws)).toMatchObject({ agencyClient: true, confirmHolder: false });
+    await createAccount(db, ws, { holder_user_id: ownerId, status: 'expired' });
+    expect(await connectionHolder(db, ownerId, ws)).toMatchObject({ confirmHolder: false });
     const company = await createOrganization(db);
     expect(await connectionHolder(db, company.ownerId, company.workspaceIds[0] as string)).toMatchObject({ agencyClient: false, confirmHolder: false });
   });

@@ -10,7 +10,7 @@ import { randomBytes } from 'node:crypto';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { type TokenEncryptor, stopAccountInTx } from '../accounts/accounts.ts';
-import { connectionApproval, grantConnection, requestConnectionApproval } from '../accounts/connection-approval.ts';
+import { connectionApproval, grantConnection, requestConnectionApproval, spendConnectionApproval } from '../accounts/connection-approval.ts';
 import { normalizeEmail } from '../auth/auth.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { once } from '../guards.ts';
@@ -412,6 +412,8 @@ export async function setAccountPaused(db: Database, userId: string, accountId: 
       // Un jeton refusé par LinkedIn le reste jusqu'à la reconnexion, quelle que soit sa date.
       const valid = token !== undefined && token.revoked_at === null && (token.refresh_expires_at ?? token.expires_at).getTime() > now.getTime();
       status = valid ? 'connected' : 'expired';
+      // Un compte arrêté n'est plus facturé : le remettre en service est une dépense (X2-03).
+      if (status === 'connected' && account.status === 'paused') await spendConnectionApproval(trx, userId, account.workspace_id);
     }
     await trx.updateTable('social_accounts').set({ status }).where('id', '=', accountId).execute();
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', account.workspace_id).executeTakeFirstOrThrow();

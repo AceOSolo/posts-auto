@@ -81,6 +81,8 @@ export default async function AccountsPage({
   const holder = await connectionHolder(database(), userId, workspaceId);
   const approval = await connectionApproval(database(), userId, workspaceId);
   const requests = await listConnectionRequests(database(), userId, workspaceId);
+  // X2-03 : reprendre un compte arrêté le remet sur la facture de l'agence.
+  const canResume = canManage && !(await connectionApproval(database(), userId, workspaceId, 'page')).required;
   // X2-05 : chez une agence, l'action principale invite le client, jamais son propre profil.
   const inviteFirst = canManage && holder.agencyClient;
 
@@ -162,7 +164,7 @@ export default async function AccountsPage({
                   ? 'reconnecter-page'
                   : account.kind === 'profile' && !account.isMine && needsReconnect && canManage && account.holderUserId !== null
                     ? 'demander'
-                    : canManage && account.status === 'paused'
+                    : canResume && account.status === 'paused'
                       ? 'reprendre-compte'
                       : account.canDisconnect && account.publishMode !== 'auto'
                         ? 'reprendre-auto'
@@ -228,6 +230,7 @@ export default async function AccountsPage({
                   </form>
                 )}
                 {mainAction === 'reprendre-compte' && pauseForm}
+                {canManage && !canResume && account.status === 'paused' && <p className="hint">Votre agence peut reprendre ce compte.</p>}
                 {mainAction === 'reprendre-auto' && publishModeForm}
                 {slotsMissing && onboardingOpen ? (
                   !returnBarShown && (
@@ -292,7 +295,7 @@ export default async function AccountsPage({
                       </form>
                     )}
                     {/* LNK-07 : ni rédaction ni publication, plus facturé à partir du mois suivant. */}
-                    {canManage && mainAction !== 'reprendre-compte' && pauseForm}
+                    {canManage && mainAction !== 'reprendre-compte' && (account.status !== 'paused' || canResume) && pauseForm}
                     {account.canDisconnect && (
                       <details>
                         <summary>Déconnecter ce compte</summary>

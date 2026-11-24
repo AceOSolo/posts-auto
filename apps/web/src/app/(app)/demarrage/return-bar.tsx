@@ -25,6 +25,9 @@ export async function OnboardingReturnBar() {
   const index = onboarding.steps.findIndex((step) => step.key === origin.step);
   const step = onboarding.steps[index];
   if (step === undefined) return null;
+  // X2-07 : le parcours a déjà avancé au-delà de l'étape suivante, ce détour est périmé.
+  const currentIndex = onboarding.steps.findIndex((candidate) => candidate.key === onboarding.current);
+  if (step.done && currentIndex > index + 1) return null;
   const total = onboarding.steps.length;
   return (
     <ReturnBarView

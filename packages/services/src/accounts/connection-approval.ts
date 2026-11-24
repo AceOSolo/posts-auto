@@ -74,7 +74,8 @@ export async function connectionHolder(db: Database, userId: string, workspaceId
     const workspace = await trx.selectFrom('workspaces as w').innerJoin('organizations as o', 'o.id', 'w.org_id').select(['w.name', 'o.kind']).where('w.id', '=', workspaceId).executeTakeFirstOrThrow();
     const person = await trx.selectFrom('users').select(['full_name', 'email']).where('id', '=', userId).executeTakeFirstOrThrow();
     const agencyClient = workspace.kind === 'agence';
-    return { personName: person.full_name ?? person.email, workspaceName: workspace.name, agencyClient, confirmHolder: agencyClient && (role === 'owner' || role === 'admin' || role === 'editor') };
+    const held = await trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspaceId).where('holder_user_id', '=', userId).where('kind', '=', 'profile').where('status', '<>', 'revoked').executeTakeFirst();
+    return { personName: person.full_name ?? person.email, workspaceName: workspace.name, agencyClient, confirmHolder: agencyClient && held === undefined && (role === 'owner' || role === 'admin' || role === 'editor') };
   });
 }
 
@@ -85,8 +86,7 @@ export async function connectionHolder(db: Database, userId: string, workspaceId
 export async function shouldOfferProfile(db: Database, userId: string, workspaceId: string): Promise<boolean> {
   const role = await asUser(db, userId, (trx) => workspaceRole(trx, userId, workspaceId));
   if (role === null || role === 'viewer') return false;
-  const { agencyClient, confirmHolder } = await connectionHolder(db, userId, workspaceId);
-  if (agencyClient && confirmHolder) return false;
+  if ((await connectionHolder(db, userId, workspaceId)).confirmHolder) return false;
   const delegate = await asSystem(db, (trx) => trx.selectFrom('account_delegates').select('account_id').where('workspace_id', '=', workspaceId).where('user_id', '=', userId).executeTakeFirst());
   if (delegate !== undefined) return false;
   return !(await connectionApproval(db, userId, workspaceId)).required;
