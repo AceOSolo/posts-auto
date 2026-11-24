@@ -1,6 +1,6 @@
 # Passage aux vraies clés
 
-Le plan ordonné pour passer de la recette (services simulés) à la vente, mis à jour le 23/11/2026 après les correctifs de production.
+Le plan ordonné pour passer de la recette (services simulés) à la vente, mis à jour le 24/11/2026 : prix et identité de l'éditeur se saisissent dans le back-office.
 
 Les délais sont des estimations, sauf mention « officiel ». LinkedIn ne publie aucun délai d'examen : une source tierce, non propre à cette API, cite 4 à 8 semaines au mieux, 3 à 4 mois couramment.
 
@@ -29,7 +29,7 @@ Les délais sont des estimations, sauf mention « officiel ». LinkedIn ne publi
 | --- | --- | --- | --- |
 | 1 | Fusionner les correctifs de recette, puis lancer `npm run check` | 1 jour | Vérifications vertes sur `main` |
 | 2 | Trancher D1 et D2 | 1 décision | Choix écrits dans ce document |
-| **3** | **Critique.** Remplir les 17 champs `<Todo>` des pages légales (société, TVA, hébergeur, durées), puis relecture juridique. LinkedIn exige une politique de confidentialité valable | 1 à 2 semaines | Plus aucun `<Todo>` en ligne |
+| **3** | **Critique.** Back-office, page « Offre et éditeur » : renseigner l'identité de l'éditeur (société, TVA, hébergeur, durées), puis faire relire les textes par un juriste et en saisir la date. LinkedIn exige une politique de confidentialité valable | 1 à 2 semaines | Pages légales sans la mention « Projet » |
 | 4 | Choisir serveur UE et domaine, déployer ([deploiement.md](./deploiement.md)) | 1 jour | `/sante` répond `{"ok":true}` |
 | **5** | **Critique.** Créer l'adresse e-mail professionnelle du domaine et la Page LinkedIn de l'éditeur, avec un super-administrateur | 1 jour | Page en ligne, adresse vérifiée |
 | **6** | **Critique.** Poser la question V-07 au support LinkedIn **avant tout dépôt** ([texte prêt](#question-v-07-à-poser-à-linkedin)) | Quelques jours à 2 semaines | Réponse écrite conservée |
@@ -40,7 +40,7 @@ Les délais sont des estimations, sauf mention « officiel ». LinkedIn ne publi
 | 11 | Stripe : activation du compte, IBAN, SEPA. Trancher D3 | 1 à 3 jours ouvrés | Compte activé |
 | 12 | Stripe Tax : siège, immatriculation TVA France, code produit, comportement **hors taxes** | 1 jour | Ligne « Stripe Tax » ✔ |
 | 13 | Stripe : produits et prix, portail enregistré, webhook à la version `2026-11-18.endive`, 6 événements | 1 jour | Lignes portail et webhook ✔ |
-| 14 | Renseigner les prix Stripe **en SQL** : aucun écran ne le permet ([commande](#étape-14--prix-stripe)) | 1 heure | Ligne « prix » ✔ |
+| 14 | Back-office, page « Offre et éditeur » : prix de chaque formule et de chaque pack, avec l'identifiant Stripe du prix | 1 heure | La page affiche « La vente est ouverte », ligne « prix » ✔ |
 | 15 | Facturation électronique : choisir une plateforme agréée. Réception obligatoire depuis le 01/09/2026, émission au 01/09/2027 pour les PME (officiel) | 1 à 3 semaines | Plateforme choisie |
 | 16 | Sauvegardes hors serveur (rclone) et essai de restauration | 1 jour | Essai X1 fait |
 | 17 | Supervision externe : déclarer `/sante` et `/sante/stockage`, alertes par e-mail ou SMS | 1 heure | Essai X2b : l'alerte arrive |
@@ -83,21 +83,6 @@ Les délais sont des estimations, sauf mention « officiel ». LinkedIn ne publi
 La réponse à la question 5 tranche la décision D1.
 
 ## Détail de certaines étapes
-
-### Étape 14 : prix Stripe
-
-Remplacer chaque identifiant par celui du prix créé dans Stripe, avec le compte d'administration :
-
-```sh
-docker compose -f compose.prod.yaml exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
-```
-
-```sql
-select key from plans where active;
-select key from quota_pack_offers where active;
-update plans set stripe_price_monthly = 'price_…', stripe_price_yearly = 'price_…' where key = '<formule>';
-update quota_pack_offers set stripe_price = 'price_…' where key = '<pack>';
-```
 
 ### Étape 23 : activer les pages
 
