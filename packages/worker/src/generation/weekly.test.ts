@@ -117,6 +117,31 @@ describe('rédaction hebdomadaire (REC-03)', () => {
   });
 });
 
+describe('première rédaction : chacun lit ce qu’il a à faire (X2-06)', () => {
+  it('qui prépare apprend qui valide ; qui décide reçoit son premier post à valider', async () => {
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const assistant = await createUser(db, 'assistante');
+    await addMember(db, ws, assistant, 'admin');
+    const sophie = await createUser(db, 'sophie');
+    await addMember(db, ws, sophie, 'admin');
+    await asSystem(db, (trx) => trx.updateTable('users').set({ full_name: 'Sophie Dirigeante' }).where('id', '=', sophie).execute());
+    const account = await createAccount(db, ws, { kind: 'page', holder_user_id: null, display_name: 'Page PME' });
+    await asSystem(db, async (trx) => {
+      await trx.insertInto('account_delegates').values({ account_id: account, workspace_id: ws, user_id: sophie }).execute();
+      await trx.insertInto('account_profiles').values({ account_id: account, workspace_id: ws, posts_per_week: 1 }).execute();
+    });
+    const outcome = await runWeeklyGeneration({ db, model: new FakeModel(), clock: () => RUN_1 }, ws);
+    expect(outcome.created).toBeGreaterThan(0);
+    const payloadOf = async (userId: string) =>
+      (await asSystem(db, (trx) => trx.selectFrom('notifications').select('payload').where('workspace_id', '=', ws).where('user_id', '=', userId).where('kind', '=', 'generation_terminee').where('channel', '=', 'email').executeTakeFirstOrThrow())).payload as Record<string, unknown>;
+    expect(await payloadOf(assistant)).toMatchObject({ first: true, preparer: true, waitingFor: ['Sophie Dirigeante'] });
+    const toSophie = await payloadOf(sophie);
+    expect(toSophie).toMatchObject({ first: true, firstPostId: expect.any(String) });
+    expect(toSophie['preparer']).toBeUndefined();
+  });
+});
+
 describe('relance de la rédaction (REC-04, GEN-03)', () => {
   it('relancer sans nouveauté ne crée rien et ne touche à rien', async () => {
     const before = await posts();

@@ -415,7 +415,7 @@ async function memberRole(db: Database, userId: string, workspaceId: string) {
 /** SUI-05 : rapport PDF d'un mois (`month` : un instant du mois voulu), pour les membres de l'espace. */
 export async function monthlyReportPdf(db: Database, userId: string, workspaceId: string, month: Date, now: Date = new Date()): Promise<{ pdf: Uint8Array; fileName: string }> {
   const role = await memberRole(db, userId, workspaceId);
-  await asSystem(db, (trx) => requirePlanFeature(trx, workspaceId, 'rapports', now));
+  await asSystem(db, (trx) => requirePlanFeature(trx, userId, workspaceId, 'rapports', now));
   const { start, end } = parisMonth(month);
   const data = await asSystem(db, async (trx) => monthlyReportData(trx, workspaceId, start, end, await statsVisibleAccounts(trx, userId, workspaceId, role)));
   const label = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit' }).format(start);
@@ -452,7 +452,7 @@ export async function setMonthlyReportEmail(db: Database, userId: string, worksp
   const role = await memberRole(db, userId, workspaceId);
   if (!canManageContent(role)) throw new ForbiddenError('monthlyReport');
   await asSystem(db, async (trx) => {
-    if (enabled) await requirePlanFeature(trx, workspaceId, 'rapports', now);
+    if (enabled) await requirePlanFeature(trx, userId, workspaceId, 'rapports', now);
     await trx.updateTable('workspaces').set({ monthly_report_email: enabled }).where('id', '=', workspaceId).execute();
   });
 }

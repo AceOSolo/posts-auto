@@ -2,7 +2,7 @@
  * Messages affichés après une action (passés par l'adresse de la page, ce qui fonctionne
  * sans JavaScript). Seuls des codes connus sont affichés : rien de libre ne vient de l'URL.
  */
-import { PAUSED_BY_AGENCY } from '@posts-auto/services';
+import { AGENCY_APPROVAL_NEEDED, FEATURE_BY_AGENCY, PAUSED_BY_AGENCY } from '@posts-auto/services';
 
 const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   valide: { tone: 'success', text: 'Post validé.' },
@@ -236,7 +236,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   'idee-dismissed': { tone: 'success', text: 'Idée écartée.' },
   'idee-new': { tone: 'success', text: 'Idée remise parmi les idées.' },
   idee_utilisee: { tone: 'error', text: 'Cette idée a déjà donné un post.' },
-  'demande-envoyee': { tone: 'success', text: 'Demande envoyée : le post sera rédigé dans l’heure, vous serez prévenu.' },
+  'demande-envoyee': { tone: 'success', text: 'Demande envoyée : le post sera rédigé dans quelques minutes, vous serez prévenu.' },
   demande_vide: { tone: 'error', text: 'Décrivez le post souhaité.' },
   compte_requis: { tone: 'error', text: 'Choisissez au moins un compte.' },
   'demande-non-envoyee': { tone: 'error', text: 'La demande n’a pas pu être envoyée : votre texte est conservé, réessayez dans un instant.' },
@@ -290,6 +290,20 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   ligne_incomplete: { tone: 'error', text: 'Complétez qui vous êtes, ce que vous proposez et à qui vous parlez.' },
   ligne_sans_brouillon: { tone: 'error', text: 'Aucune ligne éditoriale à valider : préparez-la d’abord.' },
   'validateur-designe': { tone: 'success', text: 'C’est noté : vous validerez les posts de ces comptes.' },
+  'validateur-choisi': { tone: 'success', text: 'C’est noté : cette personne validera les posts de ces comptes.' },
+  'validateur-invite': { tone: 'success', text: 'Invitation envoyée : cette personne validera les posts de ces comptes.' },
+  'invitation-connexion': { tone: 'success', text: 'Invitation envoyée : la personne connectera elle-même son profil LinkedIn.' },
+  invitation_soi_meme: { tone: 'error', text: 'Indiquez l’adresse de la personne dont le profil publiera, et non la vôtre.' },
+  lecteur_sans_connexion: { tone: 'error', text: 'Cette personne est lectrice de l’espace : changez d’abord son rôle dans Membres.' },
+  'rattachement-requis': { tone: 'error', text: 'Confirmez que ce profil est bien le vôtre et qu’il doit publier pour cet espace.' },
+  accord_agence_requis: { tone: 'error', text: AGENCY_APPROVAL_NEEDED },
+  'agence-prevenue': { tone: 'success', text: 'Votre agence est prévenue. Vous recevrez un e-mail dès qu’elle aura répondu.' },
+  'connexion-autorisee': { tone: 'success', text: 'Demande acceptée : la personne a reçu un e-mail pour connecter son profil.' },
+  'connexion-refusee': { tone: 'success', text: 'Demande refusée : la personne en est informée.' },
+  fonction_par_agence: { tone: 'error', text: FEATURE_BY_AGENCY },
+  'limite-comptes-agence': { tone: 'error', text: 'Un nouveau compte LinkedIn ne peut pas être ajouté pour l’instant : votre agence peut s’en occuper.' },
+  'compte-en-pause-client': { tone: 'success', text: 'Compte arrêté : rien n’est rédigé ni publié.' },
+  'publication-manuelle-client': { tone: 'success', text: 'Publication à la main : au créneau, le post validé est envoyé par e-mail au titulaire.' },
   trop_de_propositions: { tone: 'error', text: 'Trop de propositions demandées : réessayez dans une heure.' },
   essai_comptes: { tone: 'error', text: 'L’essai gratuit est limité à 3 comptes LinkedIn : choisissez une formule dans Paramètres, Abonnement, pour en connecter davantage.' },
   'limite-comptes': { tone: 'error', text: 'Un nouveau compte LinkedIn ne peut pas être ajouté pour l’instant : demandez au propriétaire de l’organisation de lever la limite.' },
@@ -441,5 +455,33 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
 
 export function messageFor(code: string | string[] | undefined): { tone: 'success' | 'error'; text: string } | null {
   if (typeof code !== 'string') return null;
-  return MESSAGES[code] ?? null;
+  return Object.hasOwn(MESSAGES, code) ? (MESSAGES[code] ?? null) : null;
+}
+
+/** Tout message qui parle de l'offre ou du paiement, y compris ceux ajoutés plus tard. */
+const BILLING_WORDS = /formule|abonnement|abonné|essai gratuit|essai,|\bessai\b.*(?:prolong|jours)|quota|\bpacks?\b|factur|paiement|impayé|souscription|\bprix\b/i;
+const NEUTRAL_FOR_CONTACT: Readonly<Record<string, string>> = {
+  redaction_quota: 'redaction_en_pause',
+  ia_non_incluse: 'redaction_en_pause',
+  quota_redaction_atteint: 'redaction_en_pause',
+  essai_comptes: 'limite-comptes-agence',
+  essai_termine: 'limite-comptes-agence',
+  abonnement_termine: 'limite-comptes-agence',
+  'compte-en-pause': 'compte-en-pause-client',
+  'publication-manuelle': 'publication-manuelle-client',
+};
+
+/** Ce message parle-t-il de l'offre ou du paiement ? */
+export function isBillingCode(code: string): boolean {
+  const message = messageFor(code);
+  return message !== null && BILLING_WORDS.test(message.text);
+}
+
+/**
+ * X1-02 : ce qu'en lit le contact d'un client d'agence, y compris par une adresse saisie ou un
+ * onglet ancien. Une erreur devient sa version neutre ; une confirmation sur l'offre disparaît.
+ */
+export function agencyContactCode(code: string): string | null {
+  if (!isBillingCode(code)) return code;
+  return NEUTRAL_FOR_CONTACT[code] ?? (messageFor(code)?.tone === 'error' ? 'fonction_par_agence' : null);
 }

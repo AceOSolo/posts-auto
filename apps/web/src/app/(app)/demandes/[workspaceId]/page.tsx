@@ -21,11 +21,13 @@ export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STATUS: Record<RequestStatus, string> = {
-  new: 'Reçue : rédaction dans l’heure',
+  new: 'Reçue : rédaction dans quelques minutes',
   in_progress: 'En cours de rédaction',
   done: 'Traitée',
   impossible: 'Non aboutie',
 };
+/** Au-delà, la file est chargée : on annonce le délai réel plutôt qu'une promesse dépassée. */
+const BUSY_QUEUE_MS = 15 * 60_000;
 const dateTime = frenchDateTime({ weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
 
 /** IDE-03, IDE-06 : demande d'un post précis, et suivi par le demandeur. */
@@ -53,11 +55,12 @@ export default async function RequestsPage({
   const aiPause = await aiPauseFor(database(), userId, workspaceId, new Date());
   const quotaReached = generation.blocker?.code === 'redaction_quota' ? generation.blocker : null;
   const nameOf = new Map(accountList.map((a) => [a.id, a.name]));
+  const now = Date.now();
 
   return (
     <>
       <PlanningBack workspaceId={workspaceId} />
-      <PageHeader title="Demander un post" description="Un post précis, à une date donnée : il est rédigé dans l’heure puis soumis à validation." />
+      <PageHeader title="Demander un post" description="Un post précis, à une date donnée : il est rédigé en quelques minutes puis soumis à validation." />
       <Flash code={message} />
 
       {/* Sans compte LinkedIn, une demande ne pourrait viser personne : on dit quoi faire d'abord. */}
@@ -102,7 +105,7 @@ export default async function RequestsPage({
             <li key={request.id} className="card">
               <p>
                 <span className={`badge ${request.status === 'done' ? 'status-publie' : request.status === 'impossible' ? 'status-erreur' : 'status-a_valider'}`}>
-                  {STATUS[request.status]}
+                  {request.status === 'new' && now - request.createdAt.getTime() > BUSY_QUEUE_MS ? 'Reçue : beaucoup de demandes, rédaction dans l’heure' : STATUS[request.status]}
                 </span>
               </p>
               <p className="pre">{request.rawText ?? request.details}</p>

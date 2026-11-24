@@ -7,7 +7,7 @@
  */
 import type { Tx } from '@posts-auto/db';
 import { RefusedError } from '../errors.ts';
-import { allowanceForWorkspace } from './allowance.ts';
+import { FEATURE_BY_AGENCY, allowanceForWorkspace, isAgencyContactOfOrg } from './allowance.ts';
 
 export const PLAN_FEATURES = ['canva', 'sources', 'statistiques', 'espaces_illimites', 'rapports'] as const;
 export type PlanFeature = (typeof PLAN_FEATURES)[number];
@@ -32,9 +32,11 @@ export async function hasPlanFeature(trx: Tx, workspaceId: string, feature: Plan
   return (await workspaceFeatures(trx, workspaceId, now)).has(feature);
 }
 
-/** Refuse l'action si la formule de l'espace ne comprend pas cette fonction. */
-export async function requirePlanFeature(trx: Tx, workspaceId: string, feature: PlanFeature, now: Date): Promise<void> {
+/** Refuse l'action si la formule de l'espace ne comprend pas cette fonction, sans parler de formule au client d'une agence. */
+export async function requirePlanFeature(trx: Tx, userId: string, workspaceId: string, feature: PlanFeature, now: Date): Promise<void> {
   if (!(await hasPlanFeature(trx, workspaceId, feature, now))) {
+    const { org_id: orgId } = await trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow();
+    if (await isAgencyContactOfOrg(trx, userId, orgId)) throw new RefusedError('fonction_par_agence', FEATURE_BY_AGENCY);
     throw new RefusedError('formule_insuffisante', `${FEATURE_REFUSALS[feature]} Changez de formule depuis la page Abonnement.`);
   }
 }

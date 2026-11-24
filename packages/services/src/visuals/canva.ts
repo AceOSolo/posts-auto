@@ -28,7 +28,7 @@ export async function confirmCanvaConnection(
   now: Date,
 ): Promise<void> {
   await requireManager(db, userId, workspaceId);
-  await asSystem(db, (trx) => requirePlanFeature(trx, workspaceId, 'canva', now));
+  await asSystem(db, (trx) => requirePlanFeature(trx, userId, workspaceId, 'canva', now));
   const tokens = await api.exchangeCode(input, now);
   await asSystem(db, async (trx) => {
     const values = {

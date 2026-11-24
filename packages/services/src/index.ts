@@ -36,6 +36,7 @@ export * from './posts/visual-review.ts';
 export * from './posts/mentions.ts';
 export * from './posts/post-queries.ts';
 export * from './posts/rework-notice.ts';
+export * from './accounts/connection-approval.ts';
 export * from './workspaces/members.ts';
 export * from './workspaces/workspaces.ts';
 export * from './audit.ts';

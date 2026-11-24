@@ -1,5 +1,5 @@
 import { timeLabel } from '@posts-auto/core';
-import { type AiPause, COMPANY_SIZES, type GenerationPhase, type GenerationProgress, NotFoundError, type Onboarding, type OnboardingStepKey, aiPauseFor, getOnboarding, listMyPosts } from '@posts-auto/services';
+import { type AiPause, COMPANY_SIZES, type GenerationPhase, type GenerationProgress, NotFoundError, type Onboarding, type OnboardingStepKey, aiPauseFor, getOnboarding, listMyPosts, postsAwaitingOthers } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -8,12 +8,16 @@ import { AiPaused } from '../../../../components/ai-paused.tsx';
 import { Flash } from '../../../../components/flash.tsx';
 import { PostPreview } from '../../../../components/post-preview.tsx';
 import { SubmitButton } from '../../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../../components/submit-token.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
+import { InviteHolderForm } from '../../comptes/invite-holder-form.tsx';
 import { GenerationNotice } from '../../planning/generation-notice.tsx';
 import {
   applySlotsAction,
+  assignValidatorAction,
   closeOnboardingAction,
+  inviteValidatorAction,
   launchFirstRunAction,
   openStepAction,
   prepareLineAction,
@@ -81,7 +85,8 @@ function Stepper({ onboarding, active }: { onboarding: Onboarding; active: Onboa
     <ol className={styles.stepper} aria-label={`${onboarding.doneCount} étapes faites sur ${steps.length}`}>
       {steps.map((step, index) => {
         const isActive = step.key === active;
-        const reachable = step.done || step.key === current;
+        // Le client invité connectera son profil plus tard : l'étape reste ouverte pendant la suite.
+        const reachable = step.done || step.key === current || (step.key === 'comptes' && onboarding.invitedHolders.length > 0);
         const content = (
           <>
             <span className={styles.dot} aria-hidden="true">
@@ -109,6 +114,36 @@ function CompanyStep({ onboarding }: { onboarding: Onboarding }) {
         Enregistrer et continuer
       </SubmitButton>
     </form>
+  );
+}
+
+/** X2-05 : sur l'espace d'un client, le profil à connecter est le sien. */
+function ClientAccountsStep({ onboarding }: { onboarding: Onboarding }) {
+  const { workspaceId, invitedHolders, canAssignValidators } = onboarding;
+  return (
+    <>
+      {invitedHolders.length > 0 && (
+        <p className={styles.doneSummary}>
+          Invitation envoyée à <strong>{invitedHolders.map((person) => person.name).join(', ')}</strong>. Son profil apparaîtra ici dès qu’il sera connecté.
+        </p>
+      )}
+      {canAssignValidators ? <InviteHolderForm workspaceId={workspaceId} back="demarrage" primary={invitedHolders.length === 0} /> : <p className="hint">Un administrateur de l’espace invite le client.</p>}
+      <details className={styles.more}>
+        <summary>Plus d’options</summary>
+        <ul className={styles.plain}>
+          <li>
+            <OpenStep workspaceId={workspaceId} step="comptes" target="comptes">
+              Connecter plutôt une page d’entreprise
+            </OpenStep>
+          </li>
+          <li>
+            <OpenStep workspaceId={workspaceId} step="comptes" target="profil">
+              Connecter mon propre profil sur cet espace
+            </OpenStep>
+          </li>
+        </ul>
+      </details>
+    </>
   );
 }
 
@@ -229,7 +264,7 @@ function LineStep({ onboarding, siteUnreadable, withoutSite, aiPause }: { onboar
 }
 
 function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
-  const { workspaceId, accountsToFinish, canAssignValidators } = onboarding;
+  const { workspaceId, accountsToFinish, canAssignValidators, validatorCandidates, agencyClient } = onboarding;
   const withoutSlots = accountsToFinish.filter((account) => account.needsSlots);
   const withoutValidator = accountsToFinish.filter((account) => account.needsValidator);
   if (withoutSlots.length > 0) {
@@ -265,23 +300,58 @@ function SlotsStep({ onboarding }: { onboarding: Onboarding }) {
   return (
     <>
       <p>
-        Il manque une personne pour valider les posts de <strong>{withoutValidator.map((account) => account.name).join(', ')}</strong>.
+        Qui valide les posts de <strong>{withoutValidator.map((account) => account.name).join(', ')}</strong> ?
       </p>
       {canAssignValidators ? (
         <>
+          {/* Chez une agence, c'est d'abord le client qui décide de ce qui part en son nom. */}
+          {agencyClient && <InviteValidatorForm workspaceId={workspaceId} primary />}
           <form action={validateMyselfAction.bind(null, workspaceId)}>
-            <SubmitButton className="primary" pendingLabel="Enregistrement…">
+            <SubmitButton {...(agencyClient ? { className: 'link' } : { className: 'primary' })} pendingLabel="Enregistrement…">
               Je valide moi-même
             </SubmitButton>
           </form>
-          <OpenStep workspaceId={workspaceId} step="creneaux" target="validateurs">
-            Choisir quelqu’un d’autre
-          </OpenStep>
+          <details className={styles.more}>
+            <summary>Choisir quelqu’un d’autre</summary>
+            {validatorCandidates.length > 0 && (
+              <form action={assignValidatorAction.bind(null, workspaceId)} className="stack">
+                <label htmlFor="validateur">Une personne de l’espace</label>
+                <select id="validateur" name="membre" required defaultValue="">
+                  <option value="" disabled>
+                    Choisir
+                  </option>
+                  {validatorCandidates.map((person) => (
+                    <option key={person.id} value={person.id}>
+                      {person.name}
+                    </option>
+                  ))}
+                </select>
+                <SubmitButton pendingLabel="Enregistrement…">Confirmer ce choix</SubmitButton>
+              </form>
+            )}
+            {!agencyClient && <InviteValidatorForm workspaceId={workspaceId} primary={false} />}
+          </details>
         </>
       ) : (
         <p className="hint">Un administrateur de l’espace choisit qui valide.</p>
       )}
     </>
+  );
+}
+
+/** X2-04 : inviter la personne qui valide, sans quitter l'étape. */
+function InviteValidatorForm({ workspaceId, primary }: { workspaceId: string; primary: boolean }) {
+  return (
+    <form action={inviteValidatorAction.bind(null, workspaceId)} className="stack">
+      <SubmitToken />
+      <label htmlFor="validateur-email">Inviter par e-mail</label>
+      <input id="validateur-email" name="email" type="email" required autoComplete="off" />
+      <label htmlFor="validateur-nom">Son nom (facultatif)</label>
+      <input id="validateur-nom" name="nom" type="text" autoComplete="off" maxLength={120} />
+      <SubmitButton {...(primary ? { className: 'primary' } : {})} pendingLabel="Envoi…">
+        Inviter et confirmer
+      </SubmitButton>
+    </form>
   );
 }
 
@@ -342,7 +412,7 @@ function DoneStep({ onboarding, stepKey }: { onboarding: Onboarding; stepKey: On
 }
 
 /** La prise en main : le premier post à valider, le rythme de la semaine, et où trouver quoi. */
-function GettingStarted({ onboarding, firstPostId }: { onboarding: Onboarding; firstPostId: string | null }) {
+function GettingStarted({ onboarding, firstPostId, awaiting }: { onboarding: Onboarding; firstPostId: string | null; awaiting: { readonly count: number; readonly deciders: readonly string[] } }) {
   const { workspaceId, autoGeneration, canManage, closed } = onboarding;
   return (
     <section aria-labelledby="prise-en-main" className={`card ${styles.stepCard}`}>
@@ -360,15 +430,35 @@ function GettingStarted({ onboarding, firstPostId }: { onboarding: Onboarding; f
           )}
         </li>
         <li>
-          <strong>Vous validez.</strong> Lisez, corrigez si besoin et validez, dans l’application ou depuis l’e-mail de rappel.
+          {firstPostId === null && awaiting.deciders.length > 0 ? (
+            <>
+              <strong>{awaiting.deciders.join(', ')} valide.</strong> Vous pouvez relire et corriger les posts ; la décision de publier revient à cette personne.
+            </>
+          ) : (
+            <>
+              <strong>Vous validez.</strong> Lisez, corrigez si besoin et validez, dans l’application ou depuis l’e-mail de rappel.
+            </>
+          )}
         </li>
         <li>
           <strong>Rostra publie.</strong> Chaque post validé part seul sur LinkedIn, au créneau prévu.
         </li>
       </ol>
-      <Link href={firstPostId === null ? '/' : `/posts/${firstPostId}`} className="button primary">
-        {firstPostId === null ? 'Voir mes posts à valider' : 'Valider mon premier post'}
-      </Link>
+      {/* X2-06 : une personne qui prépare n'est pas invitée à valider ce qu'elle ne peut pas valider. */}
+      {firstPostId === null && awaiting.count > 0 ? (
+        <>
+          <p>
+            {awaiting.count} post{awaiting.count > 1 ? 's' : ''} {awaiting.count > 1 ? 'attendent' : 'attend'} {awaiting.deciders.length > 0 ? `la validation de ${awaiting.deciders.join(', ')}` : 'qu’une personne soit désignée pour les valider'}.
+          </p>
+          <Link href={`/planning/${workspaceId}`} className="button primary">
+            Voir les posts
+          </Link>
+        </>
+      ) : (
+        <Link href={firstPostId === null ? '/' : `/posts/${firstPostId}`} className="button primary">
+          {firstPostId === null ? 'Voir mes posts à valider' : 'Valider mon premier post'}
+        </Link>
+      )}
       <details className={styles.more}>
         <summary>Où trouver quoi</summary>
         <dl className={styles.menuGuide}>
@@ -475,7 +565,7 @@ export default async function OnboardingPage({
   const aiPause = await aiPauseFor(database(), userId, workspaceId, new Date());
 
   // Une étape déjà faite se rouvre ; une étape à venir attend son tour.
-  const asked = steps.find((step) => step.key === etape && (step.done || step.key === current));
+  const asked = steps.find((step) => step.key === etape && (step.done || step.key === current || (step.key === 'comptes' && onboarding.invitedHolders.length > 0)));
   const active: OnboardingStepKey | 'prise-en-main' = asked?.key ?? current ?? 'prise-en-main';
   const activeIndex = steps.findIndex((step) => step.key === active);
   const activeStep = steps[activeIndex];
@@ -485,6 +575,7 @@ export default async function OnboardingPage({
     const posts = await listMyPosts(database(), userId, new Date());
     firstPostId = posts.find((post) => post.workspaceId === workspaceId && post.status === 'a_valider')?.id ?? null;
   }
+  const awaiting = active === 'prise-en-main' ? await postsAwaitingOthers(database(), userId, workspaceId) : { count: 0, deciders: [] };
 
   return (
     <div className={styles.page}>
@@ -492,7 +583,7 @@ export default async function OnboardingPage({
       <Flash code={message} />
       <Stepper onboarding={onboarding} active={active} />
       {activeStep === undefined ? (
-        <GettingStarted onboarding={onboarding} firstPostId={firstPostId} />
+        <GettingStarted onboarding={onboarding} firstPostId={firstPostId} awaiting={awaiting} />
       ) : (
         <>
           <section aria-labelledby="etape-titre" className={`card ${styles.stepCard}`}>
@@ -500,8 +591,8 @@ export default async function OnboardingPage({
               Étape {activeIndex + 1} sur {steps.length}
               {!activeStep.done && ` · ${GUIDE[activeStep.key].time.startsWith('quelques') ? '' : 'environ '}${GUIDE[activeStep.key].time}`}
             </p>
-            <h2 id="etape-titre">{GUIDE[activeStep.key].heading}</h2>
-            <p>{GUIDE[activeStep.key].why}</p>
+            <h2 id="etape-titre">{activeStep.key === 'comptes' && onboarding.agencyClient ? 'Connectez le compte LinkedIn de votre client' : GUIDE[activeStep.key].heading}</h2>
+            <p>{activeStep.key === 'comptes' && onboarding.agencyClient ? 'Votre client connecte lui-même son profil. Ses posts partiront sur son compte, jamais sur le vôtre.' : GUIDE[activeStep.key].why}</p>
             {activeStep.done ? (
               canManage ? (
                 <DoneStep onboarding={onboarding} stepKey={activeStep.key} />
@@ -513,7 +604,7 @@ export default async function OnboardingPage({
             ) : activeStep.key === 'entreprise' ? (
               <CompanyStep onboarding={onboarding} />
             ) : activeStep.key === 'comptes' ? (
-              <AccountsStep workspaceId={workspaceId} />
+              onboarding.agencyClient ? <ClientAccountsStep onboarding={onboarding} /> : <AccountsStep workspaceId={workspaceId} />
             ) : activeStep.key === 'ligne' ? (
               <LineStep onboarding={onboarding} siteUnreadable={message === 'site_illisible'} withoutSite={sansSite === '1'} aiPause={aiPause} />
             ) : activeStep.key === 'creneaux' ? (

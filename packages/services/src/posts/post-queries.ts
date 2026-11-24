@@ -403,9 +403,44 @@ export interface PostDetail extends PostCard {
   readonly visualTask: VisualTaskState | null;
   /** Le refus peut encore être annulé : la reprise n'a pas commencé. */
   readonly canUndoRefusal: boolean;
+  /** X2-06 : à valider par d'autres personnes, nommées ici ; null si la personne décide elle-même. */
+  readonly waitingFor: readonly string[] | null;
+}
+
+/**
+ * X2-06 : les personnes qui décident d'un compte, titulaire et délégués hors lecteurs. Lu en
+ * contexte système : le propriétaire titulaire n'est pas forcément visible d'un collaborateur.
+ * L'appelant a déjà vérifié son accès à l'espace.
+ */
+export async function accountDeciderNames(db: Database, accountIds: readonly string[]): Promise<Map<string, { readonly id: string; readonly name: string }[]>> {
+  const result = new Map<string, { id: string; name: string }[]>(accountIds.map((id) => [id, []]));
+  if (accountIds.length === 0) return result;
+  await asSystem(db, async (trx) => {
+    const holders = await trx.selectFrom('social_accounts as a').innerJoin('users as u', 'u.id', 'a.holder_user_id').select(['a.id as account_id', 'u.id', 'u.full_name', 'u.email']).where('a.id', 'in', [...accountIds]).execute();
+    const delegates = await trx
+      .selectFrom('account_delegates as d')
+      .innerJoin('users as u', 'u.id', 'd.user_id')
+      .innerJoin('workspace_members as m', (join) => join.onRef('m.user_id', '=', 'd.user_id').onRef('m.workspace_id', '=', 'd.workspace_id'))
+      .select(['d.account_id', 'u.id', 'u.full_name', 'u.email'])
+      .where('d.account_id', 'in', [...accountIds])
+      .where('m.role', '<>', 'viewer')
+      .execute();
+    for (const person of [...holders, ...delegates]) {
+      const list = result.get(person.account_id);
+      if (list !== undefined && !list.some((known) => known.id === person.id)) list.push({ id: person.id, name: person.full_name ?? person.email });
+    }
+  });
+  return result;
 }
 
 export async function getPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<PostDetail> {
+  const detail = await readPostDetail(db, userId, postId, now);
+  if (detail.waitingFor === null) return detail;
+  const people = (await accountDeciderNames(db, [detail.accountId])).get(detail.accountId) ?? [];
+  return { ...detail, waitingFor: people.map((person) => person.name) };
+}
+
+async function readPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<PostDetail> {
   return asUser(db, userId, async (trx) => {
     const row = await baseQuery(trx)
       .leftJoin('users as decider', 'decider.id', 'p.decided_by')
@@ -468,6 +503,7 @@ export async function getPostDetail(db: Database, userId: string, postId: string
       firstCommentStatus: row.first_comment_status as 'posted' | 'failed' | 'skipped' | null,
       firstCommentError: row.first_comment_error,
       canUndoRefusal,
+      waitingFor: row.status === 'a_valider' && access.relation === 'none' ? [] : null,
       canSetManualUrl: row.status === 'publie' && row.published_manually && (access.relation === 'holder' || access.actor.kind === 'user' && access.actor.isWorkspaceManager),
       visualTask:
         task === undefined

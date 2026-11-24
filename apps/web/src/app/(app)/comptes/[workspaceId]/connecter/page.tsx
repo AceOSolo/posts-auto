@@ -1,4 +1,4 @@
-import { ForbiddenError, NotFoundError, connectRefusalMessage, profileConnectionLimit, requireCanConnectProfile } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, connectRefusalMessage, connectionApproval, connectionHolder, isManagedByAgency, profileConnectionLimit, requireCanConnectProfile } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
@@ -6,7 +6,7 @@ import { Flash } from '../../../../../components/flash.tsx';
 import { SubmitButton } from '../../../../../components/submit-button.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
-import { notifyLimitAction, startConnection } from '../../actions.ts';
+import { askAgencyAction, notifyLimitAction, startConnection } from '../../actions.ts';
 
 export const metadata: Metadata = { title: 'Connecter mon profil LinkedIn' };
 
@@ -36,9 +36,38 @@ export default async function ConnectPage({
     throw error;
   }
 
+  // X2-03 : chez une agence abonnée, un nouveau compte se décide avec elle, avant LinkedIn.
+  const approval = await connectionApproval(database(), userId, workspaceId);
+  if (approval.required) {
+    return (
+      <>
+        <p>
+          <Link href={`/comptes/${workspaceId}`}>← Comptes LinkedIn</Link>
+        </p>
+        <h1>Connecter mon profil LinkedIn</h1>
+        <Flash code={message} />
+        <section className="card stack">
+          {approval.requested ? (
+            <p>Votre demande est partie. Vous recevrez un e-mail dès que votre agence aura répondu.</p>
+          ) : (
+            <>
+              <p>Votre agence décide de l’ajout des comptes LinkedIn sur cet espace. Demandez-lui de connecter votre profil.</p>
+              <form action={askAgencyAction.bind(null, workspaceId)}>
+                <SubmitButton className="primary" pendingLabel="Envoi…">
+                  Prévenir mon agence
+                </SubmitButton>
+              </form>
+            </>
+          )}
+        </section>
+      </>
+    );
+  }
+
   // Une limite qui bloquerait au retour de LinkedIn se dit ici, avec ce que la personne peut y faire.
   const limit = await profileConnectionLimit(database(), userId, workspaceId, new Date());
   if (limit !== null) {
+    const agencyContact = await isManagedByAgency(database(), userId, workspaceId);
     return (
       <>
         <p>
@@ -55,11 +84,11 @@ export default async function ConnectPage({
           </section>
         ) : (
           <section className="card stack">
-            <p>Un nouveau compte LinkedIn ne peut pas être ajouté pour l’instant. Votre administrateur peut lever cette limite.</p>
-            {message !== 'essai_comptes_prevenu' && (
+            <p>{agencyContact ? 'Un nouveau compte LinkedIn ne peut pas être ajouté pour l’instant. Votre agence peut s’en occuper.' : 'Un nouveau compte LinkedIn ne peut pas être ajouté pour l’instant. Votre administrateur peut lever cette limite.'}</p>
+            {message !== 'essai_comptes_prevenu' && message !== 'agence-prevenue' && (
               <form action={notifyLimitAction.bind(null, workspaceId)}>
                 <SubmitButton className="primary" pendingLabel="Envoi…">
-                  Prévenir mon administrateur
+                  {agencyContact ? 'Prévenir mon agence' : 'Prévenir mon administrateur'}
                 </SubmitButton>
               </form>
             )}
@@ -69,6 +98,7 @@ export default async function ConnectPage({
     );
   }
 
+  const holder = await connectionHolder(database(), userId, workspaceId);
   return (
     <>
       <p>
@@ -76,6 +106,15 @@ export default async function ConnectPage({
       </p>
       <h1>Connecter mon profil LinkedIn</h1>
       <Flash code={message} />
+      {/* X2-05 : avant LinkedIn, à qui appartient le compte et pour qui il publiera. */}
+      {holder.agencyClient && (
+        <p className="notice" role="status">
+          <span>
+            Vous connectez le profil personnel de <strong>{holder.personName}</strong> à l’espace <strong>{holder.workspaceName}</strong> : ses posts partiront sur ce profil.
+          </span>
+          {holder.confirmHolder && <Link href={`/comptes/${workspaceId}#inviter-titulaire`}>Inviter plutôt le client</Link>}
+        </p>
+      )}
       <section className="card">
         <h2>Ce que vous acceptez</h2>
         <ul>
@@ -99,6 +138,11 @@ export default async function ConnectPage({
           <input type="checkbox" name="accord" value="oui" required /> J’accepte la publication en mon nom et la conservation de mon profil, comme
           décrit ci-dessus.
         </label>
+        {holder.confirmHolder && (
+          <label className="check">
+            <input type="checkbox" name="rattachement" value="oui" required /> Ce profil est bien le mien, et je veux qu’il publie pour {holder.workspaceName}.
+          </label>
+        )}
         <label className="check">
           <input type="checkbox" name="apprentissage" value="oui" /> Facultatif : j’accepte que mes corrections et les statistiques de mes posts servent
           à améliorer les textes qui me sont proposés.

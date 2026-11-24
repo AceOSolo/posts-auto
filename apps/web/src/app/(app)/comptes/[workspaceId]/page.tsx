@@ -1,4 +1,4 @@
-import { type AccountSummary, connectRefusalMessage, connectionLimit, getOnboarding, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
+import { type AccountSummary, connectRefusalMessage, connectionApproval, connectionHolder, connectionLimit, getOnboarding, isManagedByAgency, listConnectionRequests, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
@@ -11,7 +11,8 @@ import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
 import { askReconnectAction, delegatesAction, pauseAction } from '../../espace/actions.ts';
 import { STEP_COOKIE, parseStepCookie } from '../../demarrage/step-cookie.ts';
-import { autoValidateAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
+import { askAgencyForPageAction, autoValidateAction, decideConnectionAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
+import { InviteHolderForm } from '../invite-holder-form.tsx';
 import { AccountAvatar } from './account-avatar.tsx';
 import styles from './comptes.module.css';
 
@@ -28,17 +29,17 @@ const STATUS: Record<string, string> = {
 const dateFormat = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'Europe/Paris' });
 
 /** Ce que l'utilisateur doit retenir sur ce compte, en une phrase. */
-function accountState(account: AccountSummary): { text: string; tone: 'stateOk' | 'stateWarning' | 'stateError' | 'stateInfo' } {
+function accountState(account: AccountSummary, billedHere: boolean): { text: string; tone: 'stateOk' | 'stateWarning' | 'stateError' | 'stateInfo' } {
   if (account.connectionExpiresAt === null || account.status === 'expired') {
     return { text: 'Connexion à renouveler : les posts de ce compte ne partiront pas.', tone: 'stateError' };
   }
-  if (account.status === 'paused') return { text: 'Compte arrêté : rien n’est rédigé ni publié, et il n’est plus facturé à partir du mois suivant.', tone: 'stateWarning' };
+  if (account.status === 'paused') return { text: billedHere ? 'Compte arrêté : rien n’est rédigé ni publié, et il n’est plus facturé à partir du mois suivant.' : 'Compte arrêté : rien n’est rédigé ni publié.', tone: 'stateWarning' };
   if (!account.hasValidator) return { text: 'Personne ne valide ce compte : ses posts ne partiront pas. Choisissez qui les valide.', tone: 'stateError' };
   if (account.status === 'expiring') {
     return { text: `La connexion expire le ${dateFormat.format(account.connectionExpiresAt)} : reconnectez ce compte pour que ses posts continuent de partir.`, tone: 'stateWarning' };
   }
   if (account.publishMode === 'manual') {
-    return { text: 'Publication à la main : au créneau, le post validé est envoyé par e-mail au titulaire. Le compte reste facturé.', tone: 'stateWarning' };
+    return { text: `Publication à la main : au créneau, le post validé est envoyé par e-mail au titulaire.${billedHere ? ' Le compte reste facturé.' : ''}`, tone: 'stateWarning' };
   }
   if (account.publishMode === 'webhook') {
     return { text: `Publication par un ancien scénario (${account.webhookHost ?? 'webhook'}). La publication automatique peut le remplacer.`, tone: 'stateInfo' };
@@ -76,6 +77,16 @@ export default async function AccountsPage({
   const returnBarShown = onboardingOpen && parseStepCookie((await cookies()).get(STEP_COOKIE)?.value)?.workspaceId === workspaceId;
   // W2-05 : la limite se voit ici, avant toute connexion, avec ce que la personne peut y faire.
   const limit = canManage ? await connectionLimit(database(), userId, workspaceId, new Date()) : null;
+  // X1-02 : le contact d'un client d'agence ne lit rien sur la facture de l'agence.
+  const billedHere = !(await isManagedByAgency(database(), userId, workspaceId));
+  const holder = await connectionHolder(database(), userId, workspaceId);
+  const approval = await connectionApproval(database(), userId, workspaceId);
+  const requests = await listConnectionRequests(database(), userId, workspaceId);
+  // X2-03 : reprendre un compte arrêté le remet sur la facture de l'agence.
+  const pageApproval = await connectionApproval(database(), userId, workspaceId, 'page');
+  const canResume = canManage && !pageApproval.required;
+  // X2-05 : chez une agence, l'action principale invite le client, jamais son propre profil.
+  const inviteFirst = canManage && holder.agencyClient;
 
   return (
     <>
@@ -84,16 +95,22 @@ export default async function AccountsPage({
         action={
           <div className={styles.headerActions}>
             {/* LNK-02 : une personne qui administre les pages sur LinkedIn les ajoute en une fois. */}
-            {showPages && limit === null && (
+            {showPages && limit === null && pageApproval.required && !pageApproval.requested && (
+              <form action={askAgencyForPageAction.bind(null, workspaceId)}>
+                <SubmitButton pendingLabel="Envoi…">Demander à mon agence d’ajouter une page</SubmitButton>
+              </form>
+            )}
+            {showPages && limit === null && pageApproval.required && pageApproval.requested && <p className="hint">Demande envoyée à votre agence.</p>}
+            {showPages && limit === null && !pageApproval.required && (
               <form action={startPagesConnection.bind(null, workspaceId)}>
                 <button type="submit" {...(hasMine ? { className: 'primary' } : {})}>
                   Connecter des pages d’entreprise
                 </button>
               </form>
             )}
-            {!hasMine && canConnectProfile && (
-              <Link href={`/comptes/${workspaceId}/connecter`} className="button primary">
-                Connecter mon profil LinkedIn
+            {!hasMine && canConnectProfile && !inviteFirst && (
+              <Link href={`/comptes/${workspaceId}/connecter`} className={approval.required ? 'button' : 'button primary'}>
+                {approval.required ? 'Demander à connecter mon profil' : 'Connecter mon profil LinkedIn'}
               </Link>
             )}
           </div>
@@ -108,12 +125,43 @@ export default async function AccountsPage({
           {limit.canSubscribe && <Link href={`/abonnement/${workspaceId}`}>Choisir une formule</Link>}
         </p>
       )}
+      {requests.length > 0 && (
+        <section id="demandes" aria-labelledby="demandes-titre" className="card stack">
+          <h2 id="demandes-titre">Demandes à décider</h2>
+          <p className="hint">Chaque compte autorisé s’ajoute à votre abonnement.</p>
+          <ul className={styles.list}>
+            {requests.map((request) => (
+              <li key={request.userId} className="stack">
+                <p>
+                  <strong>{request.name}</strong> demande à ajouter un compte LinkedIn.
+                </p>
+                <form action={decideConnectionAction.bind(null, workspaceId, request.userId, true)}>
+                  <SubmitButton className="primary">Autoriser</SubmitButton>
+                </form>
+                <form action={decideConnectionAction.bind(null, workspaceId, request.userId, false)}>
+                  <SubmitButton className="link">Refuser</SubmitButton>
+                </form>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {inviteFirst && (
+        <details id="inviter-titulaire" className="card" open={accounts.length === 0}>
+          <summary>Inviter le client à connecter son profil</summary>
+          <div className="stack">
+            <p className="hint">Il reçoit un lien et connecte lui-même son profil LinkedIn. Ses posts partent sur son compte, après sa validation.</p>
+            <InviteHolderForm workspaceId={workspaceId} back="comptes" primary />
+            {!hasMine && canConnectProfile && <Link href={`/comptes/${workspaceId}/connecter`}>Connecter plutôt mon propre profil</Link>}
+          </div>
+        </details>
+      )}
       {accounts.length === 0 ? (
         <p className="muted">Aucun compte connecté dans cet espace.</p>
       ) : (
         <ul className={`cards ${styles.list}`}>
           {accounts.map((account) => {
-            const state = accountState(account);
+            const state = accountState(account, billedHere);
             const canReconnect = account.isMine && account.kind === 'profile';
             const needsReconnect = account.status === 'expired' || account.status === 'expiring' || account.connectionExpiresAt === null;
             // Une seule action en vue : ce qui débloque le compte, sinon sa personnalisation. Le reste est dans « Options ».
@@ -124,7 +172,7 @@ export default async function AccountsPage({
                   ? 'reconnecter-page'
                   : account.kind === 'profile' && !account.isMine && needsReconnect && canManage && account.holderUserId !== null
                     ? 'demander'
-                    : canManage && account.status === 'paused'
+                    : canResume && account.status === 'paused'
                       ? 'reprendre-compte'
                       : account.canDisconnect && account.publishMode !== 'auto'
                         ? 'reprendre-auto'
@@ -132,15 +180,15 @@ export default async function AccountsPage({
             const pauseForm = (
               <form action={pauseAction.bind(null, workspaceId, account.id)}>
                 <input type="hidden" name="pause" value={account.status === 'paused' ? 'non' : 'oui'} />
-                <SubmitButton {...(mainAction === 'reprendre-compte' ? { className: 'primary' } : {})}>{account.status === 'paused' ? 'Reprendre ce compte' : 'Arrêter ce compte et sa facturation'}</SubmitButton>
-                {account.status !== 'paused' && <p className="hint">Rien n’est plus rédigé ni publié, et le compte n’est plus facturé à partir du mois suivant.</p>}
+                <SubmitButton {...(mainAction === 'reprendre-compte' ? { className: 'primary' } : {})}>{account.status === 'paused' ? 'Reprendre ce compte' : billedHere ? 'Arrêter ce compte et sa facturation' : 'Arrêter ce compte'}</SubmitButton>
+                {account.status !== 'paused' && <p className="hint">{billedHere ? 'Rien n’est plus rédigé ni publié, et le compte n’est plus facturé à partir du mois suivant.' : 'Rien n’est plus rédigé ni publié.'}</p>}
               </form>
             );
             const publishModeForm = (
               <form action={publishModeAction.bind(null, workspaceId, account.id)}>
                 <input type="hidden" name="mode" value={account.publishMode === 'auto' ? 'manual' : 'auto'} />
                 <SubmitButton {...(mainAction === 'reprendre-auto' ? { className: 'primary' } : {})}>{account.publishMode === 'auto' ? 'Publier moi-même' : 'Reprendre la publication automatique'}</SubmitButton>
-                {account.publishMode === 'auto' && <p className="hint">Au créneau, le post validé vous est envoyé par e-mail. Le compte reste facturé.</p>}
+                {account.publishMode === 'auto' && <p className="hint">Au créneau, le post validé vous est envoyé par e-mail.{billedHere ? ' Le compte reste facturé.' : ''}</p>}
               </form>
             );
             // Sans créneau, l'action utile est de les choisir : dans le démarrage s'il est en cours, sinon sur la fiche.
@@ -190,6 +238,7 @@ export default async function AccountsPage({
                   </form>
                 )}
                 {mainAction === 'reprendre-compte' && pauseForm}
+                {canManage && !canResume && account.status === 'paused' && <p className="hint">Votre agence peut reprendre ce compte.</p>}
                 {mainAction === 'reprendre-auto' && publishModeForm}
                 {slotsMissing && onboardingOpen ? (
                   !returnBarShown && (
@@ -254,7 +303,7 @@ export default async function AccountsPage({
                       </form>
                     )}
                     {/* LNK-07 : ni rédaction ni publication, plus facturé à partir du mois suivant. */}
-                    {canManage && mainAction !== 'reprendre-compte' && pauseForm}
+                    {canManage && mainAction !== 'reprendre-compte' && (account.status !== 'paused' || canResume) && pauseForm}
                     {account.canDisconnect && (
                       <details>
                         <summary>Déconnecter ce compte</summary>

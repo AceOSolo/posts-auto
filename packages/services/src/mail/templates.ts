@@ -118,14 +118,18 @@ export function signupMail(ctx: TemplateContext, url: string): RenderedMail {
 }
 
 /** ONB-07 : invitation dans un espace ; `validDays` : durée du lien, null pour un lien de 15 minutes. */
-export function invitationMail(ctx: TemplateContext, url: string, workspaceName: string, inviterName: string | null, validDays: number | null = null, role: string | null = null): RenderedMail {
+export function invitationMail(ctx: TemplateContext, url: string, workspaceName: string, inviterName: string | null, validDays: number | null = null, role: string | null = null, purpose: 'connecter' | 'valider' | null = null): RenderedMail {
   // Chacun lit ce qu'il fera vraiment : la com' pilote, le lecteur suit, le titulaire valide.
   const mission =
-    role === 'admin' || role === 'editor'
-      ? 'Vous y pilotez la communication : planning, rédaction et suivi des validations de chaque compte.'
-      : role === 'viewer'
-        ? 'Vous y suivez le planning et les posts de l’équipe.'
-        : 'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans votre accord.';
+    purpose === 'connecter'
+      ? 'Connectez votre profil LinkedIn : une minute, une seule fois. Vos posts vous seront ensuite proposés, à valider, corriger ou refuser. Rien ne part sans votre accord.'
+      : purpose === 'valider'
+        ? 'Vous y validez les posts de cet espace, à relire, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans votre accord.'
+        : role === 'admin' || role === 'editor'
+          ? 'Vous y pilotez la communication : planning, rédaction et suivi des validations de chaque compte.'
+          : role === 'viewer'
+            ? 'Vous y suivez le planning et les posts de l’équipe.'
+            : 'Vous y recevrez les posts proposés pour votre profil, à valider, corriger ou refuser en quelques secondes depuis votre téléphone. Rien ne part sans votre accord.';
   return compose(
     ctx,
     `Invitation : posts LinkedIn de ${workspaceName}`,
@@ -348,6 +352,22 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
           footer,
         );
       }
+      if (payload['first'] === true && created > 0 && payload['preparer'] === true) {
+        // X2-06 : la personne prépare, une autre décide : on ne l'invite pas à valider.
+        const names = Array.isArray(payload['waitingFor']) ? payload['waitingFor'].filter((name): name is string => typeof name === 'string') : [];
+        return compose(
+          ctx,
+          'Vos premiers posts sont prêts',
+          [
+            names.length > 0
+              ? `${plural(created, 'post')} ${created > 1 ? 'attendent' : 'attend'} la validation de ${names.join(', ')}.`
+              : `${plural(created, 'post')} ${created > 1 ? 'attendent' : 'attend'} qu’une personne soit désignée pour les valider.`,
+            'Vous pouvez les relire et les corriger. La décision de publier revient à cette personne.',
+          ],
+          { label: 'Voir les posts', url: runsUrl },
+          footer,
+        );
+      }
       if (payload['first'] === true && created > 0) {
         const firstPostId = str(payload['firstPostId']);
         return compose(
@@ -462,7 +482,31 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
             footer,
           );
     }
+    case 'connexion_autorisee':
+      return compose(
+        ctx,
+        payload['approved'] === true ? 'Vous pouvez connecter votre profil LinkedIn' : 'Votre demande de connexion n’est pas retenue',
+        [
+          payload['approved'] === true
+            ? `Votre agence accepte l’ajout de votre profil à l’espace « ${str(payload['workspaceName'], 'votre espace')} ». Connectez-le en une minute.`
+            : `Votre agence ne retient pas l’ajout de votre profil à l’espace « ${str(payload['workspaceName'], 'votre espace')} » pour l’instant. Vous continuez à valider les posts de cet espace.`,
+        ],
+        payload['approved'] === true ? { label: 'Connecter mon profil', url: `${ctx.appUrl}/comptes/${encodeURIComponent(workspaceId)}/connecter` } : null,
+        footer,
+      );
     case 'limite_comptes':
+      if (payload['reason'] === 'accord') {
+        return compose(
+          ctx,
+          'Un nouveau compte LinkedIn attend votre accord',
+          [
+            `${str(payload['memberName'], 'Un collaborateur')} demande à ajouter un compte LinkedIn à l’espace « ${str(payload['workspaceName'], 'votre espace')} ».`,
+            'Ce compte s’ajoutera à votre abonnement : c’est vous qui décidez.',
+          ],
+          { label: 'Voir la demande', url: `${ctx.appUrl}/comptes/${encodeURIComponent(workspaceId)}#demandes` },
+          footer,
+        );
+      }
       return compose(
         ctx,
         'Limite de comptes de l’essai atteinte',

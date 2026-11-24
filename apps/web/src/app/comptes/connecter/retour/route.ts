@@ -4,7 +4,7 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 import { LinkedInError } from '@posts-auto/linkedin';
-import { ForbiddenError, NotFoundError, RefusedError, connectProfile, connectionLimit, notifyConnectionLimit, startPageConnection } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, connectProfile, connectionLimit, isManagedByAgency, notifyConnectionLimit, startPageConnection } from '@posts-auto/services';
 import { cookies, headers } from 'next/headers';
 import { appUrl, database, linkedinOAuth, linkedinPages, tokenCipher } from '../../../../server/context.ts';
 import { OAUTH_COOKIE, decodeOAuthState } from '../../../../server/oauth-state.ts';
@@ -70,7 +70,13 @@ export async function GET(request: Request) {
     if (error instanceof RefusedError) {
       // Limite atteinte entre-temps : un collaborateur ne peut rien y faire, son administrateur est prévenu.
       const limit = ['essai_comptes', 'essai_termine', 'abonnement_termine'].includes(error.code) ? await connectionLimit(database(), userId, pending.workspaceId, new Date()) : null;
-      if (limit !== null && !limit.canSubscribe && (await notifyConnectionLimit(database(), userId, pending.workspaceId, new Date()))) return back(`${accounts}/connecter`, 'essai_comptes_prevenu');
+      if (limit !== null && !limit.canSubscribe) {
+        const contact = await isManagedByAgency(database(), userId, pending.workspaceId);
+        if (await notifyConnectionLimit(database(), userId, pending.workspaceId, new Date())) return back(`${accounts}/connecter`, contact ? 'agence-prevenue' : 'essai_comptes_prevenu');
+        if (contact) return back(accounts, 'limite-comptes-agence');
+      }
+      // L'accord a été retiré ou consommé entre-temps : l'écran propose de le redemander.
+      if (error.code === 'accord_agence_requis') return back(`${accounts}/connecter`, error.code);
       return back(accounts, error.code);
     }
     if (error instanceof LinkedInError) return back(accounts, 'linkedin-erreur');

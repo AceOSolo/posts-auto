@@ -10,8 +10,10 @@ import { randomBytes } from 'node:crypto';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { type TokenEncryptor, stopAccountInTx } from '../accounts/accounts.ts';
+import { connectionApproval, grantConnection, requestConnectionApproval, spendConnectionApproval } from '../accounts/connection-approval.ts';
 import { normalizeEmail } from '../auth/auth.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
+import { once } from '../guards.ts';
 import { checkPublicUrl } from '../net/safe-fetch.ts';
 import { workspaceManagers } from '../posts/revalidation.ts';
 
@@ -85,6 +87,16 @@ export interface InvitationInput {
   readonly email: string;
   readonly fullName?: string;
   readonly role: MemberRole;
+  /** Jeton du formulaire : un double clic n'invite et n'écrit qu'une fois (X2-08). */
+  readonly submission?: string | null;
+}
+
+export interface Invited {
+  readonly userId: string;
+  readonly email: string;
+  readonly alreadyMember: boolean;
+  /** Même envoi reçu deux fois : le premier a déjà tout fait, aucun e-mail à renvoyer. */
+  readonly repeated: boolean;
 }
 
 /**
@@ -97,7 +109,7 @@ export async function inviteMember(
   workspaceId: string,
   input: InvitationInput,
   now: Date,
-): Promise<{ userId: string; email: string; alreadyMember: boolean }> {
+): Promise<Invited> {
   const email = normalizeEmail(input.email);
   if (email === null) throw new RefusedError('email_invalide', 'Adresse e-mail invalide.');
   if (!MEMBER_ROLES.includes(input.role)) throw new RefusedError('role_invalide', 'Rôle inconnu.');
@@ -105,24 +117,87 @@ export async function inviteMember(
   const fullName = input.fullName?.trim() || null;
 
   return asSystem(db, async (trx) => {
-    const user = await trx
-      .insertInto('users')
-      .values({ email, full_name: fullName })
-      .onConflict((oc) => oc.column('email').doUpdateSet((eb) => ({ full_name: eb.fn.coalesce('users.full_name', eb.val(fullName)) })))
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    const existing = await trx
-      .selectFrom('workspace_members')
-      .select('role')
-      .where('workspace_id', '=', workspaceId)
-      .where('user_id', '=', user.id)
-      .executeTakeFirst();
-    if (existing === undefined) {
-      await trx.insertInto('workspace_members').values({ workspace_id: workspaceId, user_id: user.id, role: input.role }).execute();
+    let repeated = true;
+    const result = await once(trx, { id: userId }, 'invitation', input.submission, { workspaceId, email }, now, async () => {
+      repeated = false;
+      const user = await trx
+        .insertInto('users')
+        .values({ email, full_name: fullName })
+        .onConflict((oc) => oc.column('email').doUpdateSet((eb) => ({ full_name: eb.fn.coalesce('users.full_name', eb.val(fullName)) })))
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      const existing = await trx
+        .selectFrom('workspace_members')
+        .select('role')
+        .where('workspace_id', '=', workspaceId)
+        .where('user_id', '=', user.id)
+        .executeTakeFirst();
+      if (existing === undefined) {
+        await trx.insertInto('workspace_members').values({ workspace_id: workspaceId, user_id: user.id, role: input.role }).execute();
+      }
+      await audit(trx, orgId, workspaceId, userId, 'membre.invite', 'user', user.id, { role: input.role, alreadyMember: existing !== undefined }, now);
+      return JSON.stringify({ userId: user.id, alreadyMember: existing !== undefined });
+    });
+    if (result === '') {
+      const known = await trx.selectFrom('users').select('id').where('email', '=', email).executeTakeFirstOrThrow();
+      return { userId: known.id, email, alreadyMember: true, repeated };
     }
-    await audit(trx, orgId, workspaceId, userId, 'membre.invite', 'user', user.id, { role: input.role, alreadyMember: existing !== undefined }, now);
-    return { userId: user.id, email, alreadyMember: existing !== undefined };
+    const first = JSON.parse(result) as { userId: string; alreadyMember: boolean };
+    return { ...first, email, repeated };
   });
+}
+
+/** Un même formulaire reçu deux fois n'agit qu'une fois (renvoi d'une invitation, X2-08). */
+export async function firstSubmission(db: Database, userId: string, scope: string, token: string | null, payload: unknown, now: Date): Promise<boolean> {
+  return asSystem(db, async (trx) => {
+    let first = false;
+    await once(trx, { id: userId }, scope, token, payload, now, async () => {
+      first = true;
+      return 'fait';
+    });
+    return first;
+  });
+}
+
+/**
+ * X2-05 : dans l'espace d'un client, on invite la personne à connecter son propre profil. Invitée
+ * par le propriétaire, elle a son accord ; invitée par un collaborateur, le propriétaire est
+ * prévenu et décide (X2-03).
+ */
+export async function inviteToConnect(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  input: { readonly email: string; readonly fullName?: string; readonly submission?: string | null },
+  now: Date,
+): Promise<Invited> {
+  const email = normalizeEmail(input.email);
+  if (email === null) throw new RefusedError('email_invalide', 'Adresse e-mail invalide.');
+  const self = await asSystem(db, (trx) => trx.selectFrom('users').select('email').where('id', '=', userId).executeTakeFirstOrThrow());
+  if (normalizeEmail(self.email) === email) throw new RefusedError('invitation_soi_meme', 'Indiquez l’adresse de la personne dont le profil publiera, et non la vôtre.');
+  const invited = await inviteMember(db, userId, workspaceId, { email, ...(input.fullName !== undefined && { fullName: input.fullName }), role: 'contributor', submission: input.submission ?? null }, now);
+  if (invited.repeated) return invited;
+  const member = await asSystem(db, (trx) => trx.selectFrom('workspace_members').select('role').where('workspace_id', '=', workspaceId).where('user_id', '=', invited.userId).executeTakeFirstOrThrow());
+  if (member.role === 'viewer') throw new RefusedError('lecteur_sans_connexion', 'Cette personne est lectrice de l’espace : changez d’abord son rôle dans Membres.');
+  const isOwner = await asUser(db, userId, async (trx) => {
+    const workspace = await trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow();
+    return (await trx.selectFrom('org_members').select('user_id').where('org_id', '=', workspace.org_id).where('user_id', '=', userId).where('role', '=', 'owner').executeTakeFirst()) !== undefined;
+  });
+  if (isOwner) {
+    await asSystem(db, (trx) => grantConnection(trx, workspaceId, invited.userId, userId, now));
+    return invited;
+  }
+  // Pendant l'essai, rien n'est facturé : la demande est notée, le propriétaire n'a rien à décider.
+  await asSystem(db, (trx) =>
+    trx
+      .updateTable('workspace_members')
+      .set((eb) => ({ connection_requested_at: eb.fn.coalesce('connection_requested_at', eb.val(now)) }))
+      .where('workspace_id', '=', workspaceId)
+      .where('user_id', '=', invited.userId)
+      .execute(),
+  );
+  if ((await connectionApproval(db, invited.userId, workspaceId)).required) await requestConnectionApproval(db, invited.userId, workspaceId, now);
+  return invited;
 }
 
 /** Le dernier administrateur d'un espace ne peut pas perdre son rôle (sauf par le propriétaire). */
@@ -385,6 +460,8 @@ export async function setAccountPaused(db: Database, userId: string, accountId: 
       // Un jeton refusé par LinkedIn le reste jusqu'à la reconnexion, quelle que soit sa date.
       const valid = token !== undefined && token.revoked_at === null && (token.refresh_expires_at ?? token.expires_at).getTime() > now.getTime();
       status = valid ? 'connected' : 'expired';
+      // Un compte arrêté n'est plus facturé : le remettre en service est une dépense (X2-03).
+      if (status === 'connected' && account.status === 'paused') await spendConnectionApproval(trx, userId, account.workspace_id);
     }
     await trx.updateTable('social_accounts').set({ status }).where('id', '=', accountId).execute();
     const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', account.workspace_id).executeTakeFirstOrThrow();

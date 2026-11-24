@@ -36,7 +36,7 @@ export async function requestVisualRedo(
   if (!PHOTO_MODES.includes(input.photoMode)) throw new RefusedError('photo_mode', 'Choix de photo inconnu.');
   const instruction = input.instruction?.replace(/\s+/g, ' ').trim().slice(0, 1000) || null;
   const visible = await asUser(db, userId, (trx) => trx.selectFrom('posts').select('workspace_id').where('id', '=', postId).executeTakeFirst());
-  if (visible !== undefined) await assertAiAllowed(db, visible.workspace_id, now);
+  if (visible !== undefined) await assertAiAllowed(db, userId, visible.workspace_id, now);
   await asUser(db, userId, async (trx) => {
     const status = await trx.selectFrom('posts').select('status').where('id', '=', postId).forUpdate().executeTakeFirst();
     if (status !== undefined && !VISUAL_STATUSES.includes(status.status)) {
