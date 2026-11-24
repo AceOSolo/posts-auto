@@ -143,6 +143,7 @@ export default async function WorkspaceSettingsPage({
                         <strong>Retirer {name} de l’espace ?</strong> Cette personne perd son accès et ses délégations.
                         {impact.disconnected > 0 &&
                           ` Son profil LinkedIn sera déconnecté${impact.withdrawn > 0 ? ` et ${impact.withdrawn} post${impact.withdrawn > 1 ? 's' : ''} non parti${impact.withdrawn > 1 ? 's' : ''} sortir${impact.withdrawn > 1 ? 'ont' : 'a'} du circuit` : ''}.`}
+                        {impact.withoutValidator.length > 0 && ` Plus personne ne validera ${impact.withoutValidator.join(', ')} : ses posts ne partiront plus tant qu’un autre validateur n’est pas choisi.`}
                       </p>
                       <form action={removeMemberAction.bind(null, workspaceId, member.userId)}>
                         <button type="submit" className="primary">

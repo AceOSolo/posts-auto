@@ -17,6 +17,7 @@ import {
   NotFoundError,
   type PhotoMode,
   proposeHooks,
+  undoRefusal,
   RefusedError,
   removePostPhoto,
   reportContent,
@@ -125,8 +126,18 @@ async function textConflict(userId: string, postId: string, field: 'texte' | 'co
 export async function validateAction(postId: string, formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
     // On ne valide que la version affichée : un formulaire sans empreinte est refusé.
-    const outcome = await decidePost(database(), userId, postId, { type: 'validate', contentStamp: shownStamp(formData) }, now);
+    // « Garder cette image et valider » : la personne a vu que l'image est à revoir.
+    const keepVisual = formData.get('garder-visuel') === 'oui';
+    const outcome = await decidePost(database(), userId, postId, { type: 'validate', contentStamp: shownStamp(formData), ...(keepVisual && { keepVisual }) }, now);
     return outcome.departsNow ? 'valide-maintenant' : 'valide';
+  });
+}
+
+/** Un refus fait par erreur, annulé tant que la reprise n'a pas commencé. */
+export async function undoRefusalAction(postId: string, formData: FormData): Promise<void> {
+  await run(postId, formData, async (userId, now) => {
+    await undoRefusal(database(), userId, postId, now);
+    return 'refus-annule';
   });
 }
 
@@ -162,8 +173,9 @@ export async function editTextAction(postId: string, _state: PostFormState, form
     formData,
     async (userId, now) => {
       const outcome = await editPostText(database(), userId, postId, body, now, { contentStamp: shownStamp(formData) });
-      if (outcome.status === 'a_valider' && formData.get('statut') === 'valide') return outcome.hasBlockingMarkers ? 'corrige-marqueur' : 'corrige-a-valider';
-      return 'corrige';
+      if (outcome.hasBlockingMarkers && outcome.status === 'a_valider' && formData.get('statut') === 'valide') return 'corrige-marqueur';
+      if (outcome.visualNeedsReview) return 'corrige-visuel';
+      return outcome.status === 'a_valider' && formData.get('statut') === 'valide' ? 'corrige-a-valider' : 'corrige';
     },
     (userId) => textConflict(userId, postId, 'texte', body, formData.get('revision')),
   );
@@ -179,8 +191,9 @@ export async function completeMarkersAction(postId: string, _state: PostFormStat
     // Le texte a pu changer depuis l'affichage : les réponses ne correspondraient plus aux passages.
     if (body !== shown) throw new RefusedError('texte_change', 'Le texte a changé entre-temps.');
     const filled = fillMarkers(body, answers);
-    await editPostText(database(), userId, postId, filled, now, { contentStamp: shownStamp(formData) });
-    return hasBlockingMarkers(filled) ? 'corrige' : 'passage-complete';
+    const outcome = await editPostText(database(), userId, postId, filled, now, { contentStamp: shownStamp(formData) });
+    if (hasBlockingMarkers(filled)) return 'corrige';
+    return outcome.visualNeedsReview ? 'corrige-visuel' : 'passage-complete';
   });
 }
 
@@ -250,7 +263,8 @@ export async function withdrawAction(postId: string, formData: FormData): Promis
 export async function retryAction(postId: string, formData: FormData): Promise<void> {
   const confirmedAbsent = formData.get('absent') === 'oui';
   await run(postId, formData, async (userId, now) => {
-    const { status, postponedTo, cause } = await retryPublicationOutcome(database(), userId, postId, now, { confirmedAbsent, contentStamp: shownStamp(formData) });
+    const { status, postponedTo, cause, outdatedVisual } = await retryPublicationOutcome(database(), userId, postId, now, { confirmedAbsent, contentStamp: shownStamp(formData) });
+    if (outdatedVisual === true && status === 'a_valider') return 'visuel_a_revoir';
     if (status === 'a_valider') return 'reessai-a-revalider';
     if (status === 'abandonne') return 'reessai-sans-creneau';
     if (postponedTo === null) return 'reessai';

@@ -53,6 +53,25 @@
   margin: 0 0 8px;
 }
 
+.visualCheck {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius);
+  background: var(--warning-bg);
+  color: var(--text);
+}
+
+.visualCheck p,
+.visualCheck ul {
+  margin: 0;
+}
+
+.visualCheck button {
+  width: 100%;
+}
+
 .diff {
   padding: 10px 12px;
   border-radius: var(--radius);

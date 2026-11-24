@@ -37,14 +37,20 @@ function Card({ post, showClient, clientFilter }: { post: PostCard; showClient: 
       <p className="departure">{post.departure}</p>
       <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} firstComment={post.firstComment} />
       <div className={decision.bar}>
-        <form action={validateAction.bind(null, post.id)}>
-          <input type="hidden" name="retour" value="liste" />
-          {clientFilter !== null && <input type="hidden" name="client" value={clientFilter} />}
-          <input type="hidden" name="contenu" value={post.contentStamp} />
-          <SubmitOnce className={`primary ${decision.action} ${decision.validate}`} disabled={post.hasBlockingMarkers}>
-            Valider
-          </SubmitOnce>
-        </form>
+        {post.visualReview !== null ? (
+          <Link href={`/posts/${post.id}#image-a-revoir`} className={`button primary ${decision.action} ${decision.validate}`}>
+            Revoir l’image
+          </Link>
+        ) : (
+          <form action={validateAction.bind(null, post.id)}>
+            <input type="hidden" name="retour" value="liste" />
+            {clientFilter !== null && <input type="hidden" name="client" value={clientFilter} />}
+            <input type="hidden" name="contenu" value={post.contentStamp} />
+            <SubmitOnce className={`primary ${decision.action} ${decision.validate}`} disabled={post.hasBlockingMarkers}>
+              Valider
+            </SubmitOnce>
+          </form>
+        )}
         <Link href={`/posts/${post.id}?action=modifier#decision`} className={`button ${decision.action} ${decision.modify}`}>
           Modifier
         </Link>
@@ -53,6 +59,7 @@ function Card({ post, showClient, clientFilter }: { post: PostCard; showClient: 
         </Link>
       </div>
       {post.hasBlockingMarkers && <p className="hint">Ce post contient un passage à compléter avant validation.</p>}
+      {post.visualReview !== null && <p className="hint">{post.visualReview.textChanged ? 'L’image reprend encore l’ancien texte : refaites-la ou gardez-la.' : 'L’image a un défaut à vérifier avant de valider.'}</p>}
     </li>
   );
 }
