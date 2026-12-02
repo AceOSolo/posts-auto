@@ -92,6 +92,22 @@ export interface AccountWebhooks {
   workspace_id: string;
 }
 
+export interface ActionGuards {
+  expires_at: Timestamp;
+  key: string;
+  result: string | null;
+  user_id: string | null;
+}
+
+export interface AiServiceHold {
+  alerted_at: Timestamp | null;
+  detail: string;
+  id: Generated<number>;
+  reason: string;
+  since: Timestamp;
+  until: Timestamp;
+}
+
 export interface AiUsage {
   account_id: string | null;
   at: Generated<Timestamp>;
@@ -138,6 +154,7 @@ export interface ApiKeys {
 
 export interface ApprovalLinks {
   action: string;
+  click_started_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   expires_at: Timestamp;
   post_id: string;
@@ -246,6 +263,15 @@ export interface EditorialLines {
   tone: string | null;
   version: number;
   workspace_id: string;
+}
+
+export interface EmailChangeRequests {
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  new_email: string;
+  token_hash: string;
+  used_at: Timestamp | null;
+  user_id: string;
 }
 
 export interface EventAccounts {
@@ -424,13 +450,22 @@ export interface OfferItems {
 }
 
 export interface Organizations {
+  closure_previous_status: string | null;
+  closure_requested_by: string | null;
   created_at: Generated<Timestamp>;
+  erasure_due_at: Timestamp | null;
+  erasure_last_notice_at: Timestamp | null;
+  erasure_notices: Generated<string[]>;
+  erasure_reason: string | null;
   id: Generated<string>;
   kind: string;
   name: string;
+  payment_pending_until: Timestamp | null;
   status: Generated<string>;
   stripe_customer_id: string | null;
+  stripe_email_pending: string | null;
   trial_ends_at: Timestamp | null;
+  trial_reminders_sent: Generated<string[]>;
   updated_at: Generated<Timestamp>;
 }
 
@@ -519,6 +554,8 @@ export interface PostMedia {
   id: Generated<string>;
   position: number;
   post_id: string;
+  visual_kept_version_id: string | null;
+  visual_text_version_id: string | null;
   workspace_id: string;
 }
 
@@ -536,6 +573,7 @@ export interface PostRequests {
   processed_at: Timestamp | null;
   raw_text: string | null;
   requester_label: string | null;
+  retry_at: Timestamp | null;
   status: Generated<string>;
   title: string | null;
   updated_at: Generated<Timestamp>;
@@ -545,6 +583,7 @@ export interface PostRequests {
 
 export interface Posts {
   account_id: string;
+  content_pristine: Generated<boolean>;
   created_at: Generated<Timestamp>;
   current_version_id: string | null;
   decided_as_delegate: boolean | null;
@@ -557,21 +596,26 @@ export interface Posts {
   external_ref: string | null;
   first_comment: string | null;
   first_comment_error: string | null;
+  first_comment_has_markers: Generated<boolean>;
   first_comment_status: string | null;
   generation_run_id: string | null;
   id: Generated<string>;
   idea_id: string | null;
   is_optional: Generated<boolean>;
   last_error: string | null;
+  manual_send_id: string | null;
   motif: string | null;
   must_publish_by: Timestamp | null;
+  needs_human_review: Generated<boolean>;
   next_publish_attempt_at: Timestamp | null;
   origin: string;
   original_scheduled_at: Timestamp | null;
   planning_cell_id: string | null;
   publish_lease_until: Timestamp | null;
+  publish_resume_until: Timestamp | null;
   publish_retries_left: Generated<number>;
   published_at: Timestamp | null;
+  published_declared: Generated<boolean>;
   published_manually: Generated<boolean>;
   reminders_sent: Generated<string[]>;
   replaces_post_id: string | null;
@@ -579,6 +623,7 @@ export interface Posts {
   reschedule_count: Generated<number>;
   rework_attempts: Generated<number>;
   rework_lease_until: Timestamp | null;
+  rework_retry_at: Timestamp | null;
   scheduled_at: Timestamp;
   source_note: string | null;
   status: Generated<string>;
@@ -635,6 +680,7 @@ export interface PublishAttempts {
   idempotency_key: string;
   outcome: string | null;
   post_id: string;
+  recipient_user_id: string | null;
   started_at: Generated<Timestamp>;
   workspace_id: string;
 }
@@ -710,6 +756,8 @@ export interface SignupRequests {
   org_kind: string;
   org_name: string;
   requested_ip: string | null;
+  terms_accepted_at: Timestamp | null;
+  terms_version: string | null;
   token_hash: string;
   used_at: Timestamp | null;
 }
@@ -718,6 +766,7 @@ export interface SocialAccounts {
   avatar_url: string | null;
   billable: Generated<boolean>;
   created_at: Generated<Timestamp>;
+  disconnected_at: Timestamp | null;
   display_name: string | null;
   external_urn: string;
   holder_user_id: string | null;
@@ -742,6 +791,7 @@ export interface SocialTokens {
   oauth_client_id: string;
   refresh_expires_at: Timestamp | null;
   refresh_token_enc: Buffer | null;
+  revoked_at: Timestamp | null;
   scopes: string[];
   updated_at: Generated<Timestamp>;
   workspace_id: string;
@@ -783,8 +833,10 @@ export interface Subscriptions {
   cancel_at_period_end: Generated<boolean>;
   current_period_end: Timestamp;
   current_period_start: Timestamp;
+  last_event_at: Timestamp | null;
   org_id: string;
   overage_policy: Generated<string>;
+  paid_quantity: number | null;
   past_due_since: Timestamp | null;
   plan_key: string;
   quantity: Generated<number>;
@@ -804,6 +856,12 @@ export interface SupportGrants {
   workspace_id: string;
 }
 
+export interface SystemHeartbeats {
+  beat_at: Timestamp;
+  name: string;
+  value: number | null;
+}
+
 export interface Templates {
   account_id: string | null;
   archived_at: Timestamp | null;
@@ -821,6 +879,17 @@ export interface Templates {
   workspace_id: string;
 }
 
+export interface TermsAcceptances {
+  accepted_at: Timestamp;
+  context: string;
+  document: string;
+  id: Generated<Int8>;
+  ip: string | null;
+  org_id: string | null;
+  user_id: string | null;
+  version: string;
+}
+
 export interface TotpRecoveryCodes {
   code_hash: string;
   used_at: Timestamp | null;
@@ -836,11 +905,15 @@ export interface UsageAlerts {
 
 export interface Users {
   created_at: Generated<Timestamp>;
+  deletion_due_at: Timestamp | null;
+  deletion_notices: Generated<string[]>;
+  deletion_paused_accounts: Generated<string[]>;
   email: string;
   full_name: string | null;
   id: Generated<string>;
   last_login_at: Timestamp | null;
   locale: Generated<string>;
+  mfa_reminders: Generated<string[]>;
   updated_at: Generated<Timestamp>;
 }
 
@@ -848,6 +921,8 @@ export interface UserTotp {
   confirmed_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   last_step: Generated<Int8>;
+  pending_created_at: Timestamp | null;
+  pending_secret_encrypted: Buffer | null;
   secret_encrypted: Buffer;
   user_id: string;
 }
@@ -857,6 +932,8 @@ export interface VisualTasks {
   created_at: Generated<Timestamp>;
   error: string | null;
   failed_at: Timestamp | null;
+  from_validated: Generated<boolean>;
+  held_at: Timestamp | null;
   instruction: string | null;
   lease_until: Timestamp | null;
   photo_mode: Generated<string>;
@@ -888,6 +965,9 @@ export interface WorkspaceInboundEmail {
 }
 
 export interface WorkspaceMembers {
+  connection_approved_at: Timestamp | null;
+  connection_approved_by: string | null;
+  connection_requested_at: Timestamp | null;
   created_at: Generated<Timestamp>;
   role: string;
   user_id: string;
@@ -900,8 +980,15 @@ export interface Workspaces {
   branding: Json | null;
   company_size: string | null;
   created_at: Generated<Timestamp>;
+  deletion_due_at: Timestamp | null;
+  deletion_notices: Generated<string[]>;
+  deletion_previous_status: string | null;
+  deletion_requested_by: string | null;
+  editorial_draft: Json | null;
   generation_cron: Generated<string>;
+  generation_failures: Generated<number>;
   generation_requested_at: Timestamp | null;
+  generation_retry_at: Timestamp | null;
   holidays_calendar: Generated<string>;
   id: Generated<string>;
   image_budget_monthly: Generated<number>;
@@ -928,6 +1015,8 @@ export interface DB {
   account_followers: AccountFollowers;
   account_profiles: AccountProfiles;
   account_webhooks: AccountWebhooks;
+  action_guards: ActionGuards;
+  ai_service_hold: AiServiceHold;
   ai_usage: AiUsage;
   announcements: Announcements;
   api_keys: ApiKeys;
@@ -940,6 +1029,7 @@ export interface DB {
   content_sources: ContentSources;
   demo_requests: DemoRequests;
   editorial_lines: EditorialLines;
+  email_change_requests: EmailChangeRequests;
   event_accounts: EventAccounts;
   events: Events;
   gallery_entries: GalleryEntries;
@@ -983,7 +1073,9 @@ export interface DB {
   subject_bank: SubjectBank;
   subscriptions: Subscriptions;
   support_grants: SupportGrants;
+  system_heartbeats: SystemHeartbeats;
   templates: Templates;
+  terms_acceptances: TermsAcceptances;
   totp_recovery_codes: TotpRecoveryCodes;
   usage_alerts: UsageAlerts;
   user_totp: UserTotp;

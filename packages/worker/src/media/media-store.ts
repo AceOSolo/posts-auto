@@ -1,6 +1,7 @@
 /**
- * Stockage des images (photos, visuels rendus). En production : stockage objet compatible
- * S3 hébergé dans l'UE (section 8.1) ; en développement : un dossier local ; en test : la mémoire.
+ * Stockage des images (photos, visuels rendus). En production et en développement : un dossier
+ * (en production, le volume Docker « media » du serveur, copié chaque nuit par la sauvegarde) ;
+ * en test : la mémoire.
  */
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -10,6 +11,14 @@ export interface MediaStore {
   write(storageKey: string, bytes: Uint8Array): Promise<void>;
   /** Supprime le fichier ; sans effet s'il n'existe pas. */
   remove(storageKey: string): Promise<void>;
+}
+
+/** Le fichier n'existe plus : à distinguer d'une panne du stockage, qu'un nouvel essai résout. */
+export class MediaNotFoundError extends Error {
+  override readonly name = 'MediaNotFoundError';
+  constructor(storageKey: string, options?: ErrorOptions) {
+    super(`Média introuvable : ${storageKey}`, options);
+  }
 }
 
 /** Clé de stockage : segments séparés par « / », sans « .. », sans chemin absolu. */
@@ -25,7 +34,7 @@ export class MemoryMediaStore implements MediaStore {
   async read(storageKey: string): Promise<Uint8Array> {
     assertStorageKey(storageKey);
     const bytes = this.#files.get(storageKey);
-    if (bytes === undefined) throw new Error(`Média introuvable : ${storageKey}`);
+    if (bytes === undefined) throw new MediaNotFoundError(storageKey);
     return bytes;
   }
 
@@ -55,7 +64,12 @@ export class FileMediaStore implements MediaStore {
   }
 
   async read(storageKey: string): Promise<Uint8Array> {
-    return readFile(this.#pathOf(storageKey));
+    try {
+      return await readFile(this.#pathOf(storageKey));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new MediaNotFoundError(storageKey, { cause: error });
+      throw error;
+    }
   }
 
   async write(storageKey: string, bytes: Uint8Array): Promise<void> {

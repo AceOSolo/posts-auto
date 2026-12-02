@@ -1,6 +1,6 @@
 'use server';
 
-import { type PlannedEntry, type RowTarget, pamEntries, parseCsv, readPamLayout, readSubjectSheet } from '@posts-auto/core';
+import { type PlannedEntry, type RowTarget, pamEntries, parseCsv, pastWeekColumns, readPamLayout, readSubjectSheet } from '@posts-auto/core';
 import {
   addPlanningEntry,
   addWorldDay,
@@ -13,14 +13,18 @@ import {
   googleSheetCsv,
   importPlanning,
   importSubjects,
+  movePlanningEntry,
   NotFoundError,
   parseRowKey,
   placeSubject,
+  planningGrid,
   RefusedError,
   requestGeneration,
   saveEvent,
   saveSubject,
   setAsidePlanningEntry,
+  SUBMIT_TOKEN_FIELD,
+  submissionToken,
   updatePlanningEntry,
   workspaceRole,
 } from '@posts-auto/services';
@@ -67,9 +71,27 @@ function requireRow(rowKey: string) {
 
 export async function addEntryAction(workspaceId: string, rowKey: string, week: string, form: FormData): Promise<void> {
   await run(workspaceId, cellPath(workspaceId, rowKey, week), async (userId, now) => {
-    await addPlanningEntry(database(), userId, workspaceId, requireRow(rowKey), week, text(form, 'sujet'), now);
+    await addPlanningEntry(database(), userId, workspaceId, requireRow(rowKey), week, text(form, 'sujet'), now, { submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) });
     return 'sujet-ajoute';
   });
+}
+
+/** Déplace un sujet pas encore rédigé ; on suit le sujet dans sa nouvelle case. */
+export async function moveEntryAction(workspaceId: string, entryId: string, rowKey: string, week: string, form: FormData): Promise<void> {
+  if (!UUID.test(workspaceId) || !UUID.test(entryId)) notFound();
+  const userId = await requireUserId();
+  const target = text(form, 'semaine');
+  let destination = `${cellPath(workspaceId, rowKey, target)}&message=sujet-deplace`;
+  try {
+    await movePlanningEntry(database(), userId, workspaceId, entryId, target, new Date());
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    const code = error instanceof ForbiddenError ? 'interdit' : error instanceof RefusedError ? error.code : null;
+    if (code === null) throw error;
+    destination = `${cellPath(workspaceId, rowKey, week)}&message=${encodeURIComponent(code)}`;
+  }
+  revalidatePath(`/planning/${workspaceId}`, 'layout');
+  redirect(destination);
 }
 
 export async function updateEntryAction(workspaceId: string, entryId: string, rowKey: string, week: string, form: FormData): Promise<void> {
@@ -117,7 +139,7 @@ function subjectInput(form: FormData) {
 export async function saveSubjectAction(workspaceId: string, subjectId: string | null, form: FormData): Promise<void> {
   await run(workspaceId, `/planning/${workspaceId}/banque#banque`, async (userId, now) => {
     if (subjectId !== null && !UUID.test(subjectId)) throw new NotFoundError('Sujet');
-    await saveSubject(database(), userId, workspaceId, subjectId, subjectInput(form), now);
+    await saveSubject(database(), userId, workspaceId, subjectId, subjectInput(form), now, { submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) });
     return 'banque-enregistree';
   });
 }
@@ -160,6 +182,7 @@ export async function saveEventAction(workspaceId: string, eventId: string | nul
         accountIds: form.getAll('comptes').map(String).filter((id) => UUID.test(id)),
       },
       now,
+      { submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)) },
     );
     return 'evenement-enregistre';
   });
@@ -229,10 +252,12 @@ export async function previewImportAction(workspaceId: string, form: FormData): 
   }
   if (content.trim() === '') redirect(`/planning/${workspaceId}/import?message=fichier_vide${fromWizard}`);
   const kind = text(form, 'type') === 'banque' ? 'banque' : 'planning';
+  // Sans année choisie, l'aperçu retient la prochaine occurrence des semaines du fichier.
   const year = Number.parseInt(text(form, 'annee'), 10);
+  const chosenYear = Number.isNaN(year) ? '' : `&annee=${year}`;
   const draftId = randomUUID();
   await mediaStore().write(draftKey(workspaceId, draftId), new TextEncoder().encode(content.slice(0, IMPORT_MAX_BYTES)));
-  redirect(`/planning/${workspaceId}/import?brouillon=${draftId}&type=${kind}&annee=${Number.isNaN(year) ? new Date().getFullYear() : year}${fromWizard}`);
+  redirect(`/planning/${workspaceId}/import?brouillon=${draftId}&type=${kind}${chosenYear}${fromWizard}`);
 }
 
 /** Étape 2 : applique le choix fait pour chaque ligne et crée les sujets. */
@@ -252,6 +277,9 @@ export async function runImportAction(workspaceId: string, draftId: string, kind
     }
     const layout = readPamLayout(table, year);
     if (layout === null) throw new RefusedError('format_non_reconnu', 'Format non reconnu.');
+    // Des sujets entièrement dans le passé ne seraient jamais rédigés : rien n'est importé.
+    const { currentWeek } = await planningGrid(database(), userId, workspaceId, { weeks: 1 }, now);
+    if (pastWeekColumns(layout, currentWeek).length === layout.weekColumns.length) throw new RefusedError('import_semaines_passees', 'Toutes les semaines du fichier sont passées.');
     const targets = new Map<string, RowTarget>();
     layout.rows.forEach((row, i) => {
       const choice = text(form, `ligne-${i}`);

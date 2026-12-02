@@ -127,6 +127,10 @@ export async function saveEditorialLine(
   return asUser(db, userId, async (trx) => {
     if (!canManageContent(await requireReader(trx, userId, workspaceId))) throw new ForbiddenError('editEditorialLine');
     const current = toLine(await currentRow(trx, workspaceId));
+    // Une première version sans contenu ne donnerait rien à écrire à l'IA.
+    if (current.version === 0 && next.positioning === null && next.offers === null && next.audiences === null) {
+      throw new RefusedError('ligne_vide', 'Indiquez au moins qui vous êtes, ce que vous proposez ou à qui vous parlez.');
+    }
     const changed = changedFields(current, next);
     if (current.version > 0 && changed.length === 0) return { version: current.version, changed: [] };
 

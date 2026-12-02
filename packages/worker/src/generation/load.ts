@@ -23,6 +23,7 @@ import {
   type ReferencePost,
   accountProfileForSystem,
   currentEditorialLine,
+  hasPlanFeature,
   latestInsightsGuidance,
   offerItems,
   referencePostsOf,
@@ -107,6 +108,7 @@ export interface Article {
 export const ARTICLE_MAX_AGE_DAYS = 30;
 
 export async function loadArticles(trx: Tx, workspaceId: string, now: Date, limit = 10): Promise<Article[]> {
+  if (!(await hasPlanFeature(trx, workspaceId, 'sources', now))) return [];
   const since = new Date(now.getTime() - ARTICLE_MAX_AGE_DAYS * 86_400_000);
   const rows = await trx
     .selectFrom('source_items as i')

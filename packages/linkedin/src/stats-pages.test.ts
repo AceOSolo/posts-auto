@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FakeLinkedInPages, LinkedInPagesClient } from './pages.ts';
+import { FakeLinkedInPages, LinkedInPagesClient, connectionScopes } from './pages.ts';
 import { FakeLinkedInStats, LinkedInStatsClient } from './stats.ts';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -58,16 +58,31 @@ describe('pages d’entreprise (LNK-02, PUB-08)', () => {
   it('pages administrées : rôles puis noms, sans doublon', async () => {
     const f = fetcher((url) =>
       url.includes('organizationAcls')
-        ? json({ elements: [{ organization: 'urn:li:organization:1' }, { organization: 'urn:li:organization:1' }, { organization: 'pas-une-urn' }, { organization: 'urn:li:organization:2' }] })
+        ? json({
+            elements: [
+              { role: 'ADMINISTRATOR', organization: 'urn:li:organization:1' },
+              { role: 'CONTENT_ADMIN', organization: 'urn:li:organization:1' },
+              { role: 'ADMINISTRATOR', organization: 'pas-une-urn' },
+              { role: 'CONTENT_ADMIN', organizationTarget: 'urn:li:organization:2' },
+              { role: 'ANALYST', organization: 'urn:li:organization:3' },
+              { organization: 'urn:li:organization:4' },
+            ],
+          })
         : url.endsWith('/1')
           ? json({ localizedName: 'Secutop', vanityName: 'secutop' })
-          : json({}),
+          : json({}, 403),
     );
     const pages = new LinkedInPagesClient({ apiVersion: '202610', fetch: f.impl });
     expect(await pages.administeredPages('t')).toEqual([
       { urn: 'urn:li:organization:1', name: 'Secutop', vanityName: 'secutop' },
       { urn: 'urn:li:organization:2', name: 'Page 2', vanityName: null },
     ]);
+  });
+
+  it('une seule liste de permissions, sans celle réservée à la publicité', () => {
+    expect(connectionScopes(false)).toEqual(['openid', 'profile', 'w_member_social']);
+    expect(connectionScopes(true)).toEqual(['openid', 'profile', 'w_member_social', 'w_organization_social', 'r_organization_social', 'rw_organization_admin']);
+    expect(connectionScopes(true)).not.toContain('r_organization_admin');
   });
 
   it('accès refusé ou erreur : message clair', async () => {

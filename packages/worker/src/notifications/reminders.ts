@@ -9,10 +9,10 @@
  *   une notification par personne et par semaine, avec le nombre de posts à valider.
  */
 import { DEFAULT_WORKSPACE_CALENDAR, isoWeekBounds, localDate, toLocal } from '@posts-auto/core';
-import { type Database, type Tx, asSystem } from '@posts-auto/db';
-import { workspaceNotSuspended } from '@posts-auto/services';
+import { type Database, asSystem } from '@posts-auto/db';
+import { workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
 import { sql } from 'kysely';
-import { notify } from './recipients.ts';
+import { deciders, decidersOrManagers, notify } from './recipients.ts';
 
 const HOUR = 3_600_000;
 export const REMINDER_THRESHOLDS_HOURS = [24, 3] as const;
@@ -28,13 +28,6 @@ export interface RemindersReport {
   readonly recaps: string[];
 }
 
-/** Titulaire du compte et validateurs délégués (ROL-01). */
-async function deciders(trx: Tx, accountId: string): Promise<string[]> {
-  const holder = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', '=', accountId).executeTakeFirst();
-  const delegates = await trx.selectFrom('account_delegates').select('user_id').where('account_id', '=', accountId).execute();
-  return [...new Set([holder?.holder_user_id, ...delegates.map((d) => d.user_id)].filter((id): id is string => typeof id === 'string'))];
-}
-
 export async function runValidationReminders(deps: RemindersDeps): Promise<RemindersReport> {
   const now = (deps.clock ?? (() => new Date()))();
   const report: RemindersReport = { reminders: [], recaps: [] };
@@ -45,13 +38,16 @@ export async function runValidationReminders(deps: RemindersDeps): Promise<Remin
       .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
       .innerJoin('workspaces as w', 'w.id', 'p.workspace_id')
       .innerJoin('organizations as o', 'o.id', 'w.org_id')
-      .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.scheduled_at', 'p.reminders_sent', 'a.display_name'])
+      .select(['p.id', 'p.workspace_id', 'p.account_id', 'p.scheduled_at', 'p.reminders_sent', 'a.display_name', 'w.timezone'])
       .where('p.status', '=', 'a_valider')
       .where('p.scheduled_at', '>', now)
       .where('p.scheduled_at', '<=', new Date(now.getTime() + 24 * HOUR))
+      // Un compte en pause ou déconnecté ne publiera rien : pas de relance pour ce post.
+      .where('a.status', 'not in', ['paused', 'revoked'])
       .where('w.status', '=', 'active')
       .where('o.status', 'in', ['active', 'past_due'])
       .where(workspaceNotSuspended('p.workspace_id'))
+      .where(workspaceNotBlockedByPayment('p.workspace_id', now))
       .forUpdate('p')
       .skipLocked()
       .execute();
@@ -63,13 +59,13 @@ export async function runValidationReminders(deps: RemindersDeps): Promise<Remin
       const due = crossed.filter((t) => !post.reminders_sent.includes(`${t}h@${slot}`));
       if (due.length === 0) continue;
       const hours = Math.min(...due); // le plus urgent seulement
-      const recipients = await deciders(trx, post.account_id);
+      const { userIds, extra } = await decidersOrManagers(trx, post.workspace_id, post.account_id);
       await notify(
         trx,
-        recipients,
+        userIds,
         post.workspace_id,
         'rappel_validation',
-        { postId: post.id, accountName: post.display_name, scheduledAt: slot, hours },
+        { postId: post.id, accountName: post.display_name, scheduledAt: slot, hours, timeZone: post.timezone, ...extra },
         ['email', 'in_app'],
       );
       await trx
@@ -97,23 +93,26 @@ export async function runValidationReminders(deps: RemindersDeps): Promise<Remin
         .where('p.status', '=', 'a_valider')
         .where('p.scheduled_at', '>=', start)
         .where('p.scheduled_at', '<', end)
+        .where('a.status', 'not in', ['paused', 'revoked'])
+        .where(workspaceNotBlockedByPayment('p.workspace_id', now))
         .execute();
       const counts = new Map<string, number>();
       for (const post of posts) {
         for (const userId of await deciders(trx, post.account_id)) counts.set(userId, (counts.get(userId) ?? 0) + 1);
       }
       for (const [userId, count] of counts) {
-        const already = await trx
-          .selectFrom('notifications')
-          .select('id')
-          .where('user_id', '=', userId)
-          .where('workspace_id', '=', workspace.id)
-          .where('kind', '=', 'recap_hebdo')
-          .where(sql<string>`payload ->> 'week'`, '=', week)
-          .executeTakeFirst();
-        if (already !== undefined) continue;
-        await notify(trx, [userId], workspace.id, 'recap_hebdo', { week, count }, ['email', 'in_app']);
-        report.recaps.push(`${userId}:${week}`);
+        // L'index unique garantit un seul récapitulatif, même avec deux workers en parallèle.
+        const payload = JSON.stringify({ week, count });
+        const inserted = await trx
+          .insertInto('notifications')
+          .values([
+            { user_id: userId, workspace_id: workspace.id, kind: 'recap_hebdo', channel: 'email', payload },
+            { user_id: userId, workspace_id: workspace.id, kind: 'recap_hebdo', channel: 'in_app', payload },
+          ])
+          .onConflict((oc) => oc.expression(sql`user_id, workspace_id, channel, (payload ->> 'week')`).where(sql<boolean>`kind = 'recap_hebdo'`).doNothing())
+          .returning('id')
+          .execute();
+        if (inserted.length > 0) report.recaps.push(`${userId}:${week}`);
       }
     }
   });

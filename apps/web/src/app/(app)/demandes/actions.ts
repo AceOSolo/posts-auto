@@ -1,19 +1,25 @@
 'use server';
 
+import { randomUUID } from 'node:crypto';
 import { DEFAULT_WORKSPACE_CALENDAR, atLocal } from '@posts-auto/core';
 import { asUser } from '@posts-auto/db';
 import { ModelError } from '@posts-auto/ai';
-import { ForbiddenError, NotFoundError, RefusedError, type UploadedPhoto, createPostRequest, interpretPostRequest } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, SUBMIT_TOKEN_FIELD, type UploadedPhoto, createPostRequest, interpretPostRequest, retryPostRequest, submissionToken } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { database, mediaStore, model, usdToEur } from '../../../server/context.ts';
+import { messageFor } from '../../../server/messages.ts';
 import { requireUserId } from '../../../server/session.ts';
+import type { RequestFormState } from './request-form-state.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text = (form: FormData, name: string) => String(form.get(name) ?? '');
 
-/** IDE-03 : dépôt d'une demande de post ; la tâche de fond la traite dans l'heure (IDE-06). */
-export async function createRequestAction(workspaceId: string, form: FormData): Promise<void> {
+/**
+ * IDE-03 : dépôt d'une demande de post ; la tâche de fond la traite dans l'heure (IDE-06).
+ * Refusée, la demande revient avec tout ce qui a été saisi et la raison (W2-03).
+ */
+export async function createRequestAction(workspaceId: string, _state: RequestFormState, form: FormData): Promise<RequestFormState> {
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
   const now = new Date();
@@ -47,10 +53,38 @@ export async function createRequestAction(workspaceId: string, form: FormData): 
         wishedAt,
         accountIds: form.getAll('comptes').map(String).filter((id) => UUID.test(id)),
         photos,
+        submission: submissionToken(form.get(SUBMIT_TOKEN_FIELD)),
       },
       now,
     );
     message = 'demande-envoyee';
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    if (error instanceof ForbiddenError) message = 'interdit';
+    else if (error instanceof RefusedError) message = error.code;
+    else {
+      console.error('Demande de post non enregistrée', error);
+      message = 'demande-non-envoyee';
+    }
+  }
+  if (message !== 'demande-envoyee') {
+    return {
+      message: messageFor(message)?.text ?? 'La demande n’a pas pu être envoyée : vérifiez-la, puis réessayez.',
+      values: { demande: text(form, 'demande'), comptes: form.getAll('comptes').map(String), date: text(form, 'date'), heure: text(form, 'heure'), liens: text(form, 'liens') },
+    };
+  }
+  revalidatePath(`/demandes/${workspaceId}`);
+  // « envoi » : un formulaire vierge après chaque demande partie.
+  redirect(`/demandes/${workspaceId}?message=${message}&envoi=${randomUUID()}`);
+}
+
+/** « Réessayer » sur une demande qui n'a pas abouti, sans rien ressaisir. */
+export async function retryRequestAction(workspaceId: string, requestId: string): Promise<void> {
+  if (!UUID.test(workspaceId) || !UUID.test(requestId)) notFound();
+  const userId = await requireUserId();
+  let message = 'demande-relancee';
+  try {
+    await retryPostRequest(database(), userId, workspaceId, requestId, new Date());
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     if (error instanceof ForbiddenError) message = 'interdit';

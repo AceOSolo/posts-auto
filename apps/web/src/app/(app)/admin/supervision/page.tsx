@@ -24,6 +24,12 @@ export default async function SupervisionPage({ searchParams }: { searchParams: 
     <>
       <h1>Supervision</h1>
       <Flash code={message} />
+      {s.aiHold !== null && (
+        <p className="flash error" role="alert">
+          <strong>{s.aiHold.reason === 'auth' ? 'Clé du fournisseur d’IA refusée.' : 'Plafond de dépenses de l’IA atteint.'}</strong> Rédactions, demandes, reprises et visuels attendent depuis le{' '}
+          {date.format(s.aiHold.since)}. Prochain essai le {date.format(s.aiHold.until)}. Rien n’est perdu : tout repartira seul une fois le problème réglé.
+        </p>
+      )}
 
       <section aria-labelledby="a-relancer">
         <h2 id="a-relancer">À relancer</h2>

@@ -1,12 +1,12 @@
 /** Client Stripe par l'API REST (FAC-01, FAC-02, FAC-05) et traduction des événements. */
 import { describe, expect, it } from 'vitest';
-import { BillingError, FakeBilling, StripeBilling, parseStripeEvent } from './stripe.ts';
+import { BillingError, FakeBilling, STRIPE_API_VERSION, StripeBilling, parseStripeEvent } from './stripe.ts';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 function stripe(handler: (url: string, init: RequestInit) => Response) {
-  const calls: { url: string; body: string }[] = [];
+  const calls: { url: string; body: string; version: string | null }[] = [];
   const impl = (async (input: string | URL, init: RequestInit = {}) => {
-    calls.push({ url: String(input), body: String(init.body ?? '') });
+    calls.push({ url: String(input), body: String(init.body ?? ''), version: new Headers(init.headers).get('stripe-version') });
     return handler(String(input), init);
   }) as unknown as typeof fetch;
   return { client: new StripeBilling({ secretKey: 'sk_test', fetch: impl }), calls };
@@ -19,7 +19,9 @@ describe('client Stripe', () => {
     const request = { customerId: 'cus_1', priceId: 'price_1', quantity: 3, successUrl: 'https://app/ok', cancelUrl: 'https://app/ko', metadata: { org_id: 'o' } };
     expect(await client.createCheckout({ ...request, mode: 'subscription' })).toEqual({ url: 'https://checkout.stripe.test/s' });
     const subscription = decodeURIComponent(calls[1]?.body ?? '');
-    expect(subscription).toContain('payment_method_types[1]=sepa_debit');
+    // Depuis la version 2026-09-30.endive, « payment_method_types » renvoie une erreur 400.
+    expect(subscription).toContain('allowed_payment_method_types[1]=sepa_debit');
+    expect(subscription).not.toMatch(/(^|&)payment_method_types/);
     expect(subscription).toContain('allow_promotion_codes=true');
     expect(subscription).toContain('automatic_tax[enabled]=true');
     expect(subscription).toContain('subscription_data[metadata][org_id]=o');
@@ -27,6 +29,50 @@ describe('client Stripe', () => {
     const pack = decodeURIComponent(calls[2]?.body ?? '');
     expect(pack).toContain('invoice_creation[enabled]=true');
     expect(pack).not.toContain('sepa_debit');
+    expect(calls.every((call) => call.version === STRIPE_API_VERSION)).toBe(true);
+  });
+
+  it('abonnements ouverts d’un client : terminés écartés, toutes les pages lues', async () => {
+    const { client, calls } = stripe((url) =>
+      url.includes('starting_after=sub_2')
+        ? json({ has_more: false, data: [{ id: 'sub_3', status: 'incomplete', items: { data: [{ current_period_end: 1_900_000_000 }] } }] })
+        : json({
+            has_more: true,
+            data: [
+              { id: 'sub_1', status: 'canceled' },
+              { id: 'sub_0', status: 'incomplete_expired' },
+              { id: 'sub_2', status: 'trialing', cancel_at_period_end: true, current_period_end: 1_800_000_000 },
+            ],
+          }),
+    );
+    expect(await client.openSubscriptions('cus_1')).toEqual([
+      { id: 'sub_2', status: 'active', cancelAtPeriodEnd: true, currentPeriodEnd: new Date(1_800_000_000_000) },
+      { id: 'sub_3', status: 'incomplete', cancelAtPeriodEnd: false, currentPeriodEnd: new Date(1_900_000_000_000) },
+    ]);
+    expect(calls[0]?.url).toContain('customer=cus_1');
+    expect(calls[0]?.url).toContain('status=all');
+  });
+
+  it('annulation : immédiate, sans effet sur un abonnement déjà terminé ou inconnu, en échec si Stripe refuse', async () => {
+    const methods: string[] = [];
+    const running = stripe((_url, init) => {
+      methods.push(String(init.method));
+      return json({ id: 'sub_1', status: init.method === 'DELETE' ? 'canceled' : 'active' });
+    });
+    await running.client.cancelSubscription('sub_1');
+    expect(methods).toEqual(['GET', 'DELETE']);
+    expect(running.calls[1]?.url).toBe('https://api.stripe.com/v1/subscriptions/sub_1');
+
+    for (const response of [() => json({ id: 'sub_1', status: 'canceled' }), () => json({ error: { message: 'No such subscription' } }, 404)]) {
+      const done = stripe(response);
+      await done.client.cancelSubscription('sub_1');
+      expect(done.calls).toHaveLength(1);
+    }
+
+    const refused = stripe((_url, init) => (init.method === 'DELETE' ? json({ error: { message: 'Refus' } }, 402) : json({ id: 'sub_1', status: 'active' })));
+    await expect(refused.client.cancelSubscription('sub_1')).rejects.toBeInstanceOf(BillingError);
+    const down = stripe(() => json({ error: { message: 'Panne' } }, 500));
+    await expect(down.client.cancelSubscription('sub_1')).rejects.toBeInstanceOf(BillingError);
   });
 
   it('portail, quantité au prorata ou non, refus et panne', async () => {
@@ -38,6 +84,10 @@ describe('client Stripe', () => {
     expect(decodeURIComponent(calls.at(-1)?.body ?? '')).toBe('quantity=4&proration_behavior=create_prorations');
     await client.updateQuantity({ subscriptionId: 'sub_1', quantity: 2, prorate: false });
     expect(decodeURIComponent(calls.at(-1)?.body ?? '')).toContain('proration_behavior=none');
+
+    await client.updateCustomerEmail({ customerId: 'cus_1', email: 'nouvelle@exemple.test' });
+    expect(calls.at(-1)?.url).toBe('https://api.stripe.com/v1/customers/cus_1');
+    expect(decodeURIComponent(calls.at(-1)?.body ?? '')).toBe('email=nouvelle@exemple.test');
 
     const empty = stripe(() => json({ items: { data: [] } }));
     await expect(empty.client.updateQuantity({ subscriptionId: 's', quantity: 1, prorate: false })).rejects.toThrow(/sans ligne/);

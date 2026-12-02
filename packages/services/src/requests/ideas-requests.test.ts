@@ -2,8 +2,9 @@ import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
+import { PAUSED_BY_AGENCY } from '../billing/allowance.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
-import { createPostRequest, listIdeas, listPostRequests, saveIdea, setIdeaStatus } from './ideas-requests.ts';
+import { createPostRequest, listIdeas, listPostRequests, retryPostRequest, saveIdea, setIdeaStatus } from './ideas-requests.ts';
 
 let db: Database;
 let workspaceId: string;
@@ -32,6 +33,50 @@ beforeAll(async () => {
 });
 afterAll(() => closeTestDatabase(db));
 
+describe('demandes et limite de rédaction', () => {
+  it('essai terminé : la demande est refusée tout de suite, avec la raison, et rien n’est enregistré', async () => {
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const user = await createUser(db, 'fin-essai-demande');
+    await addMember(db, ws, user, 'editor');
+    const account = await createAccount(db, ws, { display_name: 'Compte' });
+    await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: new Date(NOW.getTime() - 86_400_000) }).where('id', '=', org.orgId).execute());
+    await expect(createPostRequest(db, media, user, ws, { rawText: 'Un post sur le salon', accountIds: [account] }, NOW)).rejects.toMatchObject({ code: 'redaction_quota', message: expect.stringContaining('abonnement') });
+    expect((await listPostRequests(db, user, ws)).requests).toEqual([]);
+  });
+
+  it('agence à la limite : le contact lit l’état de son espace, le propriétaire garde le motif', async () => {
+    const org = await createOrganization(db, { kind: 'agence' });
+    const ws = org.workspaceIds[0] as string;
+    const contact = await createUser(db, 'contact-agence-demande');
+    await addMember(db, ws, contact, 'admin');
+    const account = await createAccount(db, ws, { display_name: 'Client' });
+    const failed = await asSystem(db, async (trx) => {
+      const row = await trx.insertInto('post_requests').values({ workspace_id: ws, created_by: contact, raw_text: 'Demande non aboutie', status: 'impossible' }).returning('id').executeTakeFirstOrThrow();
+      await trx.insertInto('request_accounts').values({ request_id: row.id, account_id: account, workspace_id: ws }).execute();
+      await trx.updateTable('organizations').set({ trial_ends_at: new Date(NOW.getTime() - 86_400_000) }).where('id', '=', org.orgId).execute();
+      return row.id;
+    });
+    const neutral = { code: 'redaction_en_pause', message: PAUSED_BY_AGENCY };
+    await expect(createPostRequest(db, media, contact, ws, { rawText: 'Un post', accountIds: [account] }, NOW)).rejects.toMatchObject(neutral);
+    await expect(retryPostRequest(db, contact, ws, failed, NOW)).rejects.toMatchObject(neutral);
+    await expect(createPostRequest(db, media, org.ownerId, ws, { rawText: 'Un post', accountIds: [account] }, NOW)).rejects.toMatchObject({ code: 'redaction_quota', message: expect.stringContaining('abonnement') });
+    await expect(retryPostRequest(db, org.ownerId, ws, failed, NOW)).rejects.toMatchObject({ code: 'redaction_quota' });
+  });
+
+  it('« Réessayer » : réservé à l’auteur et à la gestion du contenu, sur une demande non aboutie', async () => {
+    // Plus ancienne que les demandes des tests suivants, qui lisent la plus récente.
+    const id = await createPostRequest(db, media, people.contributor, workspaceId, { rawText: 'Demande à relancer', accountIds: [jp] }, new Date(NOW.getTime() - 60_000));
+    await expect(retryPostRequest(db, people.contributor, workspaceId, id, NOW)).rejects.toMatchObject({ code: 'demande_en_cours' });
+    await asSystem(db, (trx) => trx.updateTable('post_requests').set({ status: 'impossible', attempts: 5, last_error: 'panne', followup: 'Non aboutie' }).where('id', '=', id).execute());
+    await expect(retryPostRequest(db, people.other, workspaceId, id, NOW)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(retryPostRequest(db, people.stranger, workspaceId, id, NOW)).rejects.toBeInstanceOf(NotFoundError);
+    await retryPostRequest(db, people.contributor, workspaceId, id, NOW);
+    const row = await asSystem(db, (trx) => trx.selectFrom('post_requests').select(['status', 'attempts', 'last_error']).where('id', '=', id).executeTakeFirstOrThrow());
+    expect(row).toEqual({ status: 'new', attempts: 0, last_error: null });
+  });
+});
+
 describe('idées (IDE-01)', () => {
   it('une contributrice propose une idée ; elle et la gestion du contenu peuvent la modifier, pas une autre contributrice', async () => {
     const id = await saveIdea(db, people.contributor, workspaceId, null, { title: ' Salon Preventica ', details: 'Stand B12', link: 'https://preventica.com', eventOn: '2026-12-08', accountIds: [jp] }, NOW);
@@ -55,6 +100,24 @@ describe('idées (IDE-01)', () => {
     expect((await listIdeas(db, people.editor, workspaceId, ['used'])).ideas.find((i) => i.id === id)?.posts).toEqual([{ id: postId, status: 'a_valider' }]);
     await expect(setIdeaStatus(db, people.editor, workspaceId, id, 'kept', NOW)).rejects.toMatchObject({ code: 'idee_utilisee' });
     await expect(saveIdea(db, people.editor, workspaceId, id, { title: 'x', accountIds: [] }, NOW)).rejects.toMatchObject({ code: 'idee_utilisee' });
+  });
+
+  it('double clic : une seule idée ; un lien qui n’est pas http ou https est refusé (A3-10, A3-24)', async () => {
+    const submission = '55555555-5555-4555-8555-555555555555';
+    const send = () => saveIdea(db, people.contributor, workspaceId, null, { title: 'Idée en double clic', accountIds: [] }, NOW, { submission });
+    const [a, b] = await Promise.all([send(), send()]);
+    expect(a).toBe(b);
+    expect((await listIdeas(db, people.contributor, workspaceId)).ideas.filter((i) => i.title === 'Idée en double clic')).toHaveLength(1);
+    await expect(saveIdea(db, people.contributor, workspaceId, null, { title: 'Lien piégé', link: 'javascript:alert(1)', accountIds: [] }, NOW)).rejects.toMatchObject({ code: 'lien_invalide' });
+  });
+
+  it('double clic sur une demande : une seule demande, donc un seul post et un seul crédit (A3-10)', async () => {
+    const submission = '66666666-6666-4666-8666-666666666666';
+    const send = () => createPostRequest(db, media, people.other, workspaceId, { rawText: 'Demande en double clic', accountIds: [jp], submission }, NOW);
+    const [a, b] = await Promise.all([send(), send()]);
+    expect(a).toBe(b);
+    const { requests } = await listPostRequests(db, people.other, workspaceId, { mine: true });
+    expect(requests.filter((r) => r.rawText === 'Demande en double clic')).toHaveLength(1);
   });
 
   it('contrôles : lecteur, dates, semaine, compte étranger, autre client', async () => {

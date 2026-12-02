@@ -1,18 +1,21 @@
-import { publicPlans, simulatePrice, siteTestimonial } from '@posts-auto/services';
+import { publicPlans, readSimulatorInput, simulatePrice, siteTestimonial } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Flash } from '../../../components/flash.tsx';
+import { SubmitButton } from '../../../components/submit-button.tsx';
+import { SubmitToken } from '../../../components/submit-token.tsx';
 import { appUrl, database } from '../../../server/context.ts';
 import { AvantApres, MiniVisuel, PlanningVivant, Tesselles } from '../scenes.tsx';
-import { FaqList, type FaqItem, FinalCta, Frise, JsonLd, OG_IMAGE, PlanCards, PriceSimulator, countParam, faqSchema } from '../vitrine.tsx';
+import { FaqList, type FaqItem, FinalCta, Frise, JsonLd, OG_IMAGE, PlanCards, PriceSimulator, faqSchema } from '../vitrine.tsx';
+import { editorName } from '../legal.tsx';
 import { EssaiValidation, Parcours, PostVivant } from '../vivant.tsx';
 import { requestDemoAction } from './actions.ts';
 
 export const dynamic = 'force-dynamic';
 
-const TITLE = 'Rostra · Posts LinkedIn par IA, validés par vous';
+const TITLE = 'Rostra · Vos posts LinkedIn avec l’IA en quelques minutes';
 const DESCRIPTION =
-  'Rostra rédige les posts LinkedIn de vos dirigeants, experts et pages dans le ton de chacun. Validation en un clic, publication automatique. Essai 14 jours.';
+  'Réalisez vos posts LinkedIn avec l’IA en quelques minutes seulement. Rostra écrit dans le ton de chacun, vous validez en un clic, la publication suit. Essai 14 jours.';
 
 export const metadata: Metadata = {
   title: { absolute: TITLE },
@@ -23,24 +26,24 @@ export const metadata: Metadata = {
 };
 
 const PREUVES: readonly (readonly [string, string])[] = [
-  ['Rien ne part sans validation', 'Le titulaire du compte garde le dernier mot'],
+  ['Rien ne part sans votre accord', 'Validation à chaque post, ou publication automatique si le titulaire la choisit'],
   ['Aucun mot de passe LinkedIn', 'Connexion par l’autorisation officielle'],
-  ['Aucun fait inventé', 'Une information manque ? La publication est bloquée'],
+  ['Ce qui manque est signalé', 'Un marqueur bloque la publication jusqu’à ce qu’il soit traité'],
   ['Hébergé dans l’Union européenne', 'Export de vos données à tout moment'],
 ];
 
 const POINTS: readonly (readonly [string, string])[] = [
-  ['Le dirigeant n’a plus à trouver le temps', 'Son post l’attend sur son téléphone, déjà écrit dans son ton.'],
-  ['La com’ ne court plus après personne', 'Une vue par semaine, et des rappels automatiques avant chaque créneau.'],
-  ['L’IA ne parle pas à votre place', 'Ce qu’elle ne sait pas, elle le signale au lieu de l’inventer.'],
+  ['Le dirigeant valide en quelques secondes', 'Son post l’attend sur son téléphone, déjà écrit dans son ton.'],
+  ['La com’ pilote toute la semaine', 'Une vue par semaine, et des rappels automatiques avant chaque créneau.'],
+  ['L’IA signale ce qu’elle ne sait pas', 'Une information manque ? Un marqueur la met en évidence avant toute publication.'],
 ];
 
 const SEMAINE: readonly (readonly [string, string, string])[] = [
   ['Lundi matin', 'Le récapitulatif.', 'Chaque titulaire reçoit la liste de ses posts à valider pour les jours à venir.'],
   ['24 h avant', 'Premier rappel.', 'Si le post n’est pas validé, un e-mail permet de le relire et de le valider sans se connecter.'],
   ['3 h avant', 'Dernier rappel.', 'Le titulaire est prévenu une dernière fois, et la com’ voit dans sa vue d’équipe qui n’a pas répondu.'],
-  ['À l’heure dite', 'Publication.', 'Le post validé part sur LinkedIn. Sans validation, il ne part pas : il est décalé ou repris.'],
-  ['7 jours après', 'Le bilan.', 'Les statistiques remontent et nourrissent les enseignements du mois.'],
+  ['À l’heure dite', 'Publication.', 'Le post validé part sur LinkedIn. Un post en attente est décalé ou repris.'],
+  ['7 jours après', 'Le bilan.', 'Les statistiques des pages remontent et nourrissent les enseignements du mois.'],
 ];
 
 const FEATURES: readonly { title: string; text: string; visuel: string }[] = [
@@ -51,18 +54,18 @@ const FEATURES: readonly { title: string; text: string; visuel: string }[] = [
   { visuel: 'validation', title: 'Validation sur téléphone', text: 'Valider, corriger ou refuser, avec l’aperçu LinkedIn.' },
   { visuel: 'delegation', title: 'Délégation', text: 'Quelqu’un valide à votre place, et tout reste tracé.' },
   { visuel: 'publication', title: 'Publication automatique', text: 'Profils et pages, au créneau prévu, sans doublon.' },
-  { visuel: 'canaux', title: 'Slack et Microsoft Teams', text: 'Les posts à valider arrivent dans le canal de l’équipe.' },
-  { visuel: 'stats', title: 'Statistiques et rapports', text: 'Meilleurs moments, enseignements et rapport PDF mensuel.' },
+  { visuel: 'canaux', title: 'Rappels par e-mail', text: 'Chaque titulaire relit et valide depuis le message, sans se connecter.' },
+  { visuel: 'stats', title: 'Statistiques et rapports', text: 'Statistiques des pages, enseignements et rapport PDF mensuel.' },
 ];
 
 const FAQ: readonly FaqItem[] = [
   {
     q: 'Les posts partent-ils sans mon accord ?',
-    a: 'Non. Chaque post est proposé au titulaire du compte, ou à la personne qu’il a désignée, qui le valide, le corrige ou le refuse. Sans validation, rien ne part : le post est décalé ou repris.',
+    a: 'Non. Chaque post est proposé au titulaire du compte, ou à la personne qu’il a désignée, qui le valide, le corrige ou le refuse. Un post en attente est décalé ou repris. Le titulaire peut aussi activer, pour son propre compte, la publication sans validation : ses posts partent alors automatiquement, sauf ceux qui demandent une relecture, et il peut revenir en arrière à tout moment.',
   },
   {
     q: 'L’IA peut-elle inventer des chiffres ou des références ?',
-    a: 'Elle a pour consigne de ne rien inventer : quand une information manque, elle laisse un marqueur [À COMPLÉTER] qui bloque la publication tant qu’il n’est pas traité. Une seconde relecture automatique compare le texte à vos sources avant qu’il vous soit proposé. L’IA peut malgré tout se tromper : c’est pour cela qu’une personne valide toujours.',
+    a: 'Elle a pour consigne de ne rien inventer : quand une information manque, elle laisse un marqueur [À COMPLÉTER] qui bloque la publication tant qu’il n’est pas traité. Une seconde relecture automatique compare le texte à vos sources avant qu’il vous soit proposé. L’IA peut malgré tout se tromper : relisez chaque post, vous restez responsable de ce qui est publié.',
   },
   {
     q: 'Est-ce que mes posts vont ressembler à ceux de tout le monde ?',
@@ -74,7 +77,7 @@ const FAQ: readonly FaqItem[] = [
   },
   {
     q: 'Combien de temps faut-il pour démarrer ?',
-    a: 'Vous créez votre compte, renseignez votre site et votre ligne éditoriale, puis Rostra rédige un premier post d’exemple à partir de votre site, avant même de connecter LinkedIn.',
+    a: 'Quelques minutes. Vous créez votre compte, indiquez votre site, et Rostra propose votre ligne éditoriale et rédige un premier post d’exemple, avant même de connecter LinkedIn.',
   },
   {
     q: 'Peut-on gérer plusieurs clients ?',
@@ -82,7 +85,7 @@ const FAQ: readonly FaqItem[] = [
   },
   {
     q: 'Comment est calculé le prix ?',
-    a: 'Par compte LinkedIn actif (profil ou page), avec un nombre de posts rédigés par mois et par compte, mis en commun dans l’espace. Paiement mensuel ou annuel, sans engagement en mensuel.',
+    a: 'Par compte LinkedIn connecté (profil ou page), un compte au minimum, avec un nombre de posts rédigés par mois et par compte, mis en commun dans l’espace. Paiement mensuel ou annuel, sans engagement en mensuel.',
   },
   {
     q: 'Que se passe-t-il à la fin de l’essai ?',
@@ -99,14 +102,13 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
   const query = await searchParams;
   const plans = await publicPlans(database());
   const testimonial = await siteTestimonial(database());
-  const profiles = countParam(query['profils'], 3);
-  const pages = countParam(query['pages'], 1);
-  const simulation = simulatePrice(plans, profiles, pages);
+  const input = readSimulatorInput(query['profils'], query['pages']);
+  const simulation = simulatePrice(plans, input.profiles, input.pages);
   const base = appUrl();
   const priced = plans.filter((p) => p.priceMonthlyCents !== null);
   // SIT-06 : données structurées.
   const jsonLd = [
-    { '@context': 'https://schema.org', '@type': 'Organization', name: 'SimplX', url: base, brand: { '@type': 'Brand', name: 'Rostra', slogan: 'Prenez la parole.' } },
+    { '@context': 'https://schema.org', '@type': 'Organization', name: await editorName(), url: base, brand: { '@type': 'Brand', name: 'Rostra', slogan: 'Prenez la parole.' } },
     { '@context': 'https://schema.org', '@type': 'WebSite', name: 'Rostra', url: base, inLanguage: 'fr-FR' },
     {
       '@context': 'https://schema.org',
@@ -131,18 +133,17 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
         <div className="hero">
           <div>
             <h1>
-              Toute l’équipe prend la{' '}
+              Réalisez vos posts LinkedIn avec l’IA en{' '}
               <span className="said">
-                parole
+                quelques minutes
                 <svg viewBox="0 0 300 24" preserveAspectRatio="none" aria-hidden="true">
                   <path d="M4 16C60 6 120 20 170 11S260 6 296 14" pathLength={1} strokeWidth="9" fill="none" strokeLinecap="round" />
                 </svg>
               </span>{' '}
-              sur LinkedIn.
+              seulement.
             </h1>
             <p className="lead">
-              Rostra rédige chaque semaine les posts LinkedIn de vos dirigeants, de vos experts et de vos pages d’entreprise, dans le ton de chacun. Ils valident en quelques secondes sur leur
-              téléphone, la publication suit toute seule.
+              Rostra rédige les posts de vos dirigeants, de vos experts et de vos pages d’entreprise, dans le ton de chacun. Chacun valide en quelques secondes sur son téléphone, la publication suit toute seule.
             </p>
             <div className="actions">
               <Link href="/inscription" className="button primary">
@@ -177,7 +178,7 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
 
       <section className="bloc" aria-labelledby="interet">
         <div className="wrap">
-          <h2 id="interet">Être présent sur LinkedIn, sans que ça repose sur une seule personne</h2>
+          <h2 id="interet">Toute l’équipe prend la parole sur LinkedIn</h2>
           <AvantApres />
           <ul className="points">
             {POINTS.map(([titre, texte]) => (
@@ -230,7 +231,7 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
             <div className="ecran">
               <div>
                 <h3>Pour la com’ : toute la semaine d’un coup d’œil</h3>
-                <p>Le planning montre chaque compte et chaque post, avec son état. Vous savez qui doit encore répondre, sans ouvrir un tableur.</p>
+                <p>Le planning montre chaque compte et chaque post, avec son état, et qui doit encore répondre.</p>
                 <ul className="coches">
                   <li>Grille par compte et par semaine, exportable</li>
                   <li>Filtre « en attente » pour voir qui doit répondre</li>
@@ -251,9 +252,9 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
             <li>
               <span className="tessere" aria-hidden="true" />
               <div>
-                <h3>Rien d’inventé</h3>
+                <h3>Ce qui manque est signalé</h3>
                 <p>
-                  Ni chiffre, ni client, ni témoignage. À la place, un marqueur <mark className="marker">[À COMPLÉTER]</mark> qui bloque la publication.
+                  Un chiffre, un client ou un témoignage manque ? Un marqueur <mark className="marker">[À COMPLÉTER]</mark> bloque la publication jusqu’à ce qu’il soit traité.
                 </p>
               </div>
             </li>
@@ -267,8 +268,8 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
             <li>
               <span className="tessere" aria-hidden="true" />
               <div>
-                <h3>Une personne décide toujours</h3>
-                <p>Aucun post ne part sans l’accord de son titulaire ou de la personne qu’il a désignée.</p>
+                <h3>Le titulaire décide</h3>
+                <p>Il valide chaque post, ou choisit pour son compte la publication sans validation, et revient en arrière quand il veut.</p>
               </div>
             </li>
             <li>
@@ -295,12 +296,12 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
             </li>
             <li>
               <h3>Agences et freelances</h3>
-              <p>Un espace par client, des validations sans aller-retour par e-mail, un rapport mensuel et l’usage exporté pour la refacturation.</p>
+              <p>Un espace par client, la validation depuis l’e-mail ou le téléphone, un rapport mensuel et l’usage exporté pour la refacturation.</p>
               <Link href="/agences">Rostra pour les agences →</Link>
             </li>
             <li>
               <h3>Sécurité et conformité</h3>
-              <p>Vous devez rassurer votre DSI ou votre DPO ? Hébergement, sous-traitants, droits et données sont détaillés.</p>
+              <p>Hébergement, sous-traitants, droits et données, détaillés pour votre DSI et votre DPO.</p>
               <Link href="/confiance">Sécurité et RGPD →</Link>
             </li>
           </ul>
@@ -346,10 +347,10 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
         <div className="wrap">
           <h2 id="tarifs-titre">Tarifs</h2>
           <p className="chapo">
-            Un prix par compte LinkedIn actif, profil ou page. Paiement mensuel ou annuel, par carte ou prélèvement SEPA. <Link href="/tarifs">Voir le détail des formules</Link>.
+            Un prix par compte LinkedIn connecté, profil ou page. Paiement mensuel ou annuel, par carte ou prélèvement SEPA. <Link href="/tarifs">Voir le détail des formules</Link>.
           </p>
           <PlanCards plans={plans} />
-          <PriceSimulator simulation={simulation} profiles={profiles} pages={pages} action="/#simulateur" />
+          <PriceSimulator simulation={simulation} input={input} action="/#simulateur" />
         </div>
       </section>
 
@@ -374,6 +375,7 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
           <div>
             <Flash code={query['message']} />
             <form action={requestDemoAction} className="stack">
+              <SubmitToken />
               <label>
                 Nom
                 <input name="nom" required maxLength={120} autoComplete="name" />
@@ -406,15 +408,15 @@ export default async function LandingPage({ searchParams }: { searchParams: Prom
               <p className="hint">
                 Vos coordonnées servent uniquement à vous recontacter au sujet de cette démonstration (<Link href="/confidentialite">confidentialité</Link>).
               </p>
-              <button type="submit" className="primary">
+              <SubmitButton className="primary" pendingLabel="Envoi…">
                 Envoyer la demande
-              </button>
+              </SubmitButton>
             </form>
           </div>
         </div>
       </section>
 
-      <FinalCta title="Prenez la parole." text="Testez Rostra sur vos propres comptes pendant 14 jours. Votre premier post d’exemple est rédigé à partir de votre site." />
+      <FinalCta title="Prenez la parole." text="Testez Rostra sur vos propres comptes pendant 14 jours. Indiquez votre site : un premier post d’exemple montre le ton obtenu." />
     </main>
   );
 }

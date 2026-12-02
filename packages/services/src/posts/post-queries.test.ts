@@ -44,7 +44,7 @@ describe('« Mes posts » (VAL-01)', () => {
     const sooner = await createPost(db, workspaceId, jpAccount, { scheduled_at: new Date('2026-11-17T11:00:00Z') });
     const posts = (await listMyPosts(db, people.jp, NOW)).filter((p) => [later, sooner].includes(p.id));
     expect(posts.map((p) => p.id)).toEqual([sooner, later]);
-    expect(posts[0]).toMatchObject({ accountName: 'JP', departure: 'Partira demain à 12h si validé', isMine: true });
+    expect(posts[0]).toMatchObject({ accountName: 'JP', departure: 'Partira demain à 12 h si validé', isMine: true });
   });
 
   it('montre au délégué les posts des comptes qui lui sont délégués, et seulement ceux-là', async () => {

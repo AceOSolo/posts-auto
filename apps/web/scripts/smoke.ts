@@ -85,7 +85,8 @@ try {
   check('simulateur de prix : 6 comptes (SIT-03)', simulated.includes('Pour 6 comptes'));
   const sitemapXml = await (await get('/sitemap.xml')).text();
   const llms = await get('/llms.txt');
-  check('sitemap, robots et llms.txt (SIT-06)', sitemapXml.includes('/mentions-legales') && (await (await get('/robots.txt')).text()).includes('Disallow: /api/') && (await llms.text()).startsWith('# Rostra'));
+  // Les pages légales n'entrent au plan du site qu'une fois l'identité de l'éditeur renseignée.
+  check('sitemap, robots et llms.txt (SIT-06)', sitemapXml.includes('/tarifs') && !sitemapXml.includes('/mentions-legales') &&(await (await get('/robots.txt')).text()).includes('Disallow: /api/') && (await llms.text()).startsWith('# Rostra'));
   const legal = await Promise.all(['/mentions-legales', '/cgu', '/cgv', '/confidentialite', '/cookies', '/sous-traitants'].map(async (path) => (await get(path)).status));
   check('pages légales (SIT-04)', legal.every((s) => s === 200), legal.join(','));
   const demoEmail = `prospect-${Date.now()}@demo.example.test`;
@@ -306,22 +307,10 @@ try {
   check('invitation par le formulaire : membre ajouté avec son rôle (ONB-07)', (invited.headers.get('location') ?? '').includes('message=invite') && newMember?.role === 'contributor', `HTTP ${invited.status}`);
   check('réglages refusés à un simple contributeur', !(await (await get(`/espace/${workspaceId}`, claire)).text()).includes('Envoyer l’invitation'));
 
-  // Messagerie d'équipe (Slack, Teams) : adresses officielles seulement, adresse jamais réaffichée.
+  // Messagerie d'équipe : aucun webhook à créer pour un espace qui n'en a pas déjà un.
   const integrationsPath = `/espace/${workspaceId}/integrations`;
   const settingsHtml = (await (await get(integrationsPath, alexis)).text()).replace(/<!-- -->/g, '');
-  check('réglages : messagerie d’équipe proposée (Slack ou Teams)', settingsHtml.includes('Messagerie d’équipe (Slack ou Teams)') && settingsHtml.includes('Relier la messagerie'));
-  const badHook = await submitForm(integrationsPath, alexis, 'Relier la messagerie', { messagerie: 'slack', adresse: 'https://exemple.fr/hook', evenements: 'a_valider' });
-  check('messagerie : adresse qui n’est pas un webhook Slack refusée', (badHook.headers.get('location') ?? '').includes('messagerie_adresse'), `HTTP ${badHook.status}`);
-  const hookSecret = `smoke${Date.now()}`;
-  const goodHook = await submitForm(integrationsPath, alexis, 'Relier la messagerie', { messagerie: 'slack', adresse: `https://hooks.slack.com/services/T0/B0/${hookSecret}`, evenements: 'publies' });
-  const linkedHtml = (await (await get(integrationsPath, alexis)).text()).replace(/<!-- -->/g, '');
-  check(
-    'messagerie reliée : adresse chiffrée, jamais réaffichée',
-    (goodHook.headers.get('location') ?? '').includes('messagerie-reliee') && linkedHtml.includes('Reliée à Slack') && !linkedHtml.includes(hookSecret),
-    `HTTP ${goodHook.status} → ${goodHook.headers.get('location') ?? ''}`,
-  );
-  const removedHook = await submitForm(`/espace/${workspaceId}`, alexis, 'Retirer la messagerie', {});
-  check('messagerie retirée', (removedHook.headers.get('location') ?? '').includes('messagerie-retiree'), `HTTP ${removedHook.status}`);
+  check('réglages : aucun webhook à créer', !settingsHtml.toLowerCase().includes('webhook') && !settingsHtml.includes('Relier la messagerie'));
 
   // EDI-01 à EDI-05 : ligne éditoriale et fiche du compte.
   const linePath = `/ligne/${workspaceId}`;
@@ -370,7 +359,7 @@ try {
   const momentsHtml = (await (await get(pagePath, alexis)).text()).replace(/<!-- -->/g, '');
   check(
     'fiche : meilleur moment pour publier proposé à partir des statistiques (mardi midi)',
-    momentsHtml.includes('Meilleurs moments pour publier') && momentsHtml.includes('mardi le midi') && momentsHtml.includes('Ajouter le créneau du mardi à 12 h 00'),
+    momentsHtml.includes('Meilleurs moments pour publier') && momentsHtml.includes('mardi le midi') && momentsHtml.includes('Ajouter le créneau du mardi à 12 h<'),
   );
   const addedSlot = await submitForm(pagePath, alexis, 'Ajouter le créneau du mardi', {});
   const pageSlots = await asSystem(db, (trx) => trx.selectFrom('account_profiles').select('usual_slots').where('account_id', '=', pageAccount.id).executeTakeFirst());
@@ -383,7 +372,7 @@ try {
 
   // Déclinaison d'un article en idées : formulaire proposé ; adresse interne refusée sans appel à l'IA.
   const ideasHtml = (await (await get(`/idees/${workspaceId}`, claire)).text()).replace(/<!-- -->/g, '');
-  check('idées : « Décliner un article en idées » proposé', ideasHtml.includes('Décliner un article en idées') && ideasHtml.includes('Tirer trois idées de l’article'));
+  check('idées : « Décliner un article » proposé', ideasHtml.includes('Décliner un article') && ideasHtml.includes('Tirer trois idées de l’article'));
   const repurposed = await submitForm(`/idees/${workspaceId}`, claire, 'Tirer trois idées', { article: 'http://127.0.0.1/blog' });
   check('déclinaison : adresse interne refusée', (repurposed.headers.get('location') ?? '').includes('site_illisible'), `HTTP ${repurposed.status} → ${repurposed.headers.get('location') ?? ''}`);
 
@@ -478,8 +467,19 @@ try {
   if (webinar) {
     const revisionsOf = async () => (await asSystem(db, (trx) => trx.selectFrom('post_versions').select('id').where('post_id', '=', webinar.id).execute())).length;
     const before = await revisionsOf();
+    // Le post de démonstration porte un marqueur : une retouche qui l'effacerait est refusée.
     const shortened = await submitForm(`/posts/${webinar.id}`, alexis, '>Raccourcir<', {});
-    check('« Raccourcir » : nouvelle révision du post (GEN-08)', (shortened.headers.get('location') ?? '').includes('retouche-') && (await revisionsOf()) === before + 1, `HTTP ${shortened.status}`);
+    check('« Raccourcir » : un marqueur à compléter n’est jamais effacé (GEN-08)', (shortened.headers.get('location') ?? '').includes('retouche_marqueur') && (await revisionsOf()) === before, `HTTP ${shortened.status} → ${shortened.headers.get('location') ?? ''}`);
+    // Contrôle positif : sur un post de démonstration sans marqueur, la retouche crée une nouvelle révision.
+    const plainIds = posts.filter((p) => !/\[À (COMPLÉTER|VÉRIFIER)/.test(p.body)).map((p) => p.id);
+    const plain = plainIds.length === 0 ? undefined : await asSystem(db, (trx) => trx.selectFrom('posts').select('id').where('id', 'in', plainIds).where('status', '=', 'a_valider').orderBy('scheduled_at').executeTakeFirst());
+    check('données de démonstration : un post à valider sans marqueur', plain !== undefined);
+    if (plain !== undefined) {
+      const plainRevisions = async () => (await asSystem(db, (trx) => trx.selectFrom('post_versions').select('id').where('post_id', '=', plain.id).execute())).length;
+      const plainBefore = await plainRevisions();
+      const done = await submitForm(`/posts/${plain.id}`, alexis, '>Raccourcir<', {});
+      check('« Raccourcir » sur un post sans marqueur : nouvelle révision créée (GEN-08)', /retouche-(faite|a-verifier)/.test(done.headers.get('location') ?? '') && (await plainRevisions()) === plainBefore + 1, `HTTP ${done.status} → ${done.headers.get('location') ?? ''}`);
+    }
     await submitForm(`/posts/${webinar.id}`, alexis, 'Proposer 3 accroches', {});
     const withHooks = (await (await get(`/posts/${webinar.id}`, alexis)).text()).replace(/<!-- -->/g, '');
     check('« Proposer 3 accroches » : propositions affichées (GEN-08)', withHooks.includes('Utiliser cette accroche'));
@@ -582,7 +582,9 @@ try {
     const confirmed = await fetch(`${BASE}/valider/${token}`, { method: 'POST', body: confirmFields, redirect: 'manual', headers: { origin: BASE } });
     check('VAL-06 : « Confirmer » valide sans connexion', (confirmed.headers.get('location') ?? '').includes('r=valide') && (await statusOf()) === 'valide', `HTTP ${confirmed.status}`);
     const again = await fetch(`${BASE}/valider/${token}`, { method: 'POST', body: confirmFields, redirect: 'manual', headers: { origin: BASE } });
-    check('VAL-06 : le lien ne sert qu’une fois', (again.headers.get('location') ?? '').includes('r=lien_invalide'));
+    // Double clic (A2-20) : le second envoi confirme la validation déjà faite, sans rien refaire.
+    const validations = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select('id').where('post_id', '=', replanned.id).where('to_status', '=', 'valide').execute());
+    check('VAL-06 : un second clic ne valide pas deux fois', (again.headers.get('location') ?? '').includes('r=valide') && validations.length === 1);
   }
 
   // REC-12 : export des données personnelles.
@@ -600,10 +602,10 @@ try {
   const signupPage = await get('/inscription');
   check('page d’inscription publique (ONB-01)', signupPage.status === 200 && (await signupPage.text()).includes('Créer un compte'));
   const newcomer = `nouveau-${Date.now()}@demo.example.test`;
-  const signupForm = await submitForm('/inscription', '', 'Recevoir mon lien de confirmation', { email: newcomer, nom: 'Nouvelle Cliente', organisation: 'Atelier Démo', type: 'entreprise' });
+  const signupForm = await submitForm('/inscription', '', 'Recevoir mon lien de confirmation', { email: newcomer, nom: 'Nouvelle Cliente', organisation: 'Atelier Démo', type: 'entreprise', conditions: 'oui' });
   check('demande d’inscription par le formulaire : lien envoyé, rien de créé', (signupForm.headers.get('location') ?? '').includes('inscription-envoyee') && (await asSystem(db, (trx) => trx.selectFrom('users').select('id').where('email', '=', newcomer).execute())).length === 0, `HTTP ${signupForm.status}`);
   // Le lien est envoyé par e-mail ; ici, une seconde demande donne un jeton connu.
-  const signup = await requestSignup(db, { email: newcomer, fullName: 'Nouvelle Cliente', orgName: 'Atelier Démo', orgKind: 'entreprise' }, new Date());
+  const signup = await requestSignup(db, { termsAccepted: true, email: newcomer, fullName: 'Nouvelle Cliente', orgName: 'Atelier Démo', orgKind: 'entreprise' }, new Date());
   if (signup.kind === 'confirm') {
     const confirmPage = await get(`/inscription/confirmer?jeton=${encodeURIComponent(signup.token)}`);
     const confirmHtml = await confirmPage.text();
@@ -633,9 +635,9 @@ try {
       `HTTP ${sample.status} → ${sample.headers.get('location') ?? ''}`,
     );
     const newHome = (await (await get('/', newSession)).text()).replace(/<!-- -->/g, '');
-    check('indicateur « prêt à publier » sur « Mes posts » (ONB-08)', newHome.includes('prêt à publier à 1 sur 5') && newHome.includes('Continuer le démarrage'));
+    check('indicateur « prêt à publier » sur « Mes posts » (ONB-08)', newHome.includes('démarrage, 1 étape sur 5') && newHome.includes('Continuer le démarrage'));
     check('pas d’indicateur pour l’espace déjà en place', !(await (await get('/', alexis)).text()).includes('Continuer le démarrage'));
-    check('bandeau d’essai gratuit : 14 jours, 0 post sur 10, 0 compte sur 3 (ONB-06)', /Essai gratuit<\/strong> · 14 jours restants · 0 post rédigé sur 10 · 0 compte LinkedIn sur 3/.test(newHome));
+    check('rappel d’essai gratuit : 14 jours, 0 post sur 10, 0 compte sur 3 (ONB-06)', newHome.includes('Essai gratuit : 14 jours restants') && newHome.includes('0 post sur 10, 0 compte LinkedIn sur 3.'));
     check('pas de bandeau d’essai pour Secutop', !(await (await get('/', alexis)).text()).includes('Essai gratuit'));
     check('le nouveau client ne voit pas l’espace de démonstration', (await get(`/planning/${workspaceId}`, newSession)).status === 404);
     // ONB-04 : ligne éditoriale proposée par l'IA, à relire avant d'enregistrer.
@@ -645,10 +647,10 @@ try {
       'post-lien': 'https://www.linkedin.com/posts/atelier-demo_chantier-activity-123-abcd',
     });
     const proposedAt = proposed.headers.get('location') ?? '';
-    const reviewPage = proposedAt.includes('proposition=') ? (await (await get(proposedAt.replace(/#.*$/, ''), newSession)).text()).replace(/<!-- -->/g, '') : '';
+    const reviewPage = proposedAt.endsWith(`/demarrage/${newWorkspace}/ligne`) ? (await (await get(proposedAt.replace(BASE, ''), newSession)).text()).replace(/<!-- -->/g, '') : '';
     check(
-      'ligne éditoriale proposée par l’IA : formulaire pré-rempli, site interne refusé, rien d’enregistré (ONB-04)',
-      reviewPage.includes('Proposition de l’IA, à relire') && reviewPage.includes('(Démonstration, sans IA) Atelier Démo') && reviewPage.includes('Adresse interdite'),
+      'ligne éditoriale proposée par l’IA : résumé à relire, site interne signalé, rien d’enregistré (ONB-04)',
+      reviewPage.includes('Relisez votre ligne éditoriale') && reviewPage.includes('(Démonstration, sans IA) Atelier Démo') && reviewPage.includes('Adresse interdite'),
       `HTTP ${proposed.status} → ${proposedAt}`,
     );
     check('la proposition n’enregistre aucune version de la ligne', (await asSystem(db, (trx) => trx.selectFrom('editorial_lines').select('id').where('workspace_id', '=', newWorkspace).execute())).length === 0);
@@ -674,7 +676,7 @@ try {
       billingHtml.includes('Essai gratuit en cours') && billingHtml.includes('Souscrire à Essentiel') && billingHtml.includes('29,00') && billingHtml.includes('Usage du mois'),
       billingHtml.includes('pas encore configuré') ? 'serveur lancé sans BILLING_MODE=fake' : '',
     );
-    const toCheckout = await submitForm(billingPath, newSession, 'Souscrire à Essentiel', { periodicite: 'month' });
+    const toCheckout = await submitForm(billingPath, newSession, 'Souscrire à Essentiel', { periodicite: 'month', cgv: 'oui' });
     const checkoutAt = toCheckout.headers.get('location') ?? '';
     check('« Souscrire » : redirection vers la page de paiement (FAC-01)', checkoutAt.includes('/abonnement/simulation?mode=subscription'), `HTTP ${toCheckout.status} → ${checkoutAt}`);
     const checkoutPath = checkoutAt.replace(BASE, '');
@@ -705,12 +707,13 @@ try {
 
     // Agence : un espace par client.
     const agencyEmail = `agence-${Date.now()}@demo.example.test`;
-    const agencySignup = await requestSignup(db, { email: agencyEmail, fullName: 'Agence Démo', orgName: 'Agence Démo', orgKind: 'agence' }, new Date());
+    const agencySignup = await requestSignup(db, { termsAccepted: true, email: agencyEmail, fullName: 'Agence Démo', orgName: 'Agence Démo', orgKind: 'agence' }, new Date());
     const agencyOutcome = agencySignup.kind === 'confirm' ? await confirmSignup(db, agencySignup.token, new Date()) : null;
     if (agencyOutcome?.ok) {
       const agencySession = agencyOutcome.session.sessionToken;
       const clientsPath = `/espaces/${agencyOutcome.workspaceId}`;
-      check('agence : lien « Clients » et liste des espaces', (await (await get('/', agencySession)).text()).includes(`href="${clientsPath}"`) && (await (await get(clientsPath, agencySession)).text()).includes('Premier client'));
+      // L'onglet « Clients » est rangé dans Paramètres : il s'affiche sur les pages de cette rubrique.
+      check('agence : onglet « Clients » et liste des espaces', (await (await get(`/abonnement/${agencyOutcome.workspaceId}`, agencySession)).text()).includes(`href="${clientsPath}"`) && (await (await get(clientsPath, agencySession)).text()).includes('Premier client'));
       const newClient = await submitForm(clientsPath, agencySession, 'Créer l’espace du client', { nom: 'Boulangerie Démo' });
       const clientAt = newClient.headers.get('location') ?? '';
       check('agence : espace d’un nouveau client créé, assistant de démarrage ouvert', /\/demarrage\/[0-9a-f-]{36}\?message=espace-cree/.test(clientAt), `HTTP ${newClient.status} → ${clientAt}`);
@@ -738,7 +741,7 @@ try {
   }
 
   // SEC-04 : double authentification.
-  check('administrateur : bandeau « double authentification à activer avant le… »', (await (await get('/', alexis)).text()).includes('obligatoire pour votre rôle'));
+  check('administrateur : rappel « double authentification à activer avant le… »', (await (await get('/', alexis)).text()).includes('Obligatoire pour votre rôle, à activer avant le'));
   const started = await submitForm('/securite', claire, 'Activer la double authentification', {});
   const setupHtml = (await (await get('/securite', claire)).text()).replace(/<!-- -->/g, '');
   const totpSecret = /data-secret="([A-Z2-7]+)"/.exec(setupHtml)?.[1] ?? '';
@@ -788,7 +791,7 @@ try {
   }
 
   // PUB-09 : publication manuelle, puis retour à l'automatique.
-  const toManual = await submitForm(`/comptes/${workspaceId}`, alexis, 'Mettre en pause', {});
+  const toManual = await submitForm(`/comptes/${workspaceId}`, alexis, 'Publier moi-même', {});
   const manualCount = (await asSystem(db, (trx) => trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspaceId).where('publish_mode', '=', 'manual').execute())).length;
   const backToAuto = await submitForm(`/comptes/${workspaceId}`, alexis, 'Reprendre la publication', {});
   check(
@@ -876,7 +879,7 @@ try {
   check('ADM-02 : session du support ouverte au nom du client, bandeau affiché', (opened.headers.get('location') ?? '').includes(`/tableau/${workspaceId}`) && supportHome.includes('Session du support'), `HTTP ${opened.status}`);
   const supportTrail = await asSystem(db, (trx) => trx.selectFrom('audit_log').select('action').where('workspace_id', '=', workspaceId).where('action', 'like', 'support.%').execute());
   check('ADM-02 : accord et ouverture inscrits au journal d’audit du client', supportTrail.some((r) => r.action === 'support.acces_accorde') && supportTrail.some((r) => r.action === 'support.session_ouverte'));
-  await submitForm(`/espace/${workspaceId}`, alexis, 'Retirer l’accès', {});
+  await submitForm(integrationsPath, alexis, 'Retirer l’accès', {});
   check('ADM-02 : accès retiré, la session du support est fermée', (await get(`/tableau/${workspaceId}`, supportSession)).status === 307);
 
   // REC-01 : une personne d'un autre client ne voit ni le post ni l'image.

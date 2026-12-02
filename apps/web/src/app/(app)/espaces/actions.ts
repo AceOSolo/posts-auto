@@ -1,10 +1,21 @@
 'use server';
 
-import { ForbiddenError, NotFoundError, RefusedError, createWorkspace } from '@posts-auto/services';
+import {
+  ForbiddenError,
+  NotFoundError,
+  RefusedError,
+  cancelOrgClosure,
+  cancelWorkspaceDeletion,
+  createWorkspace,
+  requestOrgClosure,
+  requestWorkspaceDeletion,
+  syncBillingEmails,
+  transferOwnership,
+} from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
-import { database } from '../../../server/context.ts';
-import { requireUserId } from '../../../server/session.ts';
+import { billing, database } from '../../../server/context.ts';
+import { requirePersonalSession, requireUserId } from '../../../server/session.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -24,4 +35,68 @@ export async function createWorkspaceAction(workspaceId: string, form: FormData)
   }
   revalidatePath('/', 'layout');
   redirect(target);
+}
+
+/**
+ * Partir reste possible avec une double authentification en retard (W1-04) : fermer
+ * l'organisation et en transmettre la propriété ne demandent pas d'installer une application.
+ * L'obligation elle-même ne change pas pour le reste de l'application.
+ */
+const LEAVING_STAYS_OPEN = { mfaOverdueAllowed: true } as const;
+
+/** Actions du propriétaire sur l'organisation : le résultat s'affiche sur la page des espaces. */
+async function run(workspaceId: string, action: (userId: string, now: Date) => Promise<string>, options: { readonly mfaOverdueAllowed?: boolean } = {}): Promise<never> {
+  if (!UUID.test(workspaceId)) notFound();
+  const userId = await requirePersonalSession(`/espaces/${workspaceId}`, options);
+  let message: string;
+  try {
+    message = await action(userId, new Date());
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    if (error instanceof ForbiddenError) message = 'interdit';
+    else if (error instanceof RefusedError) message = error.code;
+    else throw error;
+  }
+  revalidatePath('/', 'layout');
+  redirect(`/espaces/${workspaceId}?message=${encodeURIComponent(message)}`);
+}
+
+export async function requestWorkspaceDeletionAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    await requestWorkspaceDeletion(database(), userId, workspaceId, String(form.get('confirmation') ?? ''), now);
+    return 'espace-suppression-programmee';
+  });
+}
+
+export async function cancelWorkspaceDeletionAction(workspaceId: string): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    await cancelWorkspaceDeletion(database(), userId, workspaceId, now);
+    return 'espace-suppression-annulee';
+  }, { mfaOverdueAllowed: true });
+}
+
+export async function requestOrgClosureAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    await requestOrgClosure(database(), userId, workspaceId, String(form.get('confirmation') ?? ''), now);
+    return 'fermeture-programmee';
+  }, LEAVING_STAYS_OPEN);
+}
+
+export async function cancelOrgClosureAction(workspaceId: string): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    await cancelOrgClosure(database(), userId, workspaceId, now);
+    return 'fermeture-annulee';
+  }, { mfaOverdueAllowed: true });
+}
+
+export async function transferOwnershipAction(workspaceId: string, form: FormData): Promise<void> {
+  const newOwner = String(form.get('proprietaire') ?? '');
+  await run(workspaceId, async (userId, now) => {
+    if (!UUID.test(newOwner)) throw new RefusedError('proprietaire_invalide', 'Choisissez une personne.');
+    await transferOwnership(database(), userId, workspaceId, newOwner, now);
+    // L'adresse reste notée en cas d'échec : la tâche de facturation la renverra à Stripe.
+    const provider = billing();
+    if (provider !== null) await syncBillingEmails(database(), provider).catch(() => undefined);
+    return 'propriete-transmise';
+  }, LEAVING_STAYS_OPEN);
 }

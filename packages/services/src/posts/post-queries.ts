@@ -5,18 +5,31 @@
 import {
   type PostCommandType,
   type PostStatus,
+  type PublicationBlock,
+  accountBlock,
   addMinutes,
   availableCommands,
   departureSentence,
   findBlockingMarkers,
   hasBlockingMarkers,
   type MarkerSpan,
+  mayOverrideValidation,
+  readableReason,
 } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { canEditPost, canReschedulePost, loadAccess } from '../access.ts';
+import { workspaceNotSuspended } from '../admin/suspension.ts';
+import { workspaceNotBlockedByPayment } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { VisualTaskState } from '../visuals/visual-requests.ts';
+import { assertContentUnchanged, contentStamp } from './content-stamp.ts';
+import { normalizeLinkedInPostUrl } from './linkedin-url.ts';
+import { reworkHasStarted } from './post-actions.ts';
 import { editablePost } from './post-media.ts';
+import { reworkNotice } from './rework-notice.ts';
+import { uncertainOrderRecipient } from './uncertain-order.ts';
+import { type VisualReview, visualReviewOf } from './visual-review.ts';
 
 export interface PostMedia {
   readonly assetId: string;
@@ -29,6 +42,10 @@ export interface PostMedia {
   readonly isDocument: boolean;
   /** Visuel rendu à partir d'un modèle : ce qu'il faut savoir pour le relire (VIS-11, VIS-13). */
   readonly visual: VisualInfo | null;
+  /** Version du texte dont l'image est tirée. */
+  readonly textVersionId: string | null;
+  /** Version du texte pour laquelle une personne qui décide a gardé l'image. */
+  readonly keptVersionId: string | null;
 }
 
 export interface VisualInfo {
@@ -70,13 +87,26 @@ export interface PostCard {
   readonly scheduledAt: Date;
   readonly timeZone: string;
   readonly body: string;
+  /** Un marqueur reste dans le texte ou dans le premier commentaire : le post ne peut pas partir. */
   readonly hasBlockingMarkers: boolean;
+  /** Le marqueur est dans le premier commentaire : c'est là qu'il faut le compléter. */
+  readonly firstCommentHasMarkers: boolean;
   /** VAL-04 : « Part demain à 12h ». */
   readonly departure: string;
   readonly media: readonly PostMedia[];
   /** La personne est titulaire ou déléguée sur le compte. */
   readonly isMine: boolean;
   readonly lastError: string | null;
+  /** PUB-07 : le commentaire part avec le post ; il se relit avant de valider. */
+  readonly firstComment: string | null;
+  /** Empreinte du contenu affiché, renvoyée avec la validation. */
+  readonly contentStamp: string;
+  /** Ce qui retient le post (compte, espace, abonnement), s'il y a lieu. */
+  readonly publicationBlock: PublicationBlock | null;
+  /** L'image est à refaire ou à garder avant de valider ; null : rien à revoir. */
+  readonly visualReview: VisualReview | null;
+  /** Un nouveau visuel est demandé : en préparation, suspendu faute d'IA, ou en échec. L'image actuelle est écartée. */
+  readonly visualRequest: 'pending' | 'held' | 'failed' | null;
 }
 
 /** Statuts montrés dans « Mes posts » : ce qui attend une décision ou va partir. */
@@ -88,7 +118,7 @@ async function mediaOf(trx: Tx, postIds: readonly string[]): Promise<Map<string,
   const rows = await trx
     .selectFrom('post_media as pm')
     .innerJoin('media_assets as m', 'm.id', 'pm.asset_id')
-    .select(['pm.post_id', 'pm.asset_id', 'pm.position', 'pm.alt_text', 'm.ai_generated', 'm.kind', 'm.render_content', 'm.mime'])
+    .select(['pm.post_id', 'pm.asset_id', 'pm.position', 'pm.alt_text', 'pm.visual_text_version_id', 'pm.visual_kept_version_id', 'm.ai_generated', 'm.kind', 'm.render_content', 'm.mime'])
     .where('pm.post_id', 'in', postIds)
     .orderBy('pm.position')
     .execute();
@@ -102,6 +132,8 @@ async function mediaOf(trx: Tx, postIds: readonly string[]): Promise<Map<string,
       kind: row.kind as PostMedia['kind'],
       isDocument: row.mime === 'application/pdf',
       visual: row.kind === 'rendered' && row.mime !== 'application/pdf' ? visualInfo(row.render_content) : null,
+      textVersionId: row.visual_text_version_id,
+      keptVersionId: row.visual_kept_version_id,
     });
     map.set(row.post_id, list);
   }
@@ -128,20 +160,85 @@ function baseQuery(trx: Tx) {
       'a.display_name',
       'a.kind as account_kind',
       'a.holder_user_id',
+      'a.status as account_status',
+      'a.publish_mode',
       'p.status',
       'p.scheduled_at',
       'p.original_scheduled_at',
       'p.reschedule_count',
       'p.published_at',
+      'p.published_manually',
+      'p.publish_lease_until',
+      'p.publish_resume_until',
+      'p.next_publish_attempt_at',
+      'p.current_version_id',
+      'p.first_comment',
+      'p.first_comment_has_markers',
       'p.last_error',
+      'p.rework_attempts',
+      'p.rework_retry_at',
       'v.body',
       'v.has_blocking_markers',
+      sql<'pending' | 'held' | 'failed' | null>`(select case when t.failed_at is not null then 'failed' when t.held_at is not null then 'held' else 'pending' end from visual_tasks t where t.post_id = p.id)`.as('visual_request'),
     ]);
 }
 
 type BaseRow = Awaited<ReturnType<ReturnType<typeof baseQuery>['execute']>>[number];
 
-function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date): PostCard {
+/**
+ * Ce qui retient la publication au niveau de l'espace ou de l'organisation. Même règle que la
+ * file de publication : `workspaceNotSuspended` et `workspaceNotBlockedByPayment`.
+ */
+export async function workspaceBlocks(trx: Tx, workspaceIds: readonly string[], now: Date): Promise<Map<string, PublicationBlock | null>> {
+  const blocks = new Map<string, PublicationBlock | null>();
+  const ids = [...new Set(workspaceIds)];
+  if (ids.length === 0) return blocks;
+  const rows = await trx
+    .selectFrom('workspaces as w')
+    .select([
+      'w.id',
+      'w.status',
+      sql<boolean>`${workspaceNotSuspended('w.id')}`.as('not_suspended'),
+      sql<boolean>`${workspaceNotBlockedByPayment('w.id', now)}`.as('payment_ok'),
+    ])
+    .where('w.id', 'in', ids)
+    .execute();
+  for (const row of rows) {
+    blocks.set(row.id, !row.not_suspended ? 'service_suspendu' : !row.payment_ok ? 'paiement' : row.status !== 'active' ? 'espace_en_pause' : null);
+  }
+  return blocks;
+}
+
+export interface PublicationSuspension {
+  readonly orgId: string;
+  readonly workspaceId: string;
+  readonly workspaceName: string;
+  readonly cause: 'paiement' | 'service_suspendu';
+  /** Le propriétaire peut régler ; les autres doivent le prévenir. */
+  readonly canPay: boolean;
+}
+
+/** FAC-06 : organisations de la personne dont plus rien ne part, pour le bandeau de toutes les pages. */
+export async function publicationSuspensions(db: Database, userId: string, now: Date): Promise<PublicationSuspension[]> {
+  return asUser(db, userId, async (trx) => {
+    const workspaces = await trx.selectFrom('workspaces').select(['id', 'org_id', 'name']).orderBy('name').execute();
+    const blocks = await workspaceBlocks(trx, workspaces.map((workspace) => workspace.id), now);
+    const owned = await trx.selectFrom('org_members').select('org_id').where('user_id', '=', userId).where('role', '=', 'owner').execute();
+    const ownedOrgs = new Set(owned.map((row) => row.org_id));
+    const byOrg = new Map<string, PublicationSuspension>();
+    for (const workspace of workspaces) {
+      const cause = blocks.get(workspace.id);
+      if ((cause !== 'paiement' && cause !== 'service_suspendu') || byOrg.has(workspace.org_id)) continue;
+      byOrg.set(workspace.org_id, { orgId: workspace.org_id, workspaceId: workspace.id, workspaceName: workspace.name, cause, canPay: ownedOrgs.has(workspace.org_id) });
+    }
+    return [...byOrg.values()];
+  });
+}
+
+function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date, blocks: ReadonlyMap<string, PublicationBlock | null>): PostCard {
+  // Un envoi déjà en cours va jusqu'au bout : le blocage ne vaut que pour ce qui reste à partir.
+  const sending = row.status === 'en_publication' && row.publish_lease_until !== null && row.publish_lease_until.getTime() > now.getTime();
+  const publicationBlock = sending ? null : (blocks.get(row.workspace_id) ?? accountBlock(row.account_status, row.publish_mode));
   return {
     id: row.id,
     workspaceId: row.workspace_id,
@@ -153,7 +250,8 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date): P
     scheduledAt: row.scheduled_at,
     timeZone: row.timezone,
     body: row.body ?? '',
-    hasBlockingMarkers: row.has_blocking_markers ?? false,
+    hasBlockingMarkers: (row.has_blocking_markers ?? false) || row.first_comment_has_markers,
+    firstCommentHasMarkers: row.first_comment_has_markers,
     departure: departureSentence(
       {
         status: row.status,
@@ -161,6 +259,9 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date): P
         originalScheduledAt: row.original_scheduled_at,
         rescheduleCount: row.reschedule_count,
         publishedAt: row.published_at,
+        block: publicationBlock,
+        nextAttemptAt: row.status === 'erreur' && row.publish_resume_until !== null ? row.next_publish_attempt_at : null,
+        manual: row.published_manually,
       },
       now,
       row.timezone,
@@ -168,7 +269,17 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date): P
     media,
     isMine,
     // Un post revenu en validation n'est plus en échec : l'ancienne erreur ne s'affiche plus.
-    lastError: row.status === 'a_valider' ? null : row.last_error,
+    lastError:
+      row.status === 'a_valider'
+        ? null
+        : row.status === 'modif' || row.status === 'refuse'
+          ? reworkNotice({ lastError: row.last_error, attempts: row.rework_attempts, retryAt: row.rework_retry_at })
+          : row.last_error,
+    firstComment: row.first_comment,
+    contentStamp: contentStamp({ versionId: row.current_version_id, firstComment: row.first_comment, media }),
+    publicationBlock,
+    visualReview: visualReviewOf(media, row.current_version_id),
+    visualRequest: row.visual_request,
   };
 }
 
@@ -191,7 +302,38 @@ export async function listMyPosts(db: Database, userId: string, now: Date): Prom
   return asUser(db, userId, async (trx) => {
     const rows = await myPostsQuery(trx, userId, now).where('p.status', 'in', ACTIVE_STATUSES).orderBy('p.scheduled_at').execute();
     const media = await mediaOf(trx, rows.map((row) => row.id));
-    return rows.map((row) => toCard(row, media.get(row.id) ?? [], true, now));
+    const blocks = await workspaceBlocks(trx, rows.map((row) => row.workspace_id), now);
+    return rows.map((row) => toCard(row, media.get(row.id) ?? [], true, now, blocks));
+  });
+}
+
+export interface PublishedPost extends PostCard {
+  readonly publishedAt: Date | null;
+  /** Lien du post sur LinkedIn, quand il est connu. */
+  readonly url: string | null;
+}
+
+/** Combien de posts publiés « Mes posts » garde sous la main. */
+export const RECENT_PUBLISHED_POSTS = 10;
+
+/** Les derniers posts publiés sur les comptes de la personne, du plus récent au plus ancien. */
+export async function listMyPublishedPosts(db: Database, userId: string, now: Date): Promise<PublishedPost[]> {
+  return asUser(db, userId, async (trx) => {
+    const rows = await baseQuery(trx)
+      .select('p.external_post_url')
+      .where('p.status', '=', 'publie')
+      .where((eb) =>
+        eb.or([
+          eb('a.holder_user_id', '=', userId),
+          eb.exists(eb.selectFrom('account_delegates as d').select('d.user_id').whereRef('d.account_id', '=', 'p.account_id').where('d.user_id', '=', userId)),
+        ]),
+      )
+      .orderBy('p.published_at', (ob) => ob.desc().nullsLast())
+      .limit(RECENT_PUBLISHED_POSTS)
+      .execute();
+    const media = await mediaOf(trx, rows.map((row) => row.id));
+    const blocks = await workspaceBlocks(trx, rows.map((row) => row.workspace_id), now);
+    return rows.map((row) => ({ ...toCard(row, media.get(row.id) ?? [], true, now, blocks), publishedAt: row.published_at, url: row.external_post_url }));
   });
 }
 
@@ -250,21 +392,76 @@ export interface PostDetail extends PostCard {
   readonly url: string | null;
   /** PUB-09 : envoyé par e-mail pour publication manuelle ; le lien peut être ajouté ensuite. */
   readonly publishedManually: boolean;
+  /** PUB-03 : issue incertaine, déclaré en ligne par une personne après vérification. */
+  readonly publishedDeclared: boolean;
   readonly canSetManualUrl: boolean;
-  /** PUB-07 : premier commentaire et ce qu'il est devenu à la publication. */
-  readonly firstComment: string | null;
+  /** PUB-03 : LinkedIn n'a pas confirmé l'envoi : le post est peut-être déjà en ligne. */
+  readonly uncertain: boolean;
+  /** Q1-02 : issue incertaine d'un ordre manuel : la personne qui l'a reçu, seule à décider d'un renvoi. */
+  readonly uncertainRecipient: { readonly name: string; readonly isMe: boolean } | null;
+  /** Qui a validé ce post, tant qu'il est validé ou en cours d'envoi. */
+  readonly validatedBy: string | null;
+  /** La personne peut rétablir elle-même la connexion de ce compte (son profil). */
+  readonly canReconnectProfile: boolean;
+  /** PUB-07 : ce qu'est devenu le premier commentaire à la publication. */
   readonly firstCommentStatus: 'posted' | 'failed' | 'skipped' | null;
   readonly firstCommentError: string | null;
   /** VIS-13 : visuel demandé, en préparation ou en échec. */
   readonly visualTask: VisualTaskState | null;
+  /** Le refus peut encore être annulé : la reprise n'a pas commencé. */
+  readonly canUndoRefusal: boolean;
+  /** X2-06 : à valider par d'autres personnes, nommées ici ; null si la personne décide elle-même. */
+  readonly waitingFor: readonly string[] | null;
+}
+
+/**
+ * X2-06 : les personnes qui décident d'un compte, titulaire et délégués hors lecteurs. Lu en
+ * contexte système : le propriétaire titulaire n'est pas forcément visible d'un collaborateur.
+ * L'appelant a déjà vérifié son accès à l'espace.
+ */
+export async function accountDeciderNames(db: Database, accountIds: readonly string[]): Promise<Map<string, { readonly id: string; readonly name: string }[]>> {
+  const result = new Map<string, { id: string; name: string }[]>(accountIds.map((id) => [id, []]));
+  if (accountIds.length === 0) return result;
+  await asSystem(db, async (trx) => {
+    const holders = await trx.selectFrom('social_accounts as a').innerJoin('users as u', 'u.id', 'a.holder_user_id').select(['a.id as account_id', 'u.id', 'u.full_name', 'u.email']).where('a.id', 'in', [...accountIds]).execute();
+    const delegates = await trx
+      .selectFrom('account_delegates as d')
+      .innerJoin('users as u', 'u.id', 'd.user_id')
+      .innerJoin('workspace_members as m', (join) => join.onRef('m.user_id', '=', 'd.user_id').onRef('m.workspace_id', '=', 'd.workspace_id'))
+      .select(['d.account_id', 'u.id', 'u.full_name', 'u.email'])
+      .where('d.account_id', 'in', [...accountIds])
+      .where('m.role', '<>', 'viewer')
+      .execute();
+    for (const person of [...holders, ...delegates]) {
+      const list = result.get(person.account_id);
+      if (list !== undefined && !list.some((known) => known.id === person.id)) list.push({ id: person.id, name: person.full_name ?? person.email });
+    }
+  });
+  return result;
 }
 
 export async function getPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<PostDetail> {
+  const read = await readPostDetail(db, userId, postId, now);
+  // Lu en contexte système, après la vérification d'accès : le destinataire peut être hors de vue.
+  const recipient = read.uncertain ? await uncertainOrderRecipient(db, postId) : null;
+  const detail = { ...read, uncertainRecipient: recipient === null ? null : { name: recipient.name, isMe: recipient.userId === userId } };
+  if (detail.waitingFor === null) return detail;
+  const people = (await accountDeciderNames(db, [detail.accountId])).get(detail.accountId) ?? [];
+  return { ...detail, waitingFor: people.map((person) => person.name) };
+}
+
+async function readPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<Omit<PostDetail, 'uncertainRecipient'>> {
   return asUser(db, userId, async (trx) => {
-    const row = await baseQuery(trx).select(['p.external_post_url', 'p.published_manually', 'p.first_comment', 'p.first_comment_status', 'p.first_comment_error']).where('p.id', '=', postId).executeTakeFirst();
+    const row = await baseQuery(trx)
+      .leftJoin('users as decider', 'decider.id', 'p.decided_by')
+      .select(['p.external_post_url', 'p.published_declared', 'p.first_comment_status', 'p.first_comment_error', 'p.decided_by', 'decider.full_name as decided_by_name'])
+      .where('p.id', '=', postId)
+      .executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Post');
     const access = await loadAccess(trx, userId, row.workspace_id, row.account_id);
     const media = await mediaOf(trx, [row.id]);
+    const blocks = await workspaceBlocks(trx, [row.workspace_id], now);
+    const lastAttempt = await trx.selectFrom('publish_attempts').select('outcome').where('post_id', '=', postId).orderBy('attempt', 'desc').limit(1).executeTakeFirst();
     const versions = await trx
       .selectFrom('post_versions as v')
       .leftJoin('users as u', 'u.id', 'v.author_user_id')
@@ -280,14 +477,15 @@ export async function getPostDetail(db: Database, userId: string, postId: string
       .orderBy('h.id', 'desc')
       .execute();
 
-    const card = toCard(row, media.get(row.id) ?? [], access.relation !== 'none', now);
+    const card = toCard(row, media.get(row.id) ?? [], access.relation !== 'none', now, blocks);
     const editableStatuses: readonly PostStatus[] = ['brouillon', 'a_valider', 'modif', 'valide', 'erreur'];
     const visualStatuses: readonly PostStatus[] = ['brouillon', 'a_valider', 'modif', 'valide'];
     const task = await trx
       .selectFrom('visual_tasks')
-      .select(['instruction', 'photo_mode', 'failed_at', 'error', 'created_at'])
+      .select(['instruction', 'photo_mode', 'failed_at', 'held_at', 'error', 'created_at'])
       .where('post_id', '=', postId)
       .executeTakeFirst();
+    const canUndoRefusal = row.status === 'refuse' && mayOverrideValidation(access.relation, userId, row.decided_by) && !(await reworkHasStarted(trx, postId, now));
     return {
       ...card,
       origin: await originOf(trx, postId, versions.some((v) => v.author_kind === 'ai')),
@@ -299,7 +497,7 @@ export async function getPostDetail(db: Database, userId: string, postId: string
         authorName: v.full_name,
         createdAt: v.created_at,
       })),
-      history: history.map((h) => ({ at: h.at, fromStatus: h.from_status, toStatus: h.to_status, actorName: h.full_name, reason: h.reason })),
+      history: history.map((h) => ({ at: h.at, fromStatus: h.from_status, toStatus: h.to_status, actorName: h.full_name, reason: readableReason(h.reason) })),
       actions: {
         commands: availableCommands({ status: card.status, hasBlockingMarkers: card.hasBlockingMarkers }, access.actor),
         canEdit: canEditPost(access) && editableStatuses.includes(card.status),
@@ -308,15 +506,20 @@ export async function getPostDetail(db: Database, userId: string, postId: string
       },
       url: row.external_post_url,
       publishedManually: row.published_manually,
-      firstComment: row.first_comment,
+      publishedDeclared: row.published_declared,
+      uncertain: row.status === 'erreur' && lastAttempt?.outcome === 'unknown',
+      validatedBy: row.status === 'valide' || row.status === 'en_publication' ? row.decided_by_name : null,
+      canReconnectProfile: access.relation === 'holder' && row.account_kind === 'profile',
       firstCommentStatus: row.first_comment_status as 'posted' | 'failed' | 'skipped' | null,
       firstCommentError: row.first_comment_error,
-      canSetManualUrl: row.published_manually && (access.relation === 'holder' || access.actor.kind === 'user' && access.actor.isWorkspaceManager),
+      canUndoRefusal,
+      waitingFor: row.status === 'a_valider' && access.relation === 'none' ? [] : null,
+      canSetManualUrl: row.status === 'publie' && row.published_manually && (access.relation === 'holder' || access.actor.kind === 'user' && access.actor.isWorkspaceManager),
       visualTask:
         task === undefined
           ? null
           : {
-              status: task.failed_at === null ? 'pending' : 'failed',
+              status: task.failed_at !== null ? 'failed' : task.held_at !== null ? 'held' : 'pending',
               instruction: task.instruction,
               photoMode: task.photo_mode as VisualTaskState['photoMode'],
               error: task.error,
@@ -404,6 +607,7 @@ export async function teamWeek(db: Database, userId: string, workspaceId: string
       .orderBy('p.scheduled_at')
       .execute();
     const media = await mediaOf(trx, rows.map((row) => row.id));
+    const blocks = await workspaceBlocks(trx, [workspaceId], now);
     const delegated = await trx
       .selectFrom('account_delegates')
       .select('account_id')
@@ -417,7 +621,7 @@ export async function teamWeek(db: Database, userId: string, workspaceId: string
       holderName: account.full_name,
       posts: rows
         .filter((row) => row.account_id === account.id)
-        .map((row) => toCard(row, media.get(row.id) ?? [], row.holder_user_id === userId || delegatedAccounts.has(row.account_id), now)),
+        .map((row) => toCard(row, media.get(row.id) ?? [], row.holder_user_id === userId || delegatedAccounts.has(row.account_id), now, blocks)),
     }));
   });
 }
@@ -426,6 +630,8 @@ export interface WorkspaceSummary {
   readonly id: string;
   readonly name: string;
   readonly role: string | null;
+  /** Une agence : hors propriétaire, l'abonnement n'est pas visible. */
+  readonly orgKind: 'entreprise' | 'agence';
 }
 
 /** Espaces accessibles à la personne (la RLS ne renvoie que ceux-là). */
@@ -434,10 +640,11 @@ export async function listMyWorkspaces(db: Database, userId: string): Promise<Wo
     const rows = await trx
       .selectFrom('workspaces as w')
       .leftJoin('workspace_members as m', (join) => join.onRef('m.workspace_id', '=', 'w.id').on('m.user_id', '=', userId))
-      .select(['w.id', 'w.name', 'm.role'])
+      .leftJoin('organizations as o', 'o.id', 'w.org_id')
+      .select(['w.id', 'w.name', 'm.role', 'o.kind as org_kind'])
       .orderBy('w.name')
       .execute();
-    return rows.map((row) => ({ id: row.id, name: row.name, role: row.role }));
+    return rows.map((row) => ({ id: row.id, name: row.name, role: row.role, orgKind: row.org_kind === 'agence' ? ('agence' as const) : ('entreprise' as const) }));
   });
 }
 
@@ -453,12 +660,9 @@ export async function findMediaForUser(db: Database, userId: string, assetId: st
   });
 }
 
-const LINKEDIN_POST_URL = /^https:\/\/(www\.)?linkedin\.com\/(feed\/update|posts)\/[\w:%.\-/]+$/;
-
 /** PUB-09 : lien du post publié à la main, ajouté par le titulaire ou un administrateur. */
 export async function setManualPostUrl(db: Database, userId: string, postId: string, rawUrl: string, now: Date): Promise<void> {
-  const url = rawUrl.trim().split('?')[0] ?? '';
-  if (!LINKEDIN_POST_URL.test(url)) throw new RefusedError('lien_linkedin_invalide', 'Collez le lien du post tel que LinkedIn l’affiche (linkedin.com/posts/… ou linkedin.com/feed/update/…).');
+  const url = normalizeLinkedInPostUrl(rawUrl);
   const post = await asUser(db, userId, async (trx) => {
     const row = await trx.selectFrom('posts').select(['workspace_id', 'account_id', 'published_manually']).where('id', '=', postId).executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Post');
@@ -477,28 +681,31 @@ export async function setManualPostUrl(db: Database, userId: string, postId: str
   });
 }
 
-/** PUB-07 : premier commentaire publié juste après le post (vide : aucun). */
-export async function setFirstComment(db: Database, userId: string, postId: string, rawText: string, now: Date): Promise<void> {
+/**
+ * PUB-07 : premier commentaire publié juste après le post (vide : aucun). `contentStamp` : ce
+ * que la personne avait sous les yeux ; un post changé depuis est refusé.
+ */
+export async function setFirstComment(db: Database, userId: string, postId: string, rawText: string, now: Date, shown: { readonly contentStamp?: string } = {}): Promise<void> {
   const text = rawText.replace(/\r\n/g, '\n').trim();
   if (text.length > 1250) throw new RefusedError('commentaire_trop_long', 'Le commentaire doit faire 1 250 caractères au plus.');
   // VAL-03 : le commentaire part sur LinkedIn comme le texte, sans passage à compléter.
   if (hasBlockingMarkers(text)) throw new RefusedError('blocking_markers', 'Le commentaire contient [À COMPLÉTER] ou [À VÉRIFIER] : complétez-le d’abord.');
-  const post = await asUser(db, userId, async (trx) => {
-    const row = await trx.selectFrom('posts').select(['workspace_id', 'account_id', 'status', 'first_comment']).where('id', '=', postId).executeTakeFirst();
+  // Tout dans la même transaction, post verrouillé : une validation ne peut pas passer entre
+  // le contrôle et l'enregistrement du nouveau commentaire (on ne valide que ce qu'on a lu).
+  await asUser(db, userId, async (trx) => {
+    const row = await trx.selectFrom('posts').select(['id', 'workspace_id', 'account_id', 'status', 'first_comment', 'current_version_id']).where('id', '=', postId).forUpdate().executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Post');
     const access = await loadAccess(trx, userId, row.workspace_id, row.account_id);
     if (!canEditPost(access)) throw new ForbiddenError('firstComment');
     if (!['brouillon', 'a_valider', 'modif', 'valide', 'erreur'].includes(row.status)) throw new RefusedError('post_parti', 'Ce post est déjà publié ou en cours de publication.');
+    await assertContentUnchanged(trx, row, shown.contentStamp);
     // RÈG-07 : un commentaire changé par une personne non déléguée demande une nouvelle validation.
-    if ((row.first_comment ?? '') !== text) await editablePost(trx, userId, postId, now, 'Premier commentaire modifié par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)');
-    return row;
-  });
-  await asSystem(db, async (trx) => {
+    if ((row.first_comment ?? '') !== text) await editablePost(trx, userId, postId, now, 'Premier commentaire modifié par une personne non déléguée : nouvelle validation nécessaire');
     await trx.updateTable('posts').set({ first_comment: text === '' ? null : text }).where('id', '=', postId).execute();
-    const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', post.workspace_id).executeTakeFirstOrThrow();
+    const ws = await trx.selectFrom('workspaces').select('org_id').where('id', '=', row.workspace_id).executeTakeFirstOrThrow();
     await trx
       .insertInto('audit_log')
-      .values({ org_id: ws.org_id, workspace_id: post.workspace_id, actor_user_id: userId, actor_kind: 'user', action: 'post.premier_commentaire', entity: 'post', entity_id: postId, details: JSON.stringify({ length: text.length }), at: now })
+      .values({ org_id: ws.org_id, workspace_id: row.workspace_id, actor_user_id: userId, actor_kind: 'user', action: 'post.premier_commentaire', entity: 'post', entity_id: postId, details: JSON.stringify({ length: text.length }), at: now })
       .execute();
   });
 }

@@ -22,6 +22,7 @@ import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { canvaApi, database, mediaStore, tokenCipher } from '../../../server/context.ts';
 import { brandProposalKey } from '../../../server/drafts.ts';
+import { messageFor } from '../../../server/messages.ts';
 import { requireUserId } from '../../../server/session.ts';
 import { definitionFromForm } from '../../../server/template-form.ts';
 
@@ -132,6 +133,27 @@ export async function addLibraryAction(workspaceId: string, form: FormData): Pro
     const count = await addLibraryPhotos(database(), mediaStore(), userId, workspaceId, photos, { folder: text(form, 'dossier'), tags: text(form, 'mots-cles') }, now);
     return { message: count > 1 ? 'photos-mediatheque' : 'photo-mediatheque' };
   });
+}
+
+/**
+ * Ajout d'une seule photo, appelé pour chaque fichier : plusieurs grosses photos ne dépassent
+ * plus la taille d'un envoi, et une photo refusée n'empêche pas les autres.
+ */
+export async function addLibraryPhotoAction(workspaceId: string, form: FormData): Promise<{ readonly ok: boolean; readonly message?: string }> {
+  if (!UUID.test(workspaceId)) return { ok: false };
+  const userId = await requireUserId();
+  const [file] = files(form, 'photos');
+  if (file === undefined) return { ok: false, message: messageFor('aucune_photo')?.text ?? '' };
+  try {
+    const photo = { bytes: new Uint8Array(await file.arrayBuffer()), mime: file.type, label: file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ') };
+    await addLibraryPhotos(database(), mediaStore(), userId, workspaceId, [photo], { folder: text(form, 'dossier'), tags: text(form, 'mots-cles') }, new Date());
+  } catch (error) {
+    if (error instanceof ForbiddenError || error instanceof NotFoundError) return { ok: false, message: messageFor('interdit')?.text ?? '' };
+    if (error instanceof RefusedError) return { ok: false, message: messageFor(error.code)?.text ?? error.message };
+    throw error;
+  }
+  revalidatePath(`/visuels/${workspaceId}/photos`);
+  return { ok: true };
 }
 
 export async function updateLibraryAction(workspaceId: string, assetId: string, form: FormData): Promise<void> {

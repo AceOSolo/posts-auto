@@ -1,0 +1,92 @@
+/* Relecture de la ligne : un résumé qu'on lit d'un coup d'œil, un seul champ ouvert à la fois. */
+.notes {
+  margin: 12px 0;
+}
+
+.notes ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.summary {
+  margin-top: 14px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.row + .row {
+  border-top: 1px solid var(--border);
+}
+
+.rowEditing {
+  display: block;
+  background: var(--bg);
+}
+
+.text {
+  min-width: 0;
+}
+
+.title {
+  margin: 0 0 2px;
+  color: var(--muted);
+  font-family: var(--font-text);
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.value {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+button.edit,
+button.close {
+  flex: none;
+  width: auto;
+  min-height: 44px;
+  margin: -8px 0;
+  padding: 0 4px;
+  border: none;
+  background: none;
+  color: var(--link);
+  font-weight: 600;
+}
+
+button.close {
+  align-self: flex-start;
+  margin: 0;
+}
+
+.status {
+  min-height: 1.5em;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.statusError {
+  color: var(--error-text);
+}
+
+.actions {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.actions button {
+  width: auto;
+}

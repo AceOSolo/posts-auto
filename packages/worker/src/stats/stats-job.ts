@@ -13,11 +13,22 @@ export const STAT_OFFSETS = [1, 7, 30] as const;
 const CATCH_UP_DAYS = 5;
 const BATCH = 200;
 
+/** LinkedIn limite à 48 h la conservation des données d'activité des membres. */
+export const MEMBER_STATS_RETENTION_MS = 48 * 3_600_000;
+/** La purge passe toutes les 6 heures : elle part de 42 h pour ne jamais dépasser 48 h. */
+const MEMBER_STATS_PURGE_AFTER_MS = MEMBER_STATS_RETENTION_MS - 6 * 3_600_000;
+
 export interface StatsDeps {
   readonly db: Database;
   readonly stats: LinkedInStats;
   readonly cipher: TokenCipher;
   readonly clock?: () => Date;
+  /**
+   * Statistiques des profils. « unavailable » (par défaut, production) : LinkedIn n'est pas
+   * interrogé, le post est noté indisponible et aucun chiffre de profil ne dépasse 48 h.
+   * « simulated » : chiffres du faux LinkedIn (développement, démonstration).
+   */
+  readonly memberStats?: 'unavailable' | 'simulated';
 }
 
 export interface StatsReport {
@@ -39,6 +50,20 @@ function tokenOf(cipher: TokenCipher, row: { access_token_enc: Uint8Array | null
 export async function runStatsTick(deps: StatsDeps): Promise<StatsReport> {
   const now = (deps.clock ?? (() => new Date()))();
   const report = { captured: 0, unavailable: 0, followers: 0, errors: 0 };
+  const memberStatsOff = (deps.memberStats ?? 'unavailable') === 'unavailable';
+
+  if (memberStatsOff) {
+    const limit = new Date(now.getTime() - MEMBER_STATS_PURGE_AFTER_MS);
+    await asSystem(deps.db, (trx) =>
+      trx
+        .updateTable('post_stats')
+        .set({ available: false, impressions: null, reactions: null, comments: null, shares: null })
+        .where('available', '=', true)
+        .where('captured_at', '<', limit)
+        .where('post_id', 'in', (eb) => eb.selectFrom('posts as p').innerJoin('social_accounts as a', 'a.id', 'p.account_id').select('p.id').where('a.kind', '=', 'profile'))
+        .execute(),
+    );
+  }
 
   for (const offset of STAT_OFFSETS) {
     const due = await asSystem(deps.db, (trx) =>
@@ -46,7 +71,7 @@ export async function runStatsTick(deps: StatsDeps): Promise<StatsReport> {
         .selectFrom('posts as p')
         .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
         .leftJoin('social_tokens as t', 't.account_id', 'a.id')
-        .select(['p.id', 'p.workspace_id', 'p.external_post_urn', 'a.id as account_id', 'a.external_urn', 'a.status', 't.access_token_enc', 't.expires_at'])
+        .select(['p.id', 'p.workspace_id', 'p.external_post_urn', 'a.id as account_id', 'a.kind', 'a.external_urn', 'a.status', 't.access_token_enc', 't.expires_at'])
         .where('p.status', '=', 'publie')
         .where('p.external_post_urn', 'is not', null)
         .where('p.published_at', '<=', new Date(now.getTime() - offset * 86_400_000))
@@ -56,10 +81,11 @@ export async function runStatsTick(deps: StatsDeps): Promise<StatsReport> {
         .execute(),
     );
     for (const post of due) {
+      const skipMember = memberStatsOff && post.kind === 'profile';
       const token = post.status === 'connected' || post.status === 'expiring' ? tokenOf(deps.cipher, post) : null;
-      if (token === null || (post.expires_at !== null && post.expires_at.getTime() <= now.getTime())) continue;
+      if (!skipMember && (token === null || (post.expires_at !== null && post.expires_at.getTime() <= now.getTime()))) continue;
       try {
-        const stats = await deps.stats.postStats({ accessToken: token, postUrn: post.external_post_urn as string, authorUrn: post.external_urn });
+        const stats = skipMember ? null : await deps.stats.postStats({ accessToken: token as string, postUrn: post.external_post_urn as string, authorUrn: post.external_urn });
         await asSystem(deps.db, (trx) =>
           trx
             .insertInto('post_stats')

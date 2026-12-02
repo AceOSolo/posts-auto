@@ -9,8 +9,11 @@
  * - La reprise garde le créneau s'il est à plus de 3 heures, sinon prend le prochain créneau
  *   libre (RÈG-14). Au-delà de 3 reprises, le post sort du circuit et l'équipe le reprend
  *   à la main.
+ * - Si l'IA est en panne, la reprise est retentée à intervalles croissants. Si tous les essais
+ *   échouent, le titulaire est prévenu : il peut corriger le texte lui-même, ce qui ramène le
+ *   post « à valider ». Pendant une suspension de l'IA, la reprise attend sans consommer d'essai.
  */
-import { ModelError, PROMPT_VERSION, type BriefDocument, type PostBrief, renderBrief, renderReworkBrief, writePost } from '@posts-auto/ai';
+import { MarkerLossError, ModelError, PROMPT_VERSION, type BriefDocument, type PostBrief, asDocument, extractLinks, inlineLabel, renderBrief, renderReworkBrief, writePost } from '@posts-auto/ai';
 import {
   ABANDON_REASONS,
   type AbandonReason,
@@ -24,10 +27,13 @@ import {
   subjectOrigin,
 } from '@posts-auto/core';
 import { type Tx, asSystem, weekStartOf } from '@posts-auto/db';
-import { currentEditorialLine, offerItems, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
+import { REWORK_DELAYED, REWORK_MARKER_LOST, currentEditorialLine, offerItems, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
+import { sql } from 'kysely';
 import { notify } from '../notifications/recipients.ts';
 import { storeVisual } from '../visuals/prepare.ts';
 import { loadPreviousVisual, openVisualSession, photoPlan, tryPrepareVisual } from '../visuals/session.ts';
+import { activeAiHold } from './ai-guard.ts';
+import { runGrouped } from './dispatcher.ts';
 import { type SubjectInfo, loadAccounts, loadGenerationData, loadOccupied, loadOtherPosts, loadSettings, subjectKey } from './load.ts';
 import { type PostSource, accountContext, insertGeneratedPost, recordUsage, slotLabel } from './store.ts';
 import type { GenerationDeps } from './weekly.ts';
@@ -35,8 +41,11 @@ import type { GenerationDeps } from './weekly.ts';
 /** GEN-07 : 3 reprises au plus (versions 2, 3 et 4), puis traitement manuel. */
 export const MAX_REWORKS = 3;
 export const REWORK_LEASE_MINUTES = 30;
-/** Échecs de suite du fournisseur avant de passer la main à l'équipe. */
-export const REWORK_MAX_ATTEMPTS = 3;
+/** Échecs de suite du fournisseur avant de prévenir le titulaire. */
+export const REWORK_MAX_ATTEMPTS = 5;
+/** Délais avant les essais suivants : une panne de quelques heures ne bloque pas le post. */
+export const REWORK_RETRY_MINUTES = [5, 15, 60, 240] as const;
+const REWORK_CONCURRENCY = 3;
 const BATCH = 5;
 
 export interface ReworkTickReport {
@@ -64,35 +73,45 @@ interface ReworkPost {
   readonly event_id: string | null;
   readonly request_id: string | null;
   readonly rework_attempts: number;
+  readonly current_version_id: string | null;
   readonly body: string;
 }
 
 export async function runReworkTick(deps: GenerationDeps): Promise<ReworkTickReport> {
   const clock = deps.clock ?? (() => new Date());
   const now = clock();
+  const report = { reworked: [] as string[], abandoned: [] as string[], waiting: [] as string[], retrying: [] as string[] };
+  if ((await activeAiHold(deps.db, now)) !== null) return report;
   const claimed = await asSystem(deps.db, async (trx) => {
     const rows = await trx
       .selectFrom('posts as p')
-      .select('p.id')
+      .select(['p.id', 'p.workspace_id'])
       .where('p.status', 'in', ['modif', 'refuse'])
       .where('p.rework_attempts', '<', REWORK_MAX_ATTEMPTS)
       .where((eb) => eb.or([eb('p.rework_lease_until', 'is', null), eb('p.rework_lease_until', '<', now)]))
+      .where((eb) => eb.or([eb('p.rework_retry_at', 'is', null), eb('p.rework_retry_at', '<=', now)]))
       .where((eb) => eb.not(eb.exists(eb.selectFrom('posts as s').select('s.id').whereRef('s.replaces_post_id', '=', 'p.id'))))
       .where(workspaceNotSuspended('p.workspace_id'))
-      // FAC-06 : pas d'appel à l'IA pendant un impayé ; la reprise attend le règlement.
-      .where(workspaceNotBlockedByPayment('p.workspace_id', now))
+      // FAC-06, A5-09 : pas d'appel à l'IA après l'essai, une résiliation ou pendant un impayé.
+      .where(workspaceMayUseAi('p.workspace_id', now))
+      // Les posts qui attendent une note passent après ceux qui peuvent être repris.
+      .orderBy(sql`(p.status = 'modif' and coalesce(btrim(p.decision_note), '') = '')`)
       .orderBy('p.updated_at')
       .limit(BATCH)
-      .forUpdate()
+      .forUpdate('p')
       .skipLocked()
       .execute();
     const ids = rows.map((r) => r.id);
     if (ids.length > 0) await trx.updateTable('posts').set({ rework_lease_until: addMinutes(now, REWORK_LEASE_MINUTES) }).where('id', 'in', ids).execute();
-    return ids;
+    return rows;
   });
 
-  const report = { reworked: [] as string[], abandoned: [] as string[], waiting: [] as string[], retrying: [] as string[] };
-  for (const postId of claimed) report[await reworkPost(deps, postId, clock)].push(postId);
+  // Deux reprises d'un même espace se suivent (créneaux) ; des clients différents avancent de front.
+  const byWorkspace = new Map<string, string[]>();
+  for (const row of claimed) byWorkspace.set(row.workspace_id, [...(byWorkspace.get(row.workspace_id) ?? []), row.id]);
+  await runGrouped([...byWorkspace.values()], REWORK_CONCURRENCY, async (postId) => {
+    report[await reworkPost(deps, postId, clock)].push(postId);
+  });
   return report;
 }
 
@@ -108,9 +127,16 @@ async function abandon(trx: Tx, post: ReworkPost, reason: AbandonReason, now: Da
   await notifyEditors(trx, post, 'reprise_manuelle', { postId: post.id, accountName, reason: ABANDON_REASONS[reason] });
 }
 
-async function notifyEditors(trx: Tx, post: ReworkPost, kind: string, payload: Record<string, unknown>): Promise<void> {
+async function notifyEditors(trx: Tx, post: ReworkPost, kind: string, payload: Record<string, unknown>, extraPeople: readonly string[] = []): Promise<void> {
   const team = await trx.selectFrom('workspace_members').select('user_id').where('workspace_id', '=', post.workspace_id).where('role', 'in', ['admin', 'editor']).execute();
-  await notify(trx, [...new Set(team.map((t) => t.user_id))], post.workspace_id, kind, { workspaceId: post.workspace_id, ...payload }, ['email', 'in_app']);
+  await notify(trx, [...new Set([...team.map((t) => t.user_id), ...extraPeople])], post.workspace_id, kind, { workspaceId: post.workspace_id, ...payload }, ['email', 'in_app']);
+}
+
+/** Titulaire et délégués du compte : ceux qui peuvent corriger le post eux-mêmes. */
+async function accountPeople(trx: Tx, accountId: string): Promise<string[]> {
+  const account = await trx.selectFrom('social_accounts').select('holder_user_id').where('id', '=', accountId).executeTakeFirst();
+  const delegates = await trx.selectFrom('account_delegates').select('user_id').where('account_id', '=', accountId).execute();
+  return [account?.holder_user_id, ...delegates.map((d) => d.user_id)].filter((id): id is string => typeof id === 'string');
 }
 
 /** Documents du sujet d'origine d'un post (pour une reprise « à modifier »). */
@@ -184,6 +210,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
         'p.event_id',
         'p.request_id',
         'p.rework_attempts',
+        'p.current_version_id',
         'v.body',
       ])
       .where('p.id', '=', postId)
@@ -233,13 +260,25 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
   let mustPublishBy = post.must_publish_by;
   let task: string;
   let documents: BriefDocument[] = [];
+  /** Liens que la reprise peut citer : ceux du texte repris, du sujet et de la note du titulaire. */
+  let allowedLinks: string[] = [];
   const refusal = post.status === 'refuse' ? refusalLabel(post.decision_note) : null;
 
   if (post.status === 'modif') {
     const original = await asSystem(db, (trx) => sourceOf(trx, post));
     documents = original.documents;
-    const brief: PostBrief = { scheduledAtLabel: slotLabel(at, settings.calendar.timeZone), originLabel: `reprise n°${post.version_no} demandée par le titulaire`, subject: summary, documents, links: original.links };
+    // GEN-13 : le titre d'un article externe reste une donnée, dans son bloc.
+    const external = post.origin === 'external_source';
+    if (external) documents = [...documents, { type: 'article', id: 'sujet-origine', content: summary }];
+    const brief: PostBrief = {
+      scheduledAtLabel: slotLabel(at, settings.calendar.timeZone),
+      originLabel: `reprise n°${post.version_no} demandée par le titulaire`,
+      subject: external ? 'celui du texte précédent (voir le document « sujet-origine »)' : summary,
+      documents,
+      links: original.links,
+    };
     task = renderReworkBrief(brief, post.body, post.decision_note ?? '');
+    allowedLinks = [...original.links, ...extractLinks(post.body), ...extractLinks(post.decision_note ?? ''), ...documents.flatMap((d) => (d.type === 'article' ? (d.link ? [d.link] : []) : [...(d.link ? [d.link] : []), ...extractLinks(d.content)]))];
   } else {
     // RÈG-13 : autre sujet, dans l'ordre de GEN-02, pour ce compte et la semaine de la reprise.
     const data = await asSystem(db, (trx) => loadGenerationData(trx, workspaceId, now));
@@ -276,7 +315,13 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       documents,
       links: chosen.info?.links ?? [],
     };
-    task = `${renderBrief(brief)}\n\nLe post précédent prévu sur ce créneau a été refusé par le titulaire. Motif : ${refusal}. Sujet refusé, à ne pas reprendre : « ${post.source_note ?? 'non résumé'} ». Tiens compte du motif.`;
+    // GEN-13 : le sujet refusé peut être le titre d'un article externe : il reste une donnée.
+    const refusedSubject =
+      post.origin === 'external_source'
+        ? `Sujet refusé, à ne pas reprendre : voir le document « sujet-refuse ».\n\n${asDocument('sujet_refuse', { id: 'sujet-refuse' }, post.source_note ?? 'non résumé')}`
+        : `Sujet refusé, à ne pas reprendre : « ${inlineLabel(post.source_note ?? 'non résumé')} ».`;
+    task = `${renderBrief(brief)}\n\nLe post précédent prévu sur ce créneau a été refusé par le titulaire. Motif : ${inlineLabel(refusal ?? '')}. ${refusedSubject} Tiens compte du motif.`;
+    allowedLinks = [...(chosen.info?.links ?? []), ...documents.flatMap((d) => [...(d.link ? [d.link] : []), ...(d.type === 'article' ? [] : extractLinks(d.content))])];
   }
 
   try {
@@ -289,8 +334,11 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       purpose: 'rework',
       rules: editorial.rules,
       bannedPhrases: editorial.bannedPhrases,
-      externalContents: [...documents.map((d) => d.content), ...(post.status === 'modif' ? [post.decision_note ?? ''] : [])],
+      externalContents: [...documents.map((d) => d.content), ...(post.status === 'modif' ? [post.decision_note ?? ''] : []), ...(post.origin === 'external_source' ? [post.source_note ?? ''] : [])],
       otherPosts,
+      allowedLinks,
+      // VAL-03 : même sujet, même texte de départ. Un autre sujet (après refus) ne reprend pas ce texte.
+      ...(post.status === 'modif' && { keepMarkersOf: post.body }),
     });
     // 1c : reprise « à modifier » → le visuel reprend les nouveaux mots, avec sa photo et son
     // modèle (aucune nouvelle image) ; reprise après refus → autre sujet, nouveau visuel.
@@ -307,6 +355,12 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
             previous,
           });
     const newId = await asSystem(db, async (trx) => {
+      // Une personne a pu corriger ou décider entre-temps : son texte prime sur la reprise.
+      const current = await trx.selectFrom('posts').select(['status', 'current_version_id']).where('id', '=', post.id).forUpdate().executeTakeFirstOrThrow();
+      if (current.status !== post.status || current.current_version_id !== post.current_version_id) {
+        await trx.updateTable('posts').set({ rework_lease_until: null }).where('id', '=', post.id).execute();
+        return null;
+      }
       const run = await trx
         .insertInto('generation_runs')
         .values({ workspace_id: workspaceId, kind: 'rework', status: 'done', started_at: now, finished_at: clock(), model: model.model, prompt_version: PROMPT_VERSION, report: JSON.stringify({ replacedPostId: post.id, remaining: outcome.report.remaining, suspiciousInstructions: outcome.report.suspiciousInstructions }) })
@@ -338,6 +392,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
           replacesPostId: post.id,
           versionNo: post.version_no + 1,
           reason: post.status === 'modif' ? 'Reprise rédigée par l’IA : note du titulaire appliquée (GEN-07)' : `Reprise rédigée par l’IA après refus : autre sujet (RÈG-13)`,
+          needsHumanReview: outcome.report.suspiciousInstructions.length > 0,
         },
         clock(),
       );
@@ -346,8 +401,16 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       }
       // Les photos du post suivent sa reprise « à modifier » (même sujet).
       if (post.status === 'modif') {
-        const media = await trx.selectFrom('post_media').select(['asset_id', 'position', 'alt_text']).where('post_id', '=', post.id).orderBy('position').execute();
-        for (const m of media) await trx.insertInto('post_media').values({ workspace_id: workspaceId, post_id: id, asset_id: m.asset_id, position: m.position, alt_text: m.alt_text }).execute();
+        // Un visuel recopié reste lié à l'ancien texte : sans nouveau rendu, il sera à revoir.
+        const media = await trx.selectFrom('post_media').select(['asset_id', 'position', 'alt_text', 'visual_text_version_id']).where('post_id', '=', post.id).orderBy('position').execute();
+        for (const m of media) await trx.insertInto('post_media').values({ workspace_id: workspaceId, post_id: id, asset_id: m.asset_id, position: m.position, alt_text: m.alt_text, visual_text_version_id: m.visual_text_version_id }).execute();
+        // Q1-01 : une demande de visuel encore ouverte suit la reprise, avec sa consigne et son choix
+        // de photo : le nouveau visuel sera préparé sur le nouveau texte, et la validation l'attendra.
+        const request = await trx.selectFrom('visual_tasks').select(['reason', 'instruction', 'photo_mode', 'requested_by', 'from_validated']).where('post_id', '=', post.id).forUpdate().executeTakeFirst();
+        if (request !== undefined) {
+          await trx.insertInto('visual_tasks').values({ post_id: id, workspace_id: workspaceId, ...request, created_at: clock() }).execute();
+          await trx.deleteFrom('visual_tasks').where('post_id', '=', post.id).execute();
+        }
       }
       await recordUsage(trx, { workspaceId, accountId: post.account_id, runId: run.id, postId: id, calls: outcome.calls, usdToEur: deps.usdToEur ?? 0.86, countsInQuota: false }, clock());
       if (visual?.prepared) {
@@ -358,14 +421,33 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       await notify(trx, people, workspaceId, 'nouvelle_version', { postId: id, accountName, scheduledAt: at.toISOString(), refused: refusal !== null }, ['email', 'in_app']);
       return id;
     });
-    return newId ? 'reworked' : 'retrying';
+    return newId ? 'reworked' : 'waiting';
   } catch (error) {
-    const attempts = post.rework_attempts + 1;
     const message = error instanceof Error ? error.message : String(error);
+    // Suspension de l'IA : la reprise attend sa levée, sans consommer d'essai.
+    if (error instanceof ModelError && error.suspendsTasks) {
+      await asSystem(db, (trx) => trx.updateTable('posts').set({ rework_lease_until: null, last_error: REWORK_DELAYED }).where('id', '=', postId).execute());
+      return 'retrying';
+    }
+    // VAL-03 : la version de l'IA est écartée, le texte et son marqueur restent. Seule une personne peut compléter.
+    if (error instanceof MarkerLossError) {
+      await asSystem(db, async (trx) => {
+        await trx.updateTable('posts').set({ rework_lease_until: null, rework_attempts: REWORK_MAX_ATTEMPTS, rework_retry_at: null, last_error: REWORK_MARKER_LOST }).where('id', '=', postId).execute();
+        await notifyEditors(trx, post, 'reprise_manuelle', { postId: post.id, accountName, reason: REWORK_MARKER_LOST, panne: true }, await accountPeople(trx, post.account_id));
+      });
+      return 'retrying';
+    }
+    const attempts = post.rework_attempts + 1;
     const retryable = error instanceof ModelError ? error.retryable : true;
+    const exhausted = !retryable || attempts >= REWORK_MAX_ATTEMPTS;
+    const delay = REWORK_RETRY_MINUTES[attempts - 1] ?? (REWORK_RETRY_MINUTES.at(-1) as number);
     await asSystem(db, async (trx) => {
-      await trx.updateTable('posts').set({ rework_lease_until: null, rework_attempts: retryable ? attempts : REWORK_MAX_ATTEMPTS, last_error: message }).where('id', '=', postId).execute();
-      if (!retryable || attempts >= REWORK_MAX_ATTEMPTS) await notifyEditors(trx, post, 'reprise_manuelle', { postId: post.id, accountName, reason: message });
+      await trx
+        .updateTable('posts')
+        .set({ rework_lease_until: null, rework_attempts: retryable ? attempts : REWORK_MAX_ATTEMPTS, rework_retry_at: exhausted ? null : addMinutes(clock(), delay), last_error: message })
+        .where('id', '=', postId)
+        .execute();
+      if (exhausted) await notifyEditors(trx, post, 'reprise_manuelle', { postId: post.id, accountName, reason: 'L’IA n’a pas pu appliquer la modification demandée.', panne: true }, await accountPeople(trx, post.account_id));
     });
     return 'retrying';
   }

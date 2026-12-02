@@ -8,11 +8,13 @@ export * from './fake-model.ts';
 export * from './image-inspection.ts';
 export * from './injection.ts';
 export * from './interpreter.ts';
+export * from './marker-guard.ts';
 export * from './model.ts';
 export * from './pricing.ts';
 export * from './prompts.ts';
 export * from './repurpose.ts';
 export * from './sample-post.ts';
+export * from './throttle.ts';
 export * from './visual-fill.ts';
 export * from './writer.ts';
 

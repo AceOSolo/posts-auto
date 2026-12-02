@@ -42,8 +42,8 @@ export default async function ChoosePagesPage({
       <h1>Pages d’entreprise à ajouter</h1>
       <Flash code={message} />
       <p className="hint">
-        Voici les pages que vous administrez sur LinkedIn. Cochez celles dont les posts seront préparés et publiés ici. Les validateurs de chaque page se règlent ensuite
-        dans les réglages de l’espace.
+        Voici les pages que vous administrez sur LinkedIn. Cochez celles dont les posts seront préparés et publiés ici. Vous choisirez ensuite qui les valide, dans les
+        options de chaque page.
       </p>
       <form action={confirmPagesAction.bind(null, workspaceId, attente)} className="stack">
         <fieldset className="choices">

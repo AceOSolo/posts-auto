@@ -37,4 +37,59 @@ describe('marqueurs bloquants (VAL-03)', () => {
     expect(fillMarkers(text, ['11 décembre', ''])).toBe('Le 11 décembre à [À COMPLÉTER : lieu].');
     expect(fillMarkers(text, [])).toBe(text);
   });
+
+  describe('caractères invisibles (W1-03)', () => {
+    const hidden = 'Webinaire le [À​ COMPLÉTER : date] pour vos équipes.';
+
+    it('surligne le marqueur avec ses positions d’origine', () => {
+      const [marker] = findBlockingMarkers(hidden);
+      expect(marker?.text).toBe('[À​ COMPLÉTER : date]');
+      expect(hidden.slice(marker?.start, marker?.end)).toBe(marker?.text);
+    });
+
+    it('ne prend pas dans le marqueur un caractère invisible qui le suit', () => {
+      const text = 'Le [À VÉRIFIER]​ suite';
+      expect(findBlockingMarkers(text)[0]?.text).toBe('[À VÉRIFIER]');
+    });
+
+    it('pose la question et remplace le passage entier', () => {
+      expect(markerQuestions(hidden).map((q) => q.label)).toEqual(['date']);
+      expect(fillMarkers(hidden, ['12 mars'])).toBe('Webinaire le 12 mars pour vos équipes.');
+    });
+
+    it('garde les bonnes positions avec un caractère hors du plan de base avant le marqueur', () => {
+      const text = '😀​ Le [À\u{E0020} VÉRIFIER] fin';
+      const [marker] = findBlockingMarkers(text);
+      expect(marker?.text).toBe('[À\u{E0020} VÉRIFIER]');
+    });
+
+    it('marqueur en pleine largeur : surligné dans le texte d’origine', () => {
+      const text = 'Le ［À COMPLÉTER : date］ ici';
+      const [marker] = findBlockingMarkers(text);
+      expect(marker?.text).toBe('［À COMPLÉTER : date］');
+    });
+  });
+
+  describe('forme décomposée (V1-05)', () => {
+    const nfd = 'Bonjour [À COMPLÉTER : date] à tous.';
+
+    it('détecte le marqueur et rend ses positions dans le texte d’origine', () => {
+      expect(hasBlockingMarkers(nfd)).toBe(true);
+      const [marker] = findBlockingMarkers(nfd);
+      expect(marker?.text).toBe('[À COMPLÉTER : date]');
+      expect(nfd.slice(marker?.start, marker?.end)).toBe(marker?.text);
+    });
+
+    it('garde les bonnes positions après d’autres lettres décomposées', () => {
+      const text = 'Café crème [à vérifier] fin';
+      const [marker] = findBlockingMarkers(text);
+      expect(text.slice(marker?.start, marker?.end)).toBe('[à vérifier]');
+    });
+
+    it('pose la question et remplace le marqueur sans toucher au reste du texte', () => {
+      const text = 'Café le [À COMPLÉTER : date].';
+      expect(markerQuestions(text).map((q) => q.label)).toEqual(['date']);
+      expect(fillMarkers(text, ['12 mars'])).toBe('Café le 12 mars.');
+    });
+  });
 });

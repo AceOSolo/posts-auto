@@ -7,6 +7,7 @@
 import type { IsoWeekday, UsualSlot } from '@posts-auto/core';
 import { type Database, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
+import { statsVisibleAccounts, workspaceRole } from '../access.ts';
 import { NotFoundError } from '../errors.ts';
 
 export const TIME_BANDS = {
@@ -131,20 +132,30 @@ export function advisePostingTimes(posts: readonly MeasuredPost[], timeZone: str
 }
 
 /** Conseil pour un compte, lu sous l'identité de la personne (membre de l'espace). */
-export async function postingTimesAdvice(db: Database, userId: string, accountId: string, now: Date, usualSlots: readonly UsualSlot[]): Promise<PostingTimesAdvice> {
+export async function postingTimesAdvice(
+  db: Database,
+  userId: string,
+  accountId: string,
+  now: Date,
+  usualSlots: readonly UsualSlot[],
+): Promise<PostingTimesAdvice & { readonly statsUnavailable: boolean }> {
   return asUser(db, userId, async (trx) => {
     const account = await trx
       .selectFrom('social_accounts as a')
       .innerJoin('workspaces as w', 'w.id', 'a.workspace_id')
-      .select(['a.id', 'w.timezone'])
+      .select(['a.id', 'a.kind', 'a.workspace_id', 'w.timezone'])
       .where('a.id', '=', accountId)
       .executeTakeFirst();
     if (account === undefined) throw new NotFoundError('Compte');
+    // Matrice 3.3 : sans droit sur les statistiques de ce compte, aucun conseil n'en est tiré.
+    const role = await workspaceRole(trx, userId, account.workspace_id);
+    if (!(await statsVisibleAccounts(trx, userId, account.workspace_id, role)).has(accountId)) return { ...advisePostingTimes([], account.timezone, usualSlots), statsUnavailable: false };
     const rows = await trx
       .selectFrom('posts as p')
       .select([
         'p.published_at',
         sql<Record<string, number | null> | null>`(select to_jsonb(s) from post_stats s where s.post_id = p.id and s.available and s.day_offset in (7, 30) order by s.day_offset limit 1)`.as('stats'),
+        sql<boolean>`exists (select 1 from post_stats s where s.post_id = p.id and not s.available)`.as('unavailable'),
       ])
       .where('p.account_id', '=', accountId)
       .where('p.status', '=', 'publie')
@@ -159,6 +170,7 @@ export async function postingTimesAdvice(db: Database, userId: string, accountId
         comments: r.stats?.['comments'] ?? null,
         shares: r.stats?.['shares'] ?? null,
       }));
-    return advisePostingTimes(posts, account.timezone, usualSlots);
+    const statsUnavailable = account.kind === 'profile' && posts.length === 0 && rows.some((r) => r.unavailable);
+    return { ...advisePostingTimes(posts, account.timezone, usualSlots), statsUnavailable };
   });
 }

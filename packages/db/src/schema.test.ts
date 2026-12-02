@@ -51,6 +51,40 @@ describe('concordance avec le moteur de règles', () => {
       expect(hasBlockingMarkers(text), text).toBe(expected);
     }
   });
+
+  it('le premier commentaire suit la même détection, avec la même fonction (W1-03)', async () => {
+    const accountId = await createAccount(db, ws());
+    const postId = await createPost(db, ws(), accountId);
+    await asSystem(db, async (trx) => {
+      for (const [text, expected] of BLOCKING_MARKER_SAMPLES.filter(([sample]) => sample !== '')) {
+        const row = await trx.updateTable('posts').set({ first_comment: text }).where('id', '=', postId).returning('first_comment_has_markers').executeTakeFirstOrThrow();
+        expect(row.first_comment_has_markers, text).toBe(expected);
+      }
+      const none = await trx.updateTable('posts').set({ first_comment: null }).where('id', '=', postId).returning('first_comment_has_markers').executeTakeFirstOrThrow();
+      expect(none.first_comment_has_markers).toBe(false);
+    });
+  });
+
+  it('base et code ignorent exactement les mêmes caractères invisibles, sur tout Unicode (W1-03)', async () => {
+    const invisible: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code += 1) {
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+      if (/[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(String.fromCodePoint(code))) invisible.push(String.fromCodePoint(code));
+    }
+    expect(invisible.length).toBeGreaterThan(4000);
+    // Inséré à trois endroits du marqueur : entre les lettres, après le crochet, avant l'espace.
+    const samples = invisible.flatMap((char) => [`[À COM${char}PLÉTER]`, `[${char}À VÉRIFIER]`, `[À${char} COMPLÉTER]`]);
+    const { rows } = await sql<{ blocked: boolean }>`select app.has_blocking_markers(t) as blocked from unnest(${samples}::text[]) with ordinality as u(t, n) order by n`.execute(db);
+    expect(rows).toHaveLength(samples.length);
+    const disagreements = samples.filter((text, index) => rows[index]?.blocked !== hasBlockingMarkers(text) || rows[index]?.blocked !== true);
+    expect(disagreements.map((text) => [...text].map((c) => c.codePointAt(0)?.toString(16)).join(' ')).slice(0, 5)).toEqual([]);
+  });
+
+  it('base et code donnent le même résultat sur les caractères visibles voisins', async () => {
+    const samples = ['[À COMPLÉTER]', '[À COMPLÉTER]', '[À　VÉRIFIER]', '[À VÉRIFIER]', '[À VÉRIFIER]', '[А COMPLÉTER]', '[À̸ COMPLÉTER]', 'À COMPLÉTER'];
+    const { rows } = await sql<{ blocked: boolean }>`select app.has_blocking_markers(t) as blocked from unnest(${samples}::text[]) with ordinality as u(t, n) order by n`.execute(db);
+    expect(rows.map((row) => row.blocked)).toEqual(samples.map((text) => hasBlockingMarkers(text)));
+  });
 });
 
 describe('règles portées par les contraintes', () => {

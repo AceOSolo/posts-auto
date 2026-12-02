@@ -14,6 +14,7 @@ export default async function AdminLayout({ children }: { children: ReactNode })
         <Link href="/admin/galerie">Galerie de départ</Link>
         <Link href="/admin/annonces">Annonces</Link>
         <Link href="/admin/site">Site et démos</Link>
+        <Link href="/admin/offre">Offre et éditeur</Link>
       </nav>
       {children}
     </>

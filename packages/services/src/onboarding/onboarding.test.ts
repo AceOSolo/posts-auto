@@ -1,8 +1,9 @@
+import { DEFAULT_WORKSPACE_CALENDAR } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../errors.ts';
-import { applySuggestedSlots, getOnboarding, launchFirstGeneration, pendingOnboardings, saveCompanyInfo, setOnboardingClosed, suggestedSlots } from './onboarding.ts';
+import { applySuggestedSlots, getOnboarding, launchFirstGeneration, pendingOnboardings, saveCompanyInfo, setOnboardingClosed, suggestedSlots, suggestedSlotsForAccounts } from './onboarding.ts';
 import { confirmSignup, requestSignup } from './signup.ts';
 
 let db: Database;
@@ -12,16 +13,23 @@ let viewer: string;
 const NOW = new Date('2026-11-20T10:00:00Z');
 const doneKeys = async () => (await getOnboarding(db, owner, workspaceId)).steps.filter((s) => s.done).map((s) => s.key);
 async function newWorkspace(email: string): Promise<{ userId: string; workspaceId: string }> {
-  const request = await requestSignup(db, { email, fullName: 'Autre', orgName: 'Autre atelier', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email, fullName: 'Autre', orgName: 'Autre atelier', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');
   return { userId: outcome.session.userId, workspaceId: outcome.workspaceId };
 }
+/** Espace prêt à rédiger : un compte connecté et une ligne éditoriale. */
+async function readyWorkspace(email: string): Promise<{ userId: string; workspaceId: string; accountId: string }> {
+  const created = await newWorkspace(email);
+  const accountId = await createAccount(db, created.workspaceId, { holder_user_id: created.userId });
+  await asSystem(db, (trx) => trx.insertInto('editorial_lines').values({ workspace_id: created.workspaceId, version: 1, rules: '{}' }).execute());
+  return { ...created, accountId };
+}
 
 beforeAll(async () => {
   db = await openTestDatabase();
-  const request = await requestSignup(db, { email: 'gerant@exemple.fr', fullName: 'Gérant', orgName: 'Atelier Sûr', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'gerant@exemple.fr', fullName: 'Gérant', orgName: 'Atelier Sûr', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');
@@ -57,7 +65,7 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
     expect((await getOnboarding(db, owner, workspaceId)).steps.find((s) => s.key === 'creneaux')?.detail).toMatch(/1 compte sans créneau/);
     await asSystem(db, async (trx) => {
       await trx.insertInto('account_profiles').values({ account_id: account, workspace_id: workspaceId, usual_slots: JSON.stringify([{ weekday: 2, time: '12:00' }]) }).execute();
-      await trx.insertInto('editorial_lines').values({ workspace_id: workspaceId, version: 1, rules: '{}' }).execute();
+      await trx.insertInto('editorial_lines').values({ workspace_id: workspaceId, version: 1, positioning: 'Menuiserie sur mesure', offers: 'Portes et fenêtres', audiences: 'Particuliers', rules: '{}' }).execute();
       await trx.updateTable('workspaces').set({ branding: JSON.stringify({ primary: '#123456' }) }).where('id', '=', workspaceId).execute();
     });
     expect(await doneKeys()).toEqual(['entreprise', 'comptes', 'ligne', 'creneaux']);
@@ -66,8 +74,12 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
     // Une rédaction échouée ne termine pas l'étape.
     await asSystem(db, (trx) => trx.insertInto('generation_runs').values({ workspace_id: workspaceId, kind: 'weekly', status: 'failed', started_at: NOW, finished_at: NOW }).execute());
     expect(await getOnboarding(db, owner, workspaceId)).toMatchObject({ generation: 'echec', doneCount: 4, current: 'redaction' });
-    await asSystem(db, (trx) => trx.insertInto('generation_runs').values({ workspace_id: workspaceId, kind: 'weekly', status: 'done', finished_at: NOW }).execute());
-    expect(await getOnboarding(db, owner, workspaceId)).toMatchObject({ generation: 'faite', doneCount: 5, current: null });
+    // Terminée sans aucun post : l'étape n'est pas faite, jamais « Tout est prêt » à vide.
+    const later = new Date(NOW.getTime() + 60_000);
+    await asSystem(db, (trx) => trx.insertInto('generation_runs').values({ workspace_id: workspaceId, kind: 'weekly', status: 'done', started_at: later, finished_at: later }).execute());
+    expect(await getOnboarding(db, owner, workspaceId, later)).toMatchObject({ generation: 'sans_post', doneCount: 4, current: 'redaction' });
+    await createPost(db, workspaceId, account);
+    expect(await getOnboarding(db, owner, workspaceId, later)).toMatchObject({ generation: 'faite', generationPosts: 1, doneCount: 5, current: null });
     // Tout est fait : plus d'indicateur.
     expect(await pendingOnboardings(db, owner)).toEqual([]);
   });
@@ -94,22 +106,74 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
     expect((await getOnboarding(db, other.userId, other.workspaceId)).steps.find((s) => s.key === 'creneaux')?.done).toBe(true);
   });
 
+  it('plusieurs comptes : les créneaux annoncés sont distincts, et ce sont ceux appliqués (W2-09)', async () => {
+    const other = await newWorkspace('multi-comptes@exemple.fr');
+    const accounts = [
+      await createAccount(db, other.workspaceId, { holder_user_id: other.userId }),
+      await createAccount(db, other.workspaceId, { holder_user_id: other.userId }),
+      await createAccount(db, other.workspaceId, { holder_user_id: other.userId }),
+    ];
+    const announced = (await getOnboarding(db, other.userId, other.workspaceId)).accountsToFinish;
+    expect(announced.map((a) => a.suggestedSlots[0]?.time).sort()).toEqual(['09:00', '09:30', '10:00']);
+    await applySuggestedSlots(db, other.userId, other.workspaceId, NOW);
+    const applied = await asSystem(db, (trx) => trx.selectFrom('account_profiles').select(['account_id', 'usual_slots']).where('account_id', 'in', accounts).execute());
+    for (const account of announced) expect(applied.find((row) => row.account_id === account.id)?.usual_slots).toEqual(account.suggestedSlots);
+  });
+
+  it('les propositions évitent les créneaux déjà choisis et restent dans les plages', () => {
+    const calendar = { ...DEFAULT_WORKSPACE_CALENDAR, allowedHours: { 2: [{ start: '09:00', end: '10:00' }] } };
+    const proposals = suggestedSlotsForAccounts(
+      [
+        { id: 'pris', postsPerWeek: 1, usualSlots: [{ weekday: 2 as const, time: '09:00' }] },
+        { id: 'a', postsPerWeek: 1, usualSlots: [] },
+        { id: 'b', postsPerWeek: 1, usualSlots: [] },
+      ],
+      calendar,
+      30,
+    );
+    expect(proposals.has('pris')).toBe(false);
+    expect(proposals.get('a')).toEqual([{ weekday: 2, time: '09:30' }]);
+    expect(proposals.get('b')).toEqual([{ weekday: 2, time: '10:00' }]);
+  });
+
   it('première rédaction : demandée, et celle de chaque semaine activée pour un nouvel espace', async () => {
-    const other = await newWorkspace('premiere@exemple.fr');
+    const other = await readyWorkspace('premiere@exemple.fr');
     expect(await launchFirstGeneration(db, other.userId, other.workspaceId, NOW)).toEqual({ weekly: true });
-    expect(await getOnboarding(db, other.userId, other.workspaceId)).toMatchObject({ generation: 'demandee', autoGeneration: true });
+    expect(await getOnboarding(db, other.userId, other.workspaceId, NOW)).toMatchObject({ generation: 'demandee', autoGeneration: true });
+  });
+
+  it('première rédaction : après une panne, l’écran annonce le prochain essai, puis l’échec, jamais « Tout est prêt »', async () => {
+    const other = await readyWorkspace('panne@exemple.fr');
+    await launchFirstGeneration(db, other.userId, other.workspaceId, NOW);
+    const later = new Date(NOW.getTime() + 60_000);
+    const retryAt = new Date(later.getTime() + 120_000);
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('workspaces').set({ generation_requested_at: null, generation_retry_at: retryAt, generation_failures: 1 }).where('id', '=', other.workspaceId).execute();
+      await trx.insertInto('generation_runs').values({ workspace_id: other.workspaceId, kind: 'weekly', status: 'failed', started_at: later, finished_at: later, error: 'Fournisseur injoignable' }).execute();
+    });
+    const during = await getOnboarding(db, other.userId, other.workspaceId, later);
+    expect(during).toMatchObject({ generation: 'relance', generationRetryAt: retryAt });
+    expect(during.steps.find((s) => s.key === 'redaction')?.done).toBe(false);
+    await asSystem(db, (trx) => trx.updateTable('workspaces').set({ generation_retry_at: null, generation_failures: 0 }).where('id', '=', other.workspaceId).execute());
+    const after = await getOnboarding(db, other.userId, other.workspaceId, later);
+    expect(after.generation).toBe('echec');
+    expect(after.steps.find((s) => s.key === 'redaction')?.done).toBe(false);
+  });
+
+  it('première rédaction : refusée tant qu’il manque un compte, avec la raison', async () => {
+    const other = await newWorkspace('sans-compte@exemple.fr');
+    await expect(launchFirstGeneration(db, other.userId, other.workspaceId, NOW)).rejects.toMatchObject({ code: 'redaction_sans_compte' });
   });
 
   it('première rédaction : la rédaction hebdomadaire reste coupée si l’espace a déjà des posts (bascule)', async () => {
-    const other = await newWorkspace('bascule@exemple.fr');
-    const account = await createAccount(db, other.workspaceId, { holder_user_id: other.userId });
-    await createPost(db, other.workspaceId, account);
+    const other = await readyWorkspace('bascule@exemple.fr');
+    await createPost(db, other.workspaceId, other.accountId);
     expect(await launchFirstGeneration(db, other.userId, other.workspaceId, NOW)).toEqual({ weekly: false });
-    expect(await getOnboarding(db, other.userId, other.workspaceId)).toMatchObject({ generation: 'demandee', autoGeneration: false });
+    expect(await getOnboarding(db, other.userId, other.workspaceId, NOW)).toMatchObject({ generation: 'demandee', autoGeneration: false });
   });
 
   it('première rédaction : un éditeur la lance sans activer la rédaction hebdomadaire', async () => {
-    const other = await newWorkspace('proprietaire@exemple.fr');
+    const other = await readyWorkspace('proprietaire@exemple.fr');
     const editor = await createUser(db, 'editeur-demarrage');
     await addMember(db, other.workspaceId, editor, 'editor');
     expect(await launchFirstGeneration(db, editor, other.workspaceId, NOW)).toEqual({ weekly: false });

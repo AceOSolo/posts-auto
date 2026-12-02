@@ -93,7 +93,7 @@ export async function createPost(
   accountId: string,
   values: Partial<Insertable<DB['posts']>> & { body?: string } = {},
 ): Promise<string> {
-  const { body = 'Texte du post.', ...postValues } = values;
+  const { body = 'Texte du post.', content_pristine: pristine = false, ...postValues } = values;
   return asSystem(db, async (trx) => {
     const post = await trx
       .insertInto('posts')
@@ -114,6 +114,8 @@ export async function createPost(
       .returning('id')
       .executeTakeFirstOrThrow();
     await trx.updateTable('posts').set({ current_version_id: version.id }).where('id', '=', post.id).execute();
+    // Comme la rédaction : la marque est posée une fois le contenu écrit.
+    if (pristine === true) await trx.updateTable('posts').set({ content_pristine: true }).where('id', '=', post.id).execute();
     return post.id;
   });
 }

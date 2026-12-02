@@ -8,6 +8,7 @@ import {
   assistPost,
   decidePost,
   type Decision,
+  declarePublished,
   editPostText,
   escapeHtml,
   ForbiddenError,
@@ -16,12 +17,13 @@ import {
   NotFoundError,
   type PhotoMode,
   proposeHooks,
+  undoRefusal,
   RefusedError,
   removePostPhoto,
   reportContent,
   requestVisualRedo,
   reschedulePost,
-  retryPublication,
+  retryPublicationOutcome,
   makeCarousel,
   resolvePageMention,
   setFirstComment,
@@ -31,14 +33,19 @@ import {
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { appUrl, database, linkedinPages, mailer, mediaStore, model, tokenCipher, usdToEur } from '../../../server/context.ts';
+import { messageFor } from '../../../server/messages.ts';
 import { requireUserId } from '../../../server/session.ts';
+import { EMPTY_FORM_STATE, type PostFormState, type TextConflict } from './form-state.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Retour après l'action : la liste « Mes posts » ou le détail du post (jamais une adresse libre). */
 function destination(postId: string, formData: FormData, message: string): string {
   const base = formData.get('retour') === 'liste' ? '/' : `/posts/${postId}`;
-  return `${base}?message=${encodeURIComponent(message)}`;
+  // Agence : après une validation depuis la file filtrée, on reste sur le même client.
+  const client = formData.get('client');
+  const filter = base === '/' && typeof client === 'string' && UUID.test(client) ? `&client=${client}` : '';
+  return `${base}?message=${encodeURIComponent(message)}${filter}`;
 }
 
 /**
@@ -61,56 +68,132 @@ async function run(postId: string, formData: FormData, action: (userId: string, 
   redirect(destination(postId, formData, message));
 }
 
+/** Refus d'une décision sur un post qui a changé d'état entre l'affichage et le clic. */
+const DECISION_TOO_LATE: ReadonlySet<string> = new Set(['deja_valide', 'envoi_en_cours', 'publication_a_verifier', 'transition_not_allowed']);
+
+/**
+ * Comme `run`, pour un formulaire où la personne a saisi quelque chose : un refus ne la fait pas
+ * changer de page, le motif s'affiche et sa saisie reste en place.
+ */
+async function runKeepingInput(
+  postId: string,
+  formData: FormData,
+  action: (userId: string, now: Date) => Promise<string>,
+  onChanged?: (userId: string) => Promise<PostFormState>,
+): Promise<PostFormState> {
+  if (!UUID.test(postId)) notFound();
+  const userId = await requireUserId();
+  let message: string;
+  try {
+    message = await action(userId, new Date());
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    if (error instanceof ForbiddenError) return { ...EMPTY_FORM_STATE, message: messageFor('interdit')?.text ?? error.message };
+    if (!(error instanceof RefusedError)) throw error;
+    // Le post a changé d'état : ce formulaire ne sera plus affiché. Le message passe par la page,
+    // pour que la personne voie toujours ce qui s'est passé.
+    if (DECISION_TOO_LATE.has(error.code)) {
+      revalidatePath('/');
+      redirect(destination(postId, formData, error.code));
+    }
+    // La page se remet à jour derrière le message : la personne voit la version actuelle.
+    revalidatePath(`/posts/${postId}`);
+    if (error.code === 'contenu_change' && onChanged !== undefined) return onChanged(userId);
+    return { ...EMPTY_FORM_STATE, message: messageFor(error.code)?.text ?? error.message };
+  }
+  revalidatePath('/');
+  redirect(destination(postId, formData, message));
+}
+
+/** L'empreinte de ce qui était affiché ; un formulaire sans empreinte est refusé. */
+function shownStamp(formData: FormData): string {
+  const shown = formData.get('contenu');
+  if (typeof shown !== 'string' || shown === '') throw new RefusedError('contenu_change', 'Rechargez le post avant de continuer.');
+  return shown;
+}
+
+/** Ce qu'il faut montrer quand un texte en cours de correction a été changé entre-temps. */
+async function textConflict(userId: string, postId: string, field: 'texte' | 'commentaire', typed: string, shownRevision: FormDataEntryValue | null): Promise<PostFormState> {
+  const post = await getPostDetail(database(), userId, postId, new Date());
+  const latest = post.versions[0];
+  const current = field === 'texte' ? post.body : (post.firstComment ?? '');
+  const sameText = field === 'texte' ? String(latest?.revision ?? '') === shownRevision : current === typed.trim();
+  const changedBy = field === 'texte' && !sameText && latest !== undefined ? (latest.authorKind === 'ai' ? 'l’IA' : (latest.authorName ?? null)) : null;
+  const conflict: TextConflict = { stamp: post.contentStamp, current, sameText, changedBy };
+  return { message: null, conflict, value: typed };
+}
+
 export async function validateAction(postId: string, formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
-    const outcome = await decidePost(database(), userId, postId, { type: 'validate' }, now);
+    // On ne valide que la version affichée : un formulaire sans empreinte est refusé.
+    // « Garder cette image et valider » : la personne a vu que l'image est à revoir.
+    const keepVisual = formData.get('garder-visuel') === 'oui';
+    const outcome = await decidePost(database(), userId, postId, { type: 'validate', contentStamp: shownStamp(formData), ...(keepVisual && { keepVisual }) }, now);
     return outcome.departsNow ? 'valide-maintenant' : 'valide';
   });
 }
 
-export async function requestChangesAction(postId: string, formData: FormData): Promise<void> {
-  const note = String(formData.get('note') ?? '');
+/** Un refus fait par erreur, annulé tant que la reprise n'a pas commencé. */
+export async function undoRefusalAction(postId: string, formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
-    await decidePost(database(), userId, postId, { type: 'requestChanges', note }, now);
-    return 'modif';
+    await undoRefusal(database(), userId, postId, now);
+    return 'refus-annule';
   });
 }
 
-export async function refuseAction(postId: string, formData: FormData): Promise<void> {
+export async function requestChangesAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
+  const note = String(formData.get('note') ?? '');
+  return runKeepingInput(postId, formData, async (userId, now) => {
+    const outcome = await decidePost(database(), userId, postId, { type: 'requestChanges', note, contentStamp: shownStamp(formData) }, now);
+    return outcome.overrodeValidation ? 'modif-apres-validation' : 'modif';
+  });
+}
+
+export async function refuseAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
   const reason = String(formData.get('motif') ?? '');
   const details = String(formData.get('precision') ?? '').trim();
-  await run(postId, formData, async (userId, now) => {
+  return runKeepingInput(postId, formData, async (userId, now) => {
     if (!(reason in REFUSAL_REASONS)) throw new RefusedError('details_required', 'Motif inconnu');
     const decision: Decision = {
       type: 'refuse',
       reason: reason as RefusalReason,
+      contentStamp: shownStamp(formData),
       ...(details === '' ? {} : { details }),
     };
-    await decidePost(database(), userId, postId, decision, now);
-    return 'refuse';
+    const outcome = await decidePost(database(), userId, postId, decision, now);
+    return outcome.overrodeValidation ? 'refuse-apres-validation' : 'refuse';
   });
 }
 
-export async function editTextAction(postId: string, formData: FormData): Promise<void> {
+export async function editTextAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
   // Les navigateurs envoient des fins de ligne CRLF : on les normalise.
   const body = String(formData.get('texte') ?? '').replace(/\r\n/g, '\n');
-  await run(postId, formData, async (userId, now) => {
-    const outcome = await editPostText(database(), userId, postId, body, now);
-    return outcome.status === 'a_valider' && formData.get('statut') === 'valide' ? 'corrige-a-valider' : 'corrige';
-  });
+  const state = await runKeepingInput(
+    postId,
+    formData,
+    async (userId, now) => {
+      const outcome = await editPostText(database(), userId, postId, body, now, { contentStamp: shownStamp(formData) });
+      if (outcome.hasBlockingMarkers && outcome.status === 'a_valider' && formData.get('statut') === 'valide') return 'corrige-marqueur';
+      if (outcome.visualNeedsReview) return 'corrige-visuel';
+      return outcome.status === 'a_valider' && formData.get('statut') === 'valide' ? 'corrige-a-valider' : 'corrige';
+    },
+    (userId) => textConflict(userId, postId, 'texte', body, formData.get('revision')),
+  );
+  return { ...state, value: body };
 }
 
 /** VAL-03 : compléter les passages demandés sans ouvrir tout le texte. */
-export async function completeMarkersAction(postId: string, formData: FormData): Promise<void> {
+export async function completeMarkersAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
   const shown = String(formData.get('texte') ?? '').replace(/\r\n/g, '\n');
   const answers = formData.getAll('complement').map(String);
-  await run(postId, formData, async (userId, now) => {
+  return runKeepingInput(postId, formData, async (userId, now) => {
     const { body } = await getPostDetail(database(), userId, postId, now);
     // Le texte a pu changer depuis l'affichage : les réponses ne correspondraient plus aux passages.
-    if (body !== shown) return 'texte_change';
+    if (body !== shown) throw new RefusedError('texte_change', 'Le texte a changé entre-temps.');
     const filled = fillMarkers(body, answers);
-    await editPostText(database(), userId, postId, filled, now);
-    return hasBlockingMarkers(filled) ? 'corrige' : 'passage-complete';
+    const outcome = await editPostText(database(), userId, postId, filled, now, { contentStamp: shownStamp(formData) });
+    if (hasBlockingMarkers(filled)) return 'corrige';
+    return outcome.visualNeedsReview ? 'corrige-visuel' : 'passage-complete';
   });
 }
 
@@ -134,11 +217,11 @@ export async function rescheduleAction(postId: string, formData: FormData): Prom
 }
 
 /** VIS-13, REC-11 : ajout de photos depuis le téléphone ou l'ordinateur. */
-export async function addPhotosAction(postId: string, formData: FormData): Promise<void> {
+export async function addPhotosAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
   const files = formData.getAll('photos').filter((value): value is File => value instanceof File && value.size > 0);
-  await run(postId, formData, async (userId, now) => {
+  return runKeepingInput(postId, formData, async (userId, now) => {
     const photos = await Promise.all(files.map(async (file) => ({ bytes: new Uint8Array(await file.arrayBuffer()), mime: file.type })));
-    await addPostPhotos(database(), mediaStore(), userId, postId, photos, now);
+    await addPostPhotos(database(), mediaStore(), userId, postId, photos, now, { contentStamp: shownStamp(formData) });
     return 'photos-ajoutees';
   });
 }
@@ -146,7 +229,7 @@ export async function addPhotosAction(postId: string, formData: FormData): Promi
 export async function removePhotoAction(postId: string, assetId: string, formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
     if (!UUID.test(assetId)) throw new NotFoundError('Photo');
-    await removePostPhoto(database(), userId, postId, assetId, now);
+    await removePostPhoto(database(), userId, postId, assetId, now, { contentStamp: shownStamp(formData) });
     return 'photo-retiree';
   });
 }
@@ -154,18 +237,19 @@ export async function removePhotoAction(postId: string, assetId: string, formDat
 export async function movePhotoAction(postId: string, assetId: string, direction: 'up' | 'down', formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
     if (!UUID.test(assetId)) throw new NotFoundError('Photo');
-    await movePostPhoto(database(), userId, postId, assetId, direction, now);
+    await movePostPhoto(database(), userId, postId, assetId, direction, now, { contentStamp: shownStamp(formData) });
     return 'photos-reordonnees';
   });
 }
 
 /** VIS-13 : refaire le visuel avec une consigne (ou en ajouter un) ; préparé par le worker. */
-export async function redoVisualAction(postId: string, formData: FormData): Promise<void> {
+export async function redoVisualAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
   const instruction = String(formData.get('consigne') ?? '');
   const photoMode = String(formData.get('photo') ?? '') as PhotoMode;
-  await run(postId, formData, async (userId, now) => {
-    await requestVisualRedo(database(), userId, postId, { instruction, photoMode }, now);
-    return 'visuel-demande';
+  const confirmRevalidation = formData.get('revalider') === 'oui';
+  return runKeepingInput(postId, formData, async (userId, now) => {
+    await requestVisualRedo(database(), userId, postId, { instruction, photoMode, contentStamp: shownStamp(formData), confirmRevalidation }, now);
+    return confirmRevalidation ? 'visuel-demande-revalidation' : 'visuel-demande';
   });
 }
 
@@ -177,9 +261,22 @@ export async function withdrawAction(postId: string, formData: FormData): Promis
 }
 
 export async function retryAction(postId: string, formData: FormData): Promise<void> {
+  const confirmedAbsent = formData.get('absent') === 'oui';
   await run(postId, formData, async (userId, now) => {
-    await retryPublication(database(), userId, postId, now);
-    return 'reessai';
+    const { status, postponedTo, cause, outdatedVisual } = await retryPublicationOutcome(database(), userId, postId, now, { confirmedAbsent, contentStamp: shownStamp(formData) });
+    if (outdatedVisual === true && status === 'a_valider') return 'visuel_a_revoir';
+    if (status === 'a_valider') return 'reessai-a-revalider';
+    if (status === 'abandonne') return 'reessai-sans-creneau';
+    if (postponedTo === null) return 'reessai';
+    return cause === 'hors_plage' ? 'reessai-hors-plage' : cause === 'creneau_a_venir' ? 'reessai-a-son-creneau' : 'reessai-reporte';
+  });
+}
+
+/** PUB-03 : issue incertaine, la personne a vu le post sur LinkedIn : rien n'est renvoyé. */
+export async function declarePublishedAction(postId: string, formData: FormData): Promise<void> {
+  await run(postId, formData, async (userId, now) => {
+    await declarePublished(database(), userId, postId, String(formData.get('lien') ?? ''), now);
+    return 'declare-en-ligne';
   });
 }
 
@@ -208,7 +305,7 @@ export async function reportContentAction(postId: string, formData: FormData): P
 export async function assistAction(postId: string, kind: AssistKind, formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
     try {
-      const result = await assistPost(database(), model(), userId, postId, kind, now, usdToEur());
+      const result = await assistPost(database(), model(), userId, postId, kind, now, usdToEur(), { contentStamp: shownStamp(formData) });
       return result.remaining.length > 0 ? 'retouche-a-verifier' : 'retouche-faite';
     } catch (error) {
       if (error instanceof ModelError) return 'ia-indisponible';
@@ -221,7 +318,7 @@ export async function assistAction(postId: string, kind: AssistKind, formData: F
 export async function hooksAction(postId: string, formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
     try {
-      await proposeHooks(database(), model(), userId, postId, now, usdToEur());
+      await proposeHooks(database(), model(), userId, postId, now, usdToEur(), { contentStamp: shownStamp(formData) });
       return 'accroches-proposees';
     } catch (error) {
       if (error instanceof ModelError) return 'ia-indisponible';
@@ -232,7 +329,7 @@ export async function hooksAction(postId: string, formData: FormData): Promise<v
 
 export async function applyHookAction(postId: string, index: number, formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
-    await applyHook(database(), userId, postId, index, now);
+    await applyHook(database(), userId, postId, index, now, { contentStamp: shownStamp(formData) });
     return 'accroche-utilisee';
   });
 }
@@ -246,11 +343,18 @@ export async function setManualUrlAction(postId: string, formData: FormData): Pr
 }
 
 /** PUB-07 : premier commentaire du post. */
-export async function setFirstCommentAction(postId: string, formData: FormData): Promise<void> {
-  await run(postId, formData, async (userId, now) => {
-    await setFirstComment(database(), userId, postId, String(formData.get('commentaire') ?? ''), now);
-    return 'commentaire-enregistre';
-  });
+export async function setFirstCommentAction(postId: string, _state: PostFormState, formData: FormData): Promise<PostFormState> {
+  const text = String(formData.get('commentaire') ?? '').replace(/\r\n/g, '\n');
+  const state = await runKeepingInput(
+    postId,
+    formData,
+    async (userId, now) => {
+      await setFirstComment(database(), userId, postId, text, now, { contentStamp: shownStamp(formData) });
+      return 'commentaire-enregistre';
+    },
+    (userId) => textConflict(userId, postId, 'commentaire', text, formData.get('revision')),
+  );
+  return { ...state, value: text };
 }
 
 /** PUB-08 : mention d'une page d'entreprise, à placer dans le texte. */
@@ -274,8 +378,9 @@ export async function mentionAction(postId: string, formData: FormData): Promise
 
 /** VIS-10 : carrousel PDF à partir des points clés du visuel. */
 export async function carouselAction(postId: string, formData: FormData): Promise<void> {
+  const confirmRevalidation = formData.get('revalider') === 'oui';
   await run(postId, formData, async (userId, now) => {
-    await makeCarousel(database(), mediaStore(), userId, postId, now);
-    return 'carrousel-pret';
+    await makeCarousel(database(), mediaStore(), userId, postId, now, { contentStamp: shownStamp(formData), confirmRevalidation });
+    return confirmRevalidation ? 'carrousel-pret-revalidation' : 'carrousel-pret';
   });
 }

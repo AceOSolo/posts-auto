@@ -36,7 +36,7 @@ const state = (now = NOW) => asSystem(db, (trx) => trialStateForWorkspace(trx, w
 
 beforeAll(async () => {
   db = await openTestDatabase();
-  const request = await requestSignup(db, { email: 'essai@exemple.fr', fullName: 'Essai', orgName: 'Essai SARL', orgKind: 'entreprise' }, NOW);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'essai@exemple.fr', fullName: 'Essai', orgName: 'Essai SARL', orgKind: 'entreprise' }, NOW);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, NOW);
   if (!outcome.ok) throw new Error('inscription');

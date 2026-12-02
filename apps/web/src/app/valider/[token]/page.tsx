@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { PostPreview } from '../../../components/post-preview.tsx';
+import { SubmitOnce } from '../../../components/submit-once.tsx';
 import { database } from '../../../server/context.ts';
 
 export const metadata: Metadata = { title: 'Valider un post' };
@@ -18,12 +19,16 @@ const RESULTS: Record<string, string> = {
   a_completer: 'Ce post contient un passage à compléter : ouvrez-le pour le terminer avant de valider.',
   plus_autorise: 'Vous ne pouvez plus valider ce post (droits modifiés entre-temps).',
   refuse: 'La validation n’a pas pu être enregistrée. Ouvrez le post pour en savoir plus.',
+  contenu_change: 'Ce post a changé depuis votre lecture : voici la nouvelle version. Relisez-la, puis confirmez.',
+  visuel_a_revoir: 'L’image de ce post est à revoir : gardez-la ou refaites-la dans l’application.',
 };
 
-async function confirm(token: string): Promise<void> {
+async function confirm(token: string, shownStamp: string, keepVisual: boolean): Promise<void> {
   'use server';
   if (!TOKEN.test(token)) redirect('/valider/resultat?r=lien_invalide');
-  const outcome = await confirmApprovalLink(database(), token, new Date());
+  const outcome = await confirmApprovalLink(database(), token, new Date(), shownStamp, { keepVisual });
+  // Contenu modifié ou image à revoir : rien n'est validé, la page remontre la version à jour.
+  if (!outcome.ok && (outcome.reason === 'contenu_change' || outcome.reason === 'visuel_a_revoir')) redirect(`/valider/${token}?r=${outcome.reason}`);
   redirect(`/valider/resultat?r=${outcome.ok ? (outcome.departsNow ? 'valide-maintenant' : 'valide') : outcome.reason}`);
 }
 
@@ -49,7 +54,7 @@ export default async function ApprovalPage({
           {text ?? RESULTS['lien_invalide']}
         </p>
         <p>
-          <Link href="/">Ouvrir mes posts</Link>
+          <Link href="/connexion">Ouvrir mes posts</Link>
         </p>
       </main>
     );
@@ -62,7 +67,7 @@ export default async function ApprovalPage({
         <h1>Lien expiré</h1>
         <p>{RESULTS['lien_invalide']}</p>
         <p>
-          <Link href="/">Ouvrir mes posts</Link>
+          <Link href="/connexion">Ouvrir mes posts</Link>
         </p>
       </main>
     );
@@ -71,18 +76,69 @@ export default async function ApprovalPage({
   return (
     <main>
       <h1>Valider ce post ?</h1>
+      {(r === 'contenu_change' || r === 'visuel_a_revoir') && (
+        <p className="flash error" role="alert">
+          {RESULTS[r]}
+        </p>
+      )}
       <p className="departure">{preview.departure}</p>
-      <PostPreview accountName={preview.accountName} accountKind={preview.accountKind} body={preview.body} media={preview.media} mediaBase={`/valider/${token}/media`} expanded />
+      <PostPreview
+        accountName={preview.accountName}
+        accountKind={preview.accountKind}
+        body={preview.body}
+        media={preview.media}
+        firstComment={preview.firstComment}
+        mediaBase={`/valider/${token}/media`}
+        expanded
+      />
       <p className="ai-note">Texte préparé avec l’aide de l’IA : vérifiez les faits, chiffres et noms avant de valider.</p>
       {!preview.pending ? (
         <p className="flash error">{RESULTS['deja_traite']}</p>
       ) : preview.hasBlockingMarkers ? (
         <p className="flash error">{RESULTS['a_completer']}</p>
+      ) : preview.visualPreparing || preview.visualHeld || preview.visualFailed || preview.visualReview !== null ? (
+        <div className="flash error" role="alert">
+          <p>
+            <strong>
+              {preview.visualPreparing
+                ? 'Un nouveau visuel est en préparation.'
+                : preview.visualHeld
+                  ? 'La préparation du nouveau visuel est suspendue.'
+                  : preview.visualFailed
+                    ? 'Le nouveau visuel n’a pas pu être préparé.'
+                    : preview.visualReview?.textChanged
+                      ? 'L’image reprend encore l’ancien texte.'
+                      : 'L’image a un défaut à vérifier.'}
+            </strong>
+          </p>
+          {preview.visualHeld && <p>Le service qui prépare les visuels n’est pas disponible pour l’instant. Vous pouvez garder l’image actuelle, ou revenir plus tard.</p>}
+          {!preview.visualPreparing && !preview.visualHeld && !preview.visualFailed && (preview.visualReview?.issues.length ?? 0) > 0 && (
+            <ul>
+              {preview.visualReview?.issues.map((issue) => (
+                <li key={issue}>{issue}</li>
+              ))}
+            </ul>
+          )}
+          {preview.visualPreparing ? (
+            <p>Rouvrez ce lien dans quelques minutes pour le relire.</p>
+          ) : (
+            <>
+              {!preview.visualHeld && (
+                <p>
+                  <Link href={`/posts/${preview.postId}#image-a-revoir`} className="button primary">
+                    {preview.visualFailed ? 'Réessayer dans l’application' : 'Refaire le visuel dans l’application'}
+                  </Link>
+                </p>
+              )}
+              <form action={confirm.bind(null, token, preview.contentStamp, true)}>
+                <SubmitOnce>{preview.media.length === 0 ? 'Valider sans visuel' : 'Garder cette image et valider'}</SubmitOnce>
+              </form>
+            </>
+          )}
+        </div>
       ) : (
-        <form action={confirm.bind(null, token)}>
-          <button type="submit" className="primary">
-            Confirmer la validation
-          </button>
+        <form action={confirm.bind(null, token, preview.contentStamp, false)}>
+          <SubmitOnce className="primary">Confirmer la validation</SubmitOnce>
         </form>
       )}
       <p>

@@ -2,7 +2,7 @@ import { type Database, asSystem } from '@posts-auto/db';
 import { closeTestDatabase, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ConsoleMailer, type Mailer } from '../mail/mailer.ts';
-import { DEMO_REQUESTS_PER_IP_PER_HOUR, type DemoNotifier, createDemoRequest, demoNotifierFromEnv, publicPlans, saveSiteTestimonial, simulatePrice, siteTestimonial } from './site.ts';
+import { DEMO_REQUESTS_PER_IP_PER_HOUR, type DemoNotifier, createDemoRequest, demoNotifierFromEnv, publicPlans, readSimulatorInput, saveSiteTestimonial, simulatePrice, siteTestimonial } from './site.ts';
 
 let db: Database;
 let admin: string;
@@ -29,6 +29,15 @@ describe('site vitrine', () => {
     expect(simulatePrice(await publicPlans(db), 0, 0)[0]?.accounts).toBe(1);
   });
 
+  it('A5-28 : une saisie hors bornes ou nulle est signalée', () => {
+    expect(readSimulatorInput('4', '2')).toEqual({ profiles: 4, pages: 2, notice: null });
+    expect(readSimulatorInput(undefined, undefined)).toEqual({ profiles: 3, pages: 1, notice: null });
+    expect(readSimulatorInput('0', '0')).toEqual({ profiles: 0, pages: 0, notice: 'aucun' });
+    expect(readSimulatorInput('9999', '-3')).toEqual({ profiles: 500, pages: 0, notice: 'bornes' });
+    expect(readSimulatorInput('300', '300').notice).toBe('bornes');
+    expect(readSimulatorInput('abc', '1')).toEqual({ profiles: 3, pages: 1, notice: 'bornes' });
+  });
+
   it('SIT-02 : demande enregistrée et transmise ; robots ignorés ; 5 par heure et par IP', async () => {
     expect(await createDemoRequest(db, notifier, { ...input, website: 'http://spam' }, NOW, '203.0.113.9')).toBeNull();
     await expect(createDemoRequest(db, notifier, { ...input, email: 'pas-une-adresse' }, NOW)).rejects.toMatchObject({ code: 'email_invalide' });
@@ -39,6 +48,20 @@ describe('site vitrine', () => {
     const id = await createDemoRequest(db, failing, input, NOW, '198.51.100.1');
     const row = await asSystem(db, (trx) => trx.selectFrom('demo_requests').select(['forwarded_at', 'forward_error']).where('id', '=', id as string).executeTakeFirstOrThrow());
     expect(row).toEqual({ forwarded_at: null, forward_error: 'CRM : HTTP 500' });
+  });
+
+  it('W2-11 : un double clic n’enregistre et ne transmet qu’une demande', async () => {
+    const before = sent.length;
+    const email = 'double-clic@exemple.fr';
+    const submission = '7f3c2a10-9b1d-4c55-8e21-0d9a6b7c1f42';
+    const [first, second] = await Promise.all([
+      createDemoRequest(db, notifier, { ...input, email, submission }, NOW, '198.51.100.77'),
+      createDemoRequest(db, notifier, { ...input, email, submission }, NOW, '198.51.100.77'),
+    ]);
+    expect(first).toBe(second);
+    const rows = await asSystem(db, (trx) => trx.selectFrom('demo_requests').select('id').where('email', '=', email).execute());
+    expect(rows).toHaveLength(1);
+    expect(sent.length - before).toBe(1);
   });
 
   describe('SIT-02 : transmission réelle à l’éditeur', () => {

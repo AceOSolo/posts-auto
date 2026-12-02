@@ -8,16 +8,17 @@
  * jeton (liée au compte), comme un profil. Mêmes règles qu'un profil : une page n'appartient
  * qu'à un espace actif (LNK-06), et l'essai gratuit limite le nombre de comptes (ONB-06).
  *
- * Réservé à la gestion du contenu de l'espace (matrice 3.3).
+ * Réservé au propriétaire et aux administrateurs de l'espace (matrice 3.3).
  */
 import { addMinutes } from '@posts-auto/core';
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { type LinkedInOAuth, type LinkedInPages, PAGE_PUBLISH_SCOPE } from '@posts-auto/linkedin';
-import { canManageContent, workspaceRole } from '../access.ts';
+import { canManageAccounts, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
-import { TRIAL_MAX_ACCOUNTS, canConnectAccount, trialStateForWorkspace } from '../billing/trial.ts';
+import { canConnectAccount, connectRefusalMessage, trialStateForWorkspace } from '../billing/trial.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
-import { CONSENT_TEXT_VERSION, type TokenEncryptor } from './accounts.ts';
+import { CONSENT_TEXT_VERSION, type TokenEncryptor, relaunchAfterReconnect } from './accounts.ts';
+import { spendConnectionApproval } from './connection-approval.ts';
 import { accountProfileDefaults } from '../admin/platform.ts';
 
 export const PAGE_CHOICE_MINUTES = 15;
@@ -36,11 +37,12 @@ export interface PageChoice {
   readonly elsewhere: boolean;
 }
 
-async function requireManager(db: Database, userId: string, workspaceId: string): Promise<void> {
+/** Vérifié avant d'envoyer la personne chez LinkedIn, puis de nouveau à chaque étape. */
+export async function requireCanConnectPages(db: Database, userId: string, workspaceId: string): Promise<void> {
   await asUser(db, userId, async (trx) => {
     const role = await workspaceRole(trx, userId, workspaceId);
     if (role === null) throw new NotFoundError('Espace');
-    if (!canManageContent(role)) throw new ForbiddenError('connectPages');
+    if (!canManageAccounts(role)) throw new ForbiddenError('connectPages');
   });
 }
 
@@ -51,7 +53,7 @@ export async function startPageConnection(
   input: { readonly userId: string; readonly workspaceId: string; readonly code: string },
   now: Date,
 ): Promise<string> {
-  await requireManager(db, input.userId, input.workspaceId);
+  await requireCanConnectPages(db, input.userId, input.workspaceId);
   const tokens = await deps.oauth.exchangeCode(input.code, now);
   if (!tokens.scopes.includes(PAGE_PUBLISH_SCOPE)) {
     throw new RefusedError('publication_pages_non_autorisee', 'La permission de publier au nom des pages n’a pas été accordée sur LinkedIn.');
@@ -92,7 +94,7 @@ export async function startPageConnection(
 
 /** Pages proposées, pour l'écran de choix ; null si l'attente a expiré ou n'est pas à cette personne. */
 export async function pendingPageConnection(db: Database, userId: string, workspaceId: string, pendingId: string, now: Date): Promise<PageChoice[] | null> {
-  await requireManager(db, userId, workspaceId);
+  await requireCanConnectPages(db, userId, workspaceId);
   return asSystem(db, async (trx) => {
     const pending = await trx
       .selectFrom('page_connections')
@@ -125,7 +127,7 @@ export async function confirmPageConnection(
   input: { readonly userId: string; readonly workspaceId: string; readonly pendingId: string; readonly urns: readonly string[] },
   now: Date,
 ): Promise<number> {
-  await requireManager(db, input.userId, input.workspaceId);
+  await requireCanConnectPages(db, input.userId, input.workspaceId);
   if (input.urns.length === 0) throw new RefusedError('aucune_page_choisie', 'Cochez au moins une page.');
   return asSystem(db, async (trx) => {
     const pending = await trx
@@ -153,14 +155,14 @@ export async function confirmPageConnection(
         .where('workspace_id', '<>', input.workspaceId)
         .executeTakeFirst();
       if (elsewhere !== undefined) throw new RefusedError('account_in_other_workspace', `La page « ${page.name} » est déjà connectée dans un autre espace (LNK-06).`);
-      const existing = await trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', input.workspaceId).where('external_urn', '=', page.urn).executeTakeFirst();
+      const existing = await trx.selectFrom('social_accounts').select(['id', 'status']).where('workspace_id', '=', input.workspaceId).where('external_urn', '=', page.urn).executeTakeFirst();
       if (existing === undefined) {
         const allowed = canConnectAccount(await trialStateForWorkspace(trx, input.workspaceId, now));
-        if (!allowed.ok) {
-          throw new RefusedError(allowed.code, allowed.code === 'essai_termine' ? 'L’essai gratuit est terminé.' : `L’essai gratuit est limité à ${TRIAL_MAX_ACCOUNTS} comptes LinkedIn.`);
-        }
+        if (!allowed.ok) throw new RefusedError(allowed.code, connectRefusalMessage(allowed.code));
       }
-      const values = { display_name: page.name, profile_url: page.vanityName ? `https://www.linkedin.com/company/${page.vanityName}/` : null, status: 'connected' as const };
+      // Un accord vaut pour une page : plusieurs pages nouvelles demandent plusieurs accords (X2-03).
+      if (existing === undefined || existing.status === 'revoked') await spendConnectionApproval(trx, input.userId, input.workspaceId);
+      const values = { display_name: page.name, profile_url: page.vanityName ? `https://www.linkedin.com/company/${page.vanityName}/` : null, status: existing?.status === 'paused' ? ('paused' as const) : ('connected' as const) };
       const accountId = existing
         ? (await trx.updateTable('social_accounts').set(values).where('id', '=', existing.id).returning('id').executeTakeFirstOrThrow()).id
         : (await trx.insertInto('social_accounts').values({ ...values, workspace_id: input.workspaceId, kind: 'page', external_urn: page.urn }).returning('id').executeTakeFirstOrThrow()).id;
@@ -175,6 +177,7 @@ export async function confirmPageConnection(
         last_checked_at: now,
         connected_by: input.userId,
         expiry_alerts_sent: [] as string[],
+        revoked_at: null,
       };
       await trx.insertInto('social_tokens').values({ account_id: accountId, ...tokenRow }).onConflict((oc) => oc.column('account_id').doUpdateSet(tokenRow)).execute();
       const published = await trx
@@ -192,6 +195,7 @@ export async function confirmPageConnection(
           .execute();
       }
       await trx.insertInto('account_profiles').values({ account_id: accountId, workspace_id: input.workspaceId, ...(await accountProfileDefaults(trx)) }).onConflict((oc) => oc.column('account_id').doNothing()).execute();
+      if (existing !== undefined) await relaunchAfterReconnect(trx, accountId, now);
       await audit(trx, { workspaceId: input.workspaceId, actorUserId: input.userId, action: existing ? 'page.reconnectee' : 'page.connectee', entity: 'social_account', entityId: accountId, details: { urn: page.urn }, at: now });
     }
     await trx.deleteFrom('page_connections').where('id', '=', pending.id).execute();

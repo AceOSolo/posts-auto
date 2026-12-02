@@ -1,11 +1,15 @@
 import { addDays } from '@posts-auto/core';
-import { NotFoundError, cellKey, generationStatus, listWorkspaceAccounts, planningGrid } from '@posts-auto/services';
+import { asUser } from '@posts-auto/db';
+import { NotFoundError, aiPauseFor, canPropose, cellKey, generationStatus, getOnboarding, listWorkspaceAccounts, planningGrid, workspaceRole } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { AutoSubmitSelect } from '../../../../components/auto-submit-select.tsx';
 import { Flash } from '../../../../components/flash.tsx';
+import { NextStep } from '../../../../components/next-step.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
+import { STATUS_LABELS } from '../../../../components/status-badge.tsx';
+import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { STATE_LABELS, generationSummary, mondayLabel, planningMenu } from '../planning-ui.tsx';
@@ -42,26 +46,69 @@ export default async function PlanningPage({
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const [accounts, generation] = await Promise.all([listWorkspaceAccounts(database(), userId, workspaceId), generationStatus(database(), userId, workspaceId, new Date())]);
+  const [accounts, generation, onboarding, aiPause, role] = await Promise.all([
+    listWorkspaceAccounts(database(), userId, workspaceId),
+    generationStatus(database(), userId, workspaceId, new Date()),
+    getOnboarding(database(), userId, workspaceId),
+    aiPauseFor(database(), userId, workspaceId, new Date()),
+    asUser(database(), userId, (trx) => workspaceRole(trx, userId, workspaceId)),
+  ]);
   const firstRow = grid.rows[0];
   const from = grid.weeks[0]?.weekStart ?? grid.currentWeek;
   const query = (start: string) => `?depuis=${start}${accountId ? `&compte=${accountId}` : ''}`;
+  // W2-14 : l'état réel de la rédaction, jamais la promesse d'un prochain passage qui n'aura pas lieu.
+  const quotaBlocker = generation.blocker?.code === 'redaction_quota' ? generation.blocker : null;
+  const summary = aiPause?.message ?? quotaBlocker?.message ?? generationSummary(generation);
+  const pauseLink = aiPause !== null && aiPause.action !== null && aiPause.href !== null ? { label: aiPause.action, href: aiPause.href } : null;
+  // Seule l'administration programme la rédaction : le lien n'est proposé qu'à elle.
+  const draftingOff = aiPause === null && quotaBlocker === null && generation.canConfigure && !generation.running && generation.requestedAt === null && !generation.autoGeneration;
+  const addSubjectHref = grid.canEdit && firstRow !== undefined ? `/planning/${workspaceId}/case?ligne=${encodeURIComponent(firstRow.key)}&semaine=${grid.currentWeek}` : null;
+
+  // Sans compte LinkedIn, la grille n'a aucune ligne : on dit seulement quoi faire.
+  if (grid.rows.length === 0) {
+    return (
+      <>
+        <PageHeader title="Planning" />
+        <Flash code={message} />
+        <NextStep onboarding={onboarding} always />
+        {onboarding.current === null && (
+          <p className="muted">
+            Aucun compte LinkedIn dans cet espace. <Link href={`/comptes/${workspaceId}`}>Connecter un compte</Link>
+          </p>
+        )}
+      </>
+    );
+  }
 
   return (
     <>
       <PageHeader
         title="Planning"
-        description={generationSummary(generation)}
+        description={
+          draftingOff ? (
+            <>
+              {summary} <Link href={`/planning/${workspaceId}/redactions`}>Activer la rédaction</Link>
+            </>
+          ) : pauseLink !== null ? (
+            <>
+              {summary} <Link href={pauseLink.href}>{pauseLink.label}</Link>
+            </>
+          ) : (
+            summary
+          )
+        }
         action={
-          grid.canEdit && firstRow !== undefined ? (
-            <Link href={`/planning/${workspaceId}/case?ligne=${encodeURIComponent(firstRow.key)}&semaine=${grid.currentWeek}`} className="button primary">
-              Ajouter un sujet
+          // W2-04 : demander un post précis est l'action directe de Créer, pour tous ceux qui proposent.
+          canPropose(role) ? (
+            <Link href={`/demandes/${workspaceId}`} className="button primary">
+              Demander un post
             </Link>
           ) : undefined
         }
-        menu={planningMenu(workspaceId, `/planning/${workspaceId}/export?depuis=${from}`, grid.canEdit)}
+        menu={planningMenu(workspaceId, `/planning/${workspaceId}/export?depuis=${from}`, grid.canEdit, addSubjectHref)}
       />
       <Flash code={message} />
+      <NextStep onboarding={onboarding} />
 
       <div className="toolbar split">
         <div className="segmented" role="group" aria-label="Période affichée">
@@ -116,6 +163,7 @@ export default async function PlanningPage({
                 </th>
                 {grid.weeks.map((w) => {
                   const entries = grid.entries[cellKey(row.row, w.weekStart)] ?? [];
+                  const posts = grid.posts[cellKey(row.row, w.weekStart)] ?? [];
                   const href = `/planning/${workspaceId}/case?ligne=${encodeURIComponent(row.key)}&semaine=${w.weekStart}`;
                   return (
                     <td key={w.weekStart} className={w.weekStart === grid.currentWeek ? 'current' : undefined}>
@@ -126,6 +174,15 @@ export default async function PlanningPage({
                             {entry.status.needsAttention && ' · à traiter'}
                           </span>
                           <span className="chip-text">{entry.content}</span>
+                        </Link>
+                      ))}
+                      {posts.map((post) => (
+                        <Link key={post.id} href={`/posts/${post.id}`} className={`chip state-${post.cell.state}${post.cell.needsAttention ? ' attention' : ''}`}>
+                          <span className="chip-state">
+                            {STATUS_LABELS[post.status]}
+                            {post.cell.needsAttention && ' · à traiter'}
+                          </span>
+                          <span className="chip-text">{post.title}</span>
                         </Link>
                       ))}
                       {entries.length === 0 && grid.canEdit && (
@@ -154,7 +211,7 @@ export default async function PlanningPage({
             </select>
             <label htmlFor="libelle">Libellé de la ligne</label>
             <input id="libelle" name="libelle" required maxLength={100} />
-            <button type="submit">Continuer</button>
+            <SubmitButton>Continuer</SubmitButton>
           </form>
           <p>
             <Link href={`/planning/${workspaceId}`}>Annuler</Link>

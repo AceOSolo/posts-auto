@@ -2,7 +2,8 @@ import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { allowanceForWorkspace, isUnpaidSuspended, workspaceNotBlockedByPayment } from '../billing/allowance.ts';
-import { applyBillingEvent, purgeExpiredSuspensions } from '../billing/subscriptions.ts';
+import { applyBillingEvent } from '../billing/subscriptions.ts';
+import { runErasureTick } from '../rgpd/erasure.ts';
 import { ForbiddenError } from '../errors.ts';
 import { retryPublication } from '../posts/post-actions.ts';
 import { type DemoNotifier, createDemoRequest, listDemoRequests, retryDemoForward, updateDemoRequest } from '../site/site.ts';
@@ -108,7 +109,8 @@ describe('suspension par l’éditeur', () => {
     await applyBillingEvent(db, { kind: 'payment_succeeded', eventId: 'evt_int_paid', subscriptionId: 'sub_evt_int_susp' }, NOW);
     expect((await asSystem(db, (trx) => allowanceForWorkspace(trx, ws, NOW))).mode).toBe('editor_suspended');
     await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ status: 'past_due', past_due_since: days(-200) }).where('org_id', '=', org.orgId).execute());
-    expect((await purgeExpiredSuspensions(db, NOW)).map((p) => p.orgId)).not.toContain(org.orgId);
+    expect((await runErasureTick(db, days(400))).purgedOrganizations).not.toContain(org.orgId);
+    expect(await asSystem(db, (trx) => trx.selectFrom('organizations').select('erasure_due_at').where('id', '=', org.orgId).executeTakeFirstOrThrow())).toEqual({ erasure_due_at: null });
     expect(await asSystem(db, (trx) => trx.selectFrom('organizations').select('id').where('id', '=', org.orgId).executeTakeFirst())).toBeDefined();
   });
 
@@ -193,19 +195,55 @@ describe('relance d’une publication', () => {
     if (outcome !== null) {
       await asSystem(db, (trx) => trx.insertInto('publish_attempts').values({ workspace_id: ws, post_id: post, attempt: 1, idempotency_key: `${post}:1`, started_at: hours(-2), finished_at: hours(-2), outcome }).execute());
     }
-    return { org, ws, post };
+    return { org, ws, post, account };
   }
+
+  it('créneau repris par un autre post du compte : aucune erreur serveur', async () => {
+    const { ws, post, account } = await failedPost('not_created');
+    await createPost(db, ws, account, { status: 'a_valider', scheduled_at: hours(-2) });
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).resolves.toBeDefined();
+    const row = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'scheduled_at']).where('id', '=', post).executeTakeFirstOrThrow());
+    expect(row.scheduled_at.getTime()).toBeGreaterThanOrEqual(NOW.getTime());
+  });
 
   it('relance un échec certain et le trace', async () => {
     const { org, post } = await failedPost('not_created');
     expect((await listPublicationsInError(db, admin, NOW)).find((p) => p.postId === post)).toMatchObject({ blockedBy: null, error: 'LinkedIn indisponible' });
-    await retryPublicationAsSupport(db, admin, post, NOW);
+    expect(await retryPublicationAsSupport(db, admin, post, NOW)).toEqual({ postponedTo: null });
     const row = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'publish_retries_left', 'next_publish_attempt_at', 'publish_lease_until']).where('id', '=', post).executeTakeFirstOrThrow());
     expect(row).toEqual({ status: 'en_publication', publish_retries_left: 3, next_publish_attempt_at: NOW, publish_lease_until: null });
     const history = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select(['from_status', 'to_status', 'actor_user_id']).where('post_id', '=', post).execute());
     expect(history).toEqual([{ from_status: 'erreur', to_status: 'en_publication', actor_user_id: admin }]);
     expect(await auditActions(org.orgId)).toEqual([expect.objectContaining({ action: 'support.publication_relancee', actor_kind: 'support' })]);
     await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'publication_plus_en_erreur' });
+  });
+
+  it('ne devance pas un créneau à venir (W1-01)', async () => {
+    const slot = hours(30);
+    const { post } = await failedPost('not_created', { scheduled_at: slot });
+    expect(await retryPublicationAsSupport(db, admin, post, NOW)).toEqual({ postponedTo: slot });
+    const row = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'scheduled_at', 'next_publish_attempt_at']).where('id', '=', post).executeTakeFirstOrThrow());
+    expect(row).toEqual({ status: 'erreur', scheduled_at: slot, next_publish_attempt_at: slot });
+  });
+
+  it('refuse une validation antérieure à une déconnexion du compte (W1-02)', async () => {
+    const { post, account } = await failedPost('not_created');
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ disconnected_at: hours(-1) }).where('id', '=', account).execute());
+    expect((await listPublicationsInError(db, admin, NOW)).find((p) => p.postId === post)?.blockedBy).toContain('revalider');
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'validation_perimee' });
+    expect((await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', post).executeTakeFirstOrThrow())).status).toBe('erreur');
+  });
+
+  it('refuse un marqueur caché dans le premier commentaire (W1-03)', async () => {
+    const { post } = await failedPost('not_created', { first_comment: 'Lien [À​ COMPLÉTER]' });
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'marqueur_present' });
+  });
+
+  it('ne relance pas un post dont l’image a été écartée par une demande de visuel (Y1-01)', async () => {
+    const { ws, post } = await failedPost('not_created');
+    await asSystem(db, (trx) => trx.insertInto('visual_tasks').values({ post_id: post, workspace_id: ws, reason: 'redo' }).execute());
+    await expect(retryPublicationAsSupport(db, admin, post, NOW)).rejects.toMatchObject({ code: 'visuel_a_revoir' });
+    expect((await asSystem(db, (trx) => trx.selectFrom('posts').select('status').where('id', '=', post).executeTakeFirstOrThrow())).status).toBe('erreur');
   });
 
   it('ne relance jamais une issue incertaine (risque de doublon)', async () => {

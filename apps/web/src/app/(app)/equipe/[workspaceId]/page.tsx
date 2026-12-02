@@ -1,4 +1,4 @@
-import { DEFAULT_WORKSPACE_CALENDAR, addMinutes, isoWeekBounds, localDate } from '@posts-auto/core';
+import { DEFAULT_WORKSPACE_CALENDAR, addMinutes, frenchDateTime, isoWeekBounds, localDate } from '@posts-auto/core';
 import { listMyWorkspaces, teamWeek } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -24,7 +24,7 @@ function shiftWeek(monday: string, weeks: number): string {
 }
 
 function slot(at: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat('fr-FR', { timeZone, weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
+  return frenchDateTime({ timeZone, weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
 }
 
 /** VAL-07 : tous les posts de la semaine, par compte et par statut, pour la com'. */

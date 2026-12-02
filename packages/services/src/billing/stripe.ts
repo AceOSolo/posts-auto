@@ -29,13 +29,33 @@ export interface CheckoutRequest {
 export interface BillingProvider {
   readonly name: 'stripe' | 'simulation';
   createCustomer(input: { readonly email: string; readonly name: string; readonly orgId: string }): Promise<string>;
+  updateCustomerEmail(input: { readonly customerId: string; readonly email: string }): Promise<void>;
   createCheckout(request: CheckoutRequest): Promise<{ readonly url: string }>;
   createPortal(input: { readonly customerId: string; readonly returnUrl: string }): Promise<{ readonly url: string }>;
   updateQuantity(input: { readonly subscriptionId: string; readonly quantity: number; readonly prorate: boolean }): Promise<void>;
+  /** Abonnements non terminés du client chez le fournisseur : la vérité avant toute suppression. */
+  openSubscriptions(customerId: string): Promise<readonly ProviderSubscription[]>;
+  /** Annule tout de suite, sans facture de solde. Sans effet sur un abonnement déjà terminé ou inconnu. */
+  cancelSubscription(subscriptionId: string): Promise<void>;
+}
+
+/** Abonnement vu chez le fournisseur. */
+export interface ProviderSubscription {
+  readonly id: string;
+  readonly status: 'incomplete' | 'active' | 'past_due' | 'unpaid';
+  readonly cancelAtPeriodEnd: boolean;
+  readonly currentPeriodEnd: Date | null;
 }
 
 export class BillingError extends Error {
   override readonly name = 'BillingError';
+  /** Statut HTTP de la réponse du fournisseur, s'il a répondu. */
+  readonly httpStatus: number | null;
+
+  constructor(message: string, httpStatus: number | null = null) {
+    super(message);
+    this.httpStatus = httpStatus;
+  }
 }
 
 /** Événement de facturation, indépendant de Stripe. */
@@ -53,9 +73,11 @@ export type BillingEvent =
       readonly periodStart: Date;
       readonly periodEnd: Date;
       readonly cancelAtPeriodEnd: boolean;
+      /** Date de l'événement chez le fournisseur : un événement plus ancien que le dernier appliqué est ignoré. */
+      readonly occurredAt?: Date;
     }
   | { readonly kind: 'payment_failed'; readonly eventId: string; readonly subscriptionId: string }
-  | { readonly kind: 'payment_succeeded'; readonly eventId: string; readonly subscriptionId: string }
+  | { readonly kind: 'payment_succeeded'; readonly eventId: string; readonly subscriptionId: string; readonly customerId?: string }
   | { readonly kind: 'pack_paid'; readonly eventId: string; readonly workspaceId: string; readonly offerKey: string; readonly userId: string | null; readonly ref: string }
   | { readonly kind: 'ignored'; readonly eventId: string; readonly type: string };
 
@@ -72,6 +94,12 @@ export function formEncode(value: Record<string, unknown>, prefix = ''): string[
   return parts;
 }
 
+/**
+ * Version de l'API Stripe, fixée pour que le comportement ne dépende pas du réglage du compte.
+ * Le webhook se déclare avec la même version (docs/deploiement.md).
+ */
+export const STRIPE_API_VERSION = '2026-11-18.endive';
+
 export class StripeBilling implements BillingProvider {
   readonly name = 'stripe';
   readonly #secretKey: string;
@@ -82,10 +110,10 @@ export class StripeBilling implements BillingProvider {
     this.#fetch = options.fetch ?? globalThis.fetch;
   }
 
-  async #call(method: 'GET' | 'POST', path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async #call(method: 'GET' | 'POST' | 'DELETE', path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
     const response = await this.#fetch(`https://api.stripe.com${path}`, {
       method,
-      headers: { Authorization: `Bearer ${this.#secretKey}`, ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }) },
+      headers: { Authorization: `Bearer ${this.#secretKey}`, 'Stripe-Version': STRIPE_API_VERSION, ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }) },
       ...(body && { body: formEncode(body).join('&') }),
       signal: AbortSignal.timeout(20_000),
     }).catch((error: unknown) => {
@@ -94,7 +122,7 @@ export class StripeBilling implements BillingProvider {
     const json = (await response.json().catch(() => ({}))) as Record<string, unknown>;
     if (!response.ok) {
       const message = (json['error'] as { message?: string } | undefined)?.message ?? `HTTP ${response.status}`;
-      throw new BillingError(`Stripe a refusé la demande : ${message}`);
+      throw new BillingError(`Stripe a refusé la demande : ${message}`, response.status);
     }
     return json;
   }
@@ -102,6 +130,10 @@ export class StripeBilling implements BillingProvider {
   async createCustomer(input: { email: string; name: string; orgId: string }): Promise<string> {
     const customer = await this.#call('POST', '/v1/customers', { email: input.email, name: input.name, metadata: { org_id: input.orgId }, preferred_locales: ['fr'] });
     return String(customer['id']);
+  }
+
+  async updateCustomerEmail(input: { customerId: string; email: string }): Promise<void> {
+    await this.#call('POST', `/v1/customers/${encodeURIComponent(input.customerId)}`, { email: input.email });
   }
 
   async createCheckout(request: CheckoutRequest): Promise<{ url: string }> {
@@ -113,7 +145,7 @@ export class StripeBilling implements BillingProvider {
       cancel_url: request.cancelUrl,
       metadata: request.metadata,
       locale: 'fr',
-      payment_method_types: request.mode === 'subscription' ? ['card', 'sepa_debit'] : ['card'],
+      allowed_payment_method_types: request.mode === 'subscription' ? ['card', 'sepa_debit'] : ['card'],
       automatic_tax: { enabled: true },
       tax_id_collection: { enabled: true },
       billing_address_collection: 'required',
@@ -136,6 +168,53 @@ export class StripeBilling implements BillingProvider {
     if (item === undefined) throw new BillingError('Abonnement Stripe sans ligne.');
     await this.#call('POST', `/v1/subscription_items/${encodeURIComponent(item.id)}`, { quantity: input.quantity, proration_behavior: input.prorate ? 'create_prorations' : 'none' });
   }
+
+  async openSubscriptions(customerId: string): Promise<readonly ProviderSubscription[]> {
+    const open: ProviderSubscription[] = [];
+    let after: string | null = null;
+    for (;;) {
+      const query = new URLSearchParams({ customer: customerId, status: 'all', limit: '100', ...(after !== null && { starting_after: after }) });
+      const page: Record<string, unknown> = await this.#call('GET', `/v1/subscriptions?${query.toString()}`);
+      const rows = (page['data'] ?? []) as Record<string, unknown>[];
+      for (const row of rows) {
+        const mapped = STATUS[String(row['status'])] ?? 'incomplete';
+        if (mapped === 'canceled') continue;
+        const item = (((row['items'] as { data?: Record<string, unknown>[] } | undefined)?.data ?? [])[0] ?? {}) as Record<string, unknown>;
+        open.push({ id: String(row['id']), status: mapped, cancelAtPeriodEnd: row['cancel_at_period_end'] === true, currentPeriodEnd: seconds(row['current_period_end']) ?? seconds(item['current_period_end']) });
+      }
+      const last = rows[rows.length - 1];
+      if (page['has_more'] !== true || last === undefined) return open;
+      after = String(last['id']);
+    }
+  }
+
+  async cancelSubscription(subscriptionId: string): Promise<void> {
+    const path = `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`;
+    let current: Record<string, unknown>;
+    try {
+      current = await this.#call('GET', path);
+    } catch (error) {
+      if (error instanceof BillingError && error.httpStatus === 404) return;
+      throw error;
+    }
+    if (current['status'] === 'canceled' || current['status'] === 'incomplete_expired') return;
+    await this.#call('DELETE', path);
+  }
+}
+
+/**
+ * Contrôle d'un prix Stripe face au prix affiché : actif, en euros, hors taxes, même montant
+ * et même périodicité. Renvoie le problème en clair, ou null si tout concorde.
+ */
+export function stripePriceProblem(expected: { readonly cents: number | null; readonly interval: 'month' | 'year' | null }, price: Readonly<Record<string, unknown>>): string | null {
+  if (price['active'] !== true) return 'inactif chez Stripe';
+  if (price['tax_behavior'] !== 'exclusive') return 'régler le comportement fiscal sur « hors taxes » (exclusive)';
+  if (price['currency'] !== 'eur') return `devise ${String(price['currency'])} au lieu de l’euro`;
+  if (expected.cents === null) return 'aucun prix affiché en face de cet identifiant';
+  if (price['unit_amount'] !== expected.cents) return `montant Stripe ${String(price['unit_amount'])} centimes, prix affiché ${expected.cents} centimes`;
+  const interval = (price['recurring'] as { interval?: string } | null | undefined)?.interval ?? null;
+  if (interval !== expected.interval) return `périodicité Stripe ${interval ?? 'paiement unique'}, attendue ${expected.interval ?? 'paiement unique'}`;
+  return null;
 }
 
 /** Vérifie la signature d'un événement Stripe (en-tête Stripe-Signature) ; lève BillingError sinon. */
@@ -174,6 +253,7 @@ export function parseStripeEvent(event: Record<string, unknown>): BillingEvent {
   const type = String(event['type'] ?? '');
   const object = ((event['data'] as { object?: Record<string, unknown> } | undefined)?.object ?? {}) as Record<string, unknown>;
   const metadata = (object['metadata'] ?? {}) as Record<string, string>;
+  const occurredAt = seconds(event['created']);
   if (type === 'customer.subscription.created' || type === 'customer.subscription.updated' || type === 'customer.subscription.deleted') {
     const item = (((object['items'] as { data?: Record<string, unknown>[] } | undefined)?.data ?? [])[0] ?? {}) as Record<string, unknown>;
     const price = (item['price'] ?? {}) as Record<string, unknown>;
@@ -194,6 +274,7 @@ export function parseStripeEvent(event: Record<string, unknown>): BillingEvent {
       periodStart,
       periodEnd,
       cancelAtPeriodEnd: object['cancel_at_period_end'] === true,
+      ...(occurredAt !== null && { occurredAt }),
     };
   }
   const invoiceSubscription = (): string | null => {
@@ -205,7 +286,9 @@ export function parseStripeEvent(event: Record<string, unknown>): BillingEvent {
   if (type === 'invoice.payment_failed' || type === 'invoice.paid') {
     const subscriptionId = invoiceSubscription();
     if (subscriptionId === null) return { kind: 'ignored', eventId, type };
-    return type === 'invoice.paid' ? { kind: 'payment_succeeded', eventId, subscriptionId } : { kind: 'payment_failed', eventId, subscriptionId };
+    const customer = object['customer'];
+    const customerId = typeof customer === 'string' ? customer : typeof (customer as { id?: unknown } | null)?.id === 'string' ? (customer as { id: string }).id : null;
+    return type === 'invoice.paid' ? { kind: 'payment_succeeded', eventId, subscriptionId, ...(customerId !== null && { customerId }) } : { kind: 'payment_failed', eventId, subscriptionId };
   }
   const packWorkspace = uuidOrNull(metadata['workspace_id']);
   if (type === 'checkout.session.completed' && object['mode'] === 'payment' && object['payment_status'] !== 'unpaid' && packWorkspace !== null && metadata['offer_key']) {
@@ -222,6 +305,12 @@ export class FakeBilling implements BillingProvider {
   readonly name = 'simulation';
   readonly #appUrl: string;
   readonly quantities = new Map<string, number>();
+  /** Adresse de chaque client simulé, après mise à jour. */
+  readonly emails = new Map<string, string>();
+  /** Abonnements annulés, dans l'ordre. */
+  readonly canceled: string[] = [];
+  /** Abonnements ouverts simulés, par client (vide par défaut : la base fait foi en mode simulé). */
+  readonly open = new Map<string, ProviderSubscription[]>();
 
   constructor(appUrl: string) {
     this.#appUrl = appUrl.replace(/\/$/, '');
@@ -229,6 +318,10 @@ export class FakeBilling implements BillingProvider {
 
   async createCustomer(input: { orgId: string }): Promise<string> {
     return `cus_sim_${input.orgId.replace(/-/g, '').slice(0, 14)}`;
+  }
+
+  async updateCustomerEmail(input: { customerId: string; email: string }): Promise<void> {
+    this.emails.set(input.customerId, input.email);
   }
 
   async createCheckout(request: CheckoutRequest): Promise<{ url: string }> {
@@ -243,5 +336,13 @@ export class FakeBilling implements BillingProvider {
 
   async updateQuantity(input: { subscriptionId: string; quantity: number }): Promise<void> {
     this.quantities.set(input.subscriptionId, input.quantity);
+  }
+
+  async openSubscriptions(customerId: string): Promise<readonly ProviderSubscription[]> {
+    return (this.open.get(customerId) ?? []).filter((s) => !this.canceled.includes(s.id));
+  }
+
+  async cancelSubscription(subscriptionId: string): Promise<void> {
+    if (!this.canceled.includes(subscriptionId)) this.canceled.push(subscriptionId);
   }
 }

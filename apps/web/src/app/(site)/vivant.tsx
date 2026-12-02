@@ -45,7 +45,7 @@ const VOIX: readonly Voix[] = [
     initiales: 'CM',
     nom: 'Claire M.',
     role: 'Directrice générale · mar. 8 h 30',
-    texte: 'Nous ouvrons une agence à Lyon. Pas pour grandir à tout prix : pour être à une heure de chaque client.',
+    texte: 'Nous ouvrons une agence à Lyon, pour être à moins d’une heure de chacun de nos clients de la région.',
   },
   {
     initiales: 'TR',
@@ -143,7 +143,7 @@ const ETAPES = [
   { titre: 'Planning', image: '/marque/etape-planning.svg', texte: 'Vous posez vos temps forts et vos sujets ; l’IA complète avec des idées et votre veille.' },
   { titre: 'Rédaction par l’IA', image: '/marque/etape-redaction.svg', texte: 'Les posts des deux semaines à venir sont rédigés dans le ton de chaque compte, avec leur visuel.' },
   { titre: 'Validation', image: '/marque/etape-validation.svg', texte: 'Chaque titulaire valide, corrige ou refuse.' },
-  { titre: 'Publication', image: '/marque/etape-publication.svg', texte: 'Au créneau prévu, sur LinkedIn. Vous suivez ensuite les statistiques et les enseignements du mois.' },
+  { titre: 'Publication', image: '/marque/etape-publication.svg', texte: 'Au créneau prévu, sur LinkedIn. Vous suivez ensuite les statistiques de vos pages et les enseignements du mois.' },
 ] as const;
 
 const DUREE_ETAPE = 5200;

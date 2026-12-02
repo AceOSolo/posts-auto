@@ -51,6 +51,8 @@ export class CanvaError extends Error {
 }
 
 const API = 'https://api.canva.com/rest/v1';
+/** Garde-fou de pagination : 2 000 modèles de marque au plus. */
+const MAX_TEMPLATE_PAGES = 20;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 export class CanvaConnectClient implements CanvaApi {
@@ -134,8 +136,16 @@ export class CanvaConnectClient implements CanvaApi {
   }
 
   async brandTemplates(accessToken: string): Promise<CanvaBrandTemplate[]> {
-    const json = await this.#call('GET', '/brand-templates?limit=100', accessToken);
-    return ((json['items'] as Record<string, unknown>[] | undefined) ?? []).map((t) => ({ id: String(t['id']), title: String(t['title'] ?? 'Modèle Canva') }));
+    const templates: CanvaBrandTemplate[] = [];
+    let continuation: string | null = null;
+    for (let page = 0; page < MAX_TEMPLATE_PAGES; page += 1) {
+      const query: string = continuation === null ? 'limit=100' : `limit=100&continuation=${encodeURIComponent(continuation)}`;
+      const json: Record<string, unknown> = await this.#call('GET', `/brand-templates?${query}`, accessToken);
+      for (const t of (json['items'] as Record<string, unknown>[] | undefined) ?? []) templates.push({ id: String(t['id']), title: String(t['title'] ?? 'Modèle Canva') });
+      continuation = typeof json['continuation'] === 'string' && json['continuation'] !== '' ? json['continuation'] : null;
+      if (continuation === null) break;
+    }
+    return templates;
   }
 
   async dataset(accessToken: string, brandTemplateId: string): Promise<Record<string, CanvaFieldType>> {

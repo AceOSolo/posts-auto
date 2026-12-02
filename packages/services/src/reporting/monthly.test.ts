@@ -30,6 +30,8 @@ beforeAll(async () => {
   admin = await createUser(db, 'admin-rapport');
   await addMember(db, workspaceId, admin, 'admin');
   accountId = await createAccount(db, workspaceId);
+  // Matrice 3.3 : les statistiques d'un profil ne sont visibles que de son titulaire et de ses délégués.
+  await asSystem(db, (trx) => trx.insertInto('account_delegates').values({ account_id: accountId, workspace_id: workspaceId, user_id: admin }).execute());
   await asSystem(db, (trx) => trx.updateTable('workspaces').set({ created_at: new Date('2026-09-01T00:00:00Z') }).where('id', '=', workspaceId).execute());
 });
 afterAll(() => closeTestDatabase(db));

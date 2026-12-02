@@ -71,6 +71,11 @@ export function isoWeekNumber(date: string): number {
   return DateTime.fromISO(date, { zone: 'UTC' }).weekNumber;
 }
 
+/** Année ISO d'une date (AAAA-MM-JJ) : le lundi 29 décembre 2025 appartient à 2026. */
+export function isoWeekYear(date: string): number {
+  return DateTime.fromISO(date, { zone: 'UTC' }).weekYear;
+}
+
 function mondayOf(date: DateTime): string | null {
   return date.isValid ? date.startOf('week').toISODate() : null;
 }
@@ -83,6 +88,9 @@ function mondayOf(date: DateTime): string | null {
  */
 export function weekFromHeader(header: string, year: number): string | null {
   const h = header.trim().toLowerCase();
+  // Format de l'export de Rostra : « S48 (2026-11-23) » ; la date fait foi.
+  const exported = /^(?:s|sem\.?|semaine|w|week)\s*\d{1,2}\s*\((\d{4})-(\d{2})-(\d{2})\)$/.exec(h);
+  if (exported) return mondayOf(DateTime.fromObject({ year: Number(exported[1]), month: Number(exported[2]), day: Number(exported[3]) }, { zone: 'UTC' }));
   let m = /^(?:s|sem\.?|semaine|w|week)\s*(\d{1,2})$/.exec(h);
   if (m) return mondayOfIsoWeek(year, Number(m[1]));
   m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(h);
@@ -120,10 +128,18 @@ const MONTH_PREFIXES: readonly (readonly [string, number])[] = [
   ['dec', 12],
 ];
 
+/** L'en-tête donne-t-il lui-même l'année ? Sinon, elle se déduit de la colonne précédente. */
+export function headerHasYear(header: string): boolean {
+  return /\d{4}|^\s*\d{1,2}[/.]\d{1,2}[/.]\d{2}\s*$/.test(header);
+}
+
+/** État ajouté à chaque sujet par l'export du planning : il ne fait pas partie du sujet. */
+const EXPORTED_STATE = /\s*\[(?:prévu|rédigé|validé|publié|mis de côté)\]$/i;
+
 /** Sujets d'une cellule : une ligne par sujet (« plusieurs sujets possibles », PLA-02). */
 export function subjectsOfCell(cell: string): string[] {
   return cell
     .split(/\r?\n/)
-    .map((line) => line.replace(/^[-•*]\s*/, '').trim())
+    .map((line) => line.replace(/^[-•*]\s*/, '').trim().replace(EXPORTED_STATE, ''))
     .filter((line) => line !== '');
 }

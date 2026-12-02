@@ -9,7 +9,8 @@ const config: NextConfig = {
   poweredByHeader: false,
   // Ajout de photos depuis le téléphone (REC-11) : plusieurs images de 10 Mo au plus chacune.
   experimental: { serverActions: { bodySizeLimit: '25mb' } },
-  // SEC-06 : en-têtes de sécurité sur toutes les pages.
+  // SEC-06 : en-têtes de sécurité sur toutes les pages. La CSP, qui porte un nonce par requête,
+  // est posée dans src/proxy.ts.
   async headers() {
     return [
       {

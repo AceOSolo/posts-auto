@@ -1,18 +1,28 @@
 /**
  * Pages d'entreprise administrées par la personne connectée (LNK-02), par la Community
  * Management API :
- * - GET /rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED : pages dont
- *   la personne est administratrice ;
+ * - GET /rest/organizationAcls?q=roleAssignee&state=APPROVED : rôles de la personne sur ses
+ *   pages ; on garde ceux qui autorisent la publication ;
  * - GET /rest/organizations/{id} : nom de chaque page.
- * Permissions : w_organization_social (publier au nom de la page), r_organization_admin
- * (lire les rôles). Elles ne sont accordées qu'après validation de l'accès par LinkedIn
- * (section 8.2) : à vérifier avec l'application dès l'accès obtenu.
+ * Permissions de la Community Management API : w_organization_social (publier),
+ * r_organization_social (lire les posts de la page), rw_organization_admin (rôles et
+ * statistiques). Elles ne sont accordées qu'après validation de l'accès par LinkedIn (8.2).
  */
 import { LinkedInError } from './errors.ts';
 import { PROFILE_SCOPES } from './oauth.ts';
 
-export const PAGE_SCOPES = [...PROFILE_SCOPES, 'w_organization_social', 'r_organization_admin'] as const;
+export const PAGE_SCOPES = [...PROFILE_SCOPES, 'w_organization_social', 'r_organization_social', 'rw_organization_admin'] as const;
 export const PAGE_PUBLISH_SCOPE = 'w_organization_social';
+/** Rôles LinkedIn autorisés à publier au nom d'une page. */
+const PUBLISHING_ROLES = new Set(['ADMINISTRATOR', 'CONTENT_ADMIN', 'DIRECT_SPONSORED_CONTENT_POSTER']);
+
+/**
+ * Permissions demandées à chaque connexion, profil comme page. La liste est unique car
+ * LinkedIn invalide tous les jetons précédents d'une personne quand les permissions changent.
+ */
+export function connectionScopes(communityApi: boolean): readonly string[] {
+  return communityApi ? PAGE_SCOPES : PROFILE_SCOPES;
+}
 /** Au plus 50 pages lues par connexion. */
 const MAX_PAGES = 50;
 
@@ -61,18 +71,24 @@ export class LinkedInPagesClient implements LinkedInPages {
   }
 
   async administeredPages(accessToken: string): Promise<AdministeredPage[]> {
-    const acls = await this.#get('https://api.linkedin.com/rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED&count=100', accessToken);
+    const acls = await this.#get('https://api.linkedin.com/rest/organizationAcls?q=roleAssignee&state=APPROVED&count=100', accessToken);
     const urns = [
       ...new Set(
         (Array.isArray(acls['elements']) ? (acls['elements'] as Record<string, unknown>[]) : [])
-          .map((e) => e['organization'])
+          .filter((e) => typeof e['role'] === 'string' && PUBLISHING_ROLES.has(e['role']))
+          // La documentation montre les deux noms de champ pour cette même requête.
+          .map((e) => e['organization'] ?? e['organizationTarget'])
           .filter((u): u is string => typeof u === 'string' && /^urn:li:organization:\d+$/.test(u)),
       ),
     ].slice(0, MAX_PAGES);
     const pages: AdministeredPage[] = [];
     for (const urn of urns) {
       const id = urn.slice('urn:li:organization:'.length);
-      const org = await this.#get(`https://api.linkedin.com/rest/organizations/${id}`, accessToken);
+      // Un rôle de contenu peut publier sans avoir le droit de lire la fiche de la page.
+      const org = await this.#get(`https://api.linkedin.com/rest/organizations/${id}`, accessToken).catch((error: unknown) => {
+        if (error instanceof LinkedInError && error.status === 403) return {} as Record<string, unknown>;
+        throw error;
+      });
       pages.push({
         urn,
         name: typeof org['localizedName'] === 'string' ? org['localizedName'] : `Page ${id}`,

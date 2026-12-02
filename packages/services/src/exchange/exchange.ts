@@ -21,6 +21,7 @@ import {
 import { type Database, type Tx, asSystem, calendarOf, slotRulesOf, weekStartOf } from '@posts-auto/db';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
+import { reworkNotice } from '../posts/rework-notice.ts';
 import { type ApiKeyContext, type ApiScope, lockReference } from './api-keys.ts';
 
 /** Ce dont le service a besoin du stockage des médias. */
@@ -107,6 +108,7 @@ function postsQuery(trx: Tx, workspaceId: string) {
       'r.external_ref as replaces_ref',
       'v.body',
       'v.has_blocking_markers',
+      'p.first_comment_has_markers',
       'd.full_name as decided_by_name',
       'p.decided_at',
       'p.decided_as_delegate',
@@ -114,6 +116,8 @@ function postsQuery(trx: Tx, workspaceId: string) {
       'p.published_at',
       'p.external_post_url',
       'p.last_error',
+      'p.rework_attempts',
+      'p.rework_retry_at',
     ])
     .where('p.workspace_id', '=', workspaceId);
 }
@@ -132,14 +136,14 @@ function toExchangePost(row: PostRow): ExchangePost {
     version: row.version_no,
     remplace: row.replaces_ref,
     texte: row.body ?? '',
-    marqueurs_bloquants: row.has_blocking_markers ?? false,
+    marqueurs_bloquants: (row.has_blocking_markers ?? false) || row.first_comment_has_markers,
     decision:
       row.decided_at === null
         ? null
         : { par: row.decided_by_name, le: row.decided_at.toISOString(), delegation: row.decided_as_delegate ?? false, note: row.decision_note },
     publie_le: row.published_at?.toISOString() ?? null,
     lien: row.external_post_url,
-    erreur: row.last_error,
+    erreur: row.status === 'modif' || row.status === 'refuse' ? reworkNotice({ lastError: row.last_error, attempts: row.rework_attempts, retryAt: row.rework_retry_at }) : row.last_error,
   };
 }
 

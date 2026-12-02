@@ -135,6 +135,47 @@ export async function mfaStatus(db: Database, userId: string, now: Date): Promis
   });
 }
 
+/** Rappels par e-mail avant l'échéance (3 jours avant, la veille), puis une fois l'échéance passée. */
+export const MFA_REMINDER_STEPS = [
+  { key: 'j3', daysBefore: 3 },
+  { key: 'j1', daysBefore: 1 },
+  { key: 'fin', daysBefore: 0 },
+] as const;
+
+/**
+ * Enregistre les rappels dus (e-mail et application), un seul par étape et sans rafale : après un
+ * arrêt de la tâche, seule l'étape la plus avancée part. Renvoie le nombre de personnes prévenues.
+ */
+export async function dueMfaReminders(db: Database, now: Date): Promise<number> {
+  return asSystem(db, async (trx) => {
+    const people = await trx
+      .selectFrom('users as u')
+      .leftJoin('user_totp as t', (join) => join.onRef('t.user_id', '=', 'u.id').on('t.confirmed_at', 'is not', null))
+      .select(['u.id', 'u.created_at', 'u.mfa_reminders'])
+      .where('t.user_id', 'is', null)
+      .where('u.deletion_due_at', 'is', null)
+      .where(sql<boolean>`exists (select 1 from org_members o where o.user_id = u.id and o.role = 'owner') or exists (select 1 from workspace_members m where m.user_id = u.id and m.role = 'admin') or exists (select 1 from platform_admins p where p.user_id = u.id)`)
+      .forUpdate('u')
+      .execute();
+    let sent = 0;
+    for (const person of people) {
+      const deadline = new Date(Math.max(person.created_at.getTime(), MFA_ENFORCEMENT_START.getTime()) + MFA_GRACE_DAYS * 86_400_000);
+      const daysLeft = (deadline.getTime() - now.getTime()) / 86_400_000;
+      const step = [...MFA_REMINDER_STEPS].reverse().find((s) => daysLeft <= s.daysBefore);
+      if (step === undefined || person.mfa_reminders.includes(step.key)) continue;
+      const done = MFA_REMINDER_STEPS.filter((s) => s.daysBefore >= step.daysBefore).map((s) => s.key);
+      await trx.updateTable('users').set({ mfa_reminders: [...new Set([...person.mfa_reminders, ...done])] }).where('id', '=', person.id).execute();
+      const payload = JSON.stringify({ step: step.key, deadline: deadline.toISOString() });
+      await trx
+        .insertInto('notifications')
+        .values((['email', 'in_app'] as const).map((channel) => ({ user_id: person.id, workspace_id: null, kind: 'mfa_rappel', channel, payload, created_at: now })))
+        .execute();
+      sent += 1;
+    }
+    return sent;
+  });
+}
+
 /** Début de la mise en place : nouveau secret (remplace une mise en place non confirmée). */
 export async function startTotpSetup(db: Database, cipher: TokenCrypto, userId: string, now: Date): Promise<{ secret: string; uri: string }> {
   return asSystem(db, async (trx) => {
@@ -245,6 +286,94 @@ export async function disableTotp(db: Database, cipher: TokenCrypto, userId: str
     await trx.deleteFrom('user_totp').where('user_id', '=', userId).execute();
     await trx.deleteFrom('totp_recovery_codes').where('user_id', '=', userId).execute();
   });
+}
+
+/**
+ * Vérifie un code pour une action sensible (changer d'appareil, renouveler les codes). Les codes
+ * faux comptent comme à la connexion : au 5e, la session est fermée. Le compteur est écrit avant
+ * de refuser, sinon l'annulation de la transaction l'effacerait.
+ */
+async function requireSecondFactor(db: Database, cipher: TokenCrypto, userId: string, sessionId: string, code: string, now: Date): Promise<void> {
+  const outcome = await asSystem(db, async (trx): Promise<MfaVerification> => {
+    if (await checkSecondFactor(trx, cipher, userId, code, now)) {
+      await trx.updateTable('sessions').set({ mfa_failures: 0 }).where('id', '=', sessionId).where('user_id', '=', userId).execute();
+      return 'ok';
+    }
+    const session = await trx.selectFrom('sessions').select('mfa_failures').where('id', '=', sessionId).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+    const failures = (session?.mfa_failures ?? MFA_MAX_FAILURES) + 1;
+    await trx
+      .updateTable('sessions')
+      .set({ mfa_failures: failures, ...(failures >= MFA_MAX_FAILURES && { revoked_at: now }) })
+      .where('id', '=', sessionId)
+      .where('user_id', '=', userId)
+      .execute();
+    return failures >= MFA_MAX_FAILURES ? 'revoked' : 'wrong';
+  });
+  if (outcome === 'revoked') throw new RefusedError('code-trop-essais', 'Trop de codes incorrects.');
+  if (outcome === 'wrong') throw new RefusedError('code_faux', 'Code incorrect.');
+}
+
+async function replaceRecoveryCodes(trx: Parameters<Parameters<typeof asSystem>[1]>[0], userId: string): Promise<string[]> {
+  const codes = Array.from({ length: RECOVERY_CODE_COUNT }, newRecoveryCode);
+  await trx.deleteFrom('totp_recovery_codes').where('user_id', '=', userId).execute();
+  await trx.insertInto('totp_recovery_codes').values(codes.map((c) => ({ user_id: userId, code_hash: hashToken(normalizeRecovery(c)) }))).execute();
+  return codes;
+}
+
+/** Nouveaux codes de secours, sur présentation d'un code valable. Les anciens ne marchent plus. */
+export async function regenerateRecoveryCodes(db: Database, cipher: TokenCrypto, userId: string, sessionId: string, code: string, now: Date): Promise<string[]> {
+  await requireSecondFactor(db, cipher, userId, sessionId, code, now);
+  return asSystem(db, (trx) => replaceRecoveryCodes(trx, userId));
+}
+
+/**
+ * Changer de téléphone, première étape : avec un code de l'ancien appareil ou un code de
+ * secours, un nouveau secret est préparé. L'ancien reste valable jusqu'à la confirmation.
+ */
+export async function startDeviceChange(db: Database, cipher: TokenCrypto, userId: string, sessionId: string, code: string, now: Date): Promise<{ secret: string; uri: string }> {
+  await requireSecondFactor(db, cipher, userId, sessionId, code, now);
+  return asSystem(db, async (trx) => {
+    const user = await trx.selectFrom('users').select('email').where('id', '=', userId).executeTakeFirstOrThrow();
+    const secret = base32Encode(randomBytes(20));
+    await trx
+      .updateTable('user_totp')
+      .set({ pending_secret_encrypted: Buffer.from(cipher.encrypt(secret, `totp-pending:${userId}`)), pending_created_at: now })
+      .where('user_id', '=', userId)
+      .where('confirmed_at', 'is not', null)
+      .execute();
+    return { secret, uri: otpauthUri(secret, user.email) };
+  });
+}
+
+/** Changement d'appareil commencé : secret à afficher de nouveau. */
+export async function pendingDeviceChange(db: Database, cipher: TokenCrypto, userId: string): Promise<{ secret: string; uri: string } | null> {
+  return asSystem(db, async (trx) => {
+    const row = await trx.selectFrom('user_totp as t').innerJoin('users as u', 'u.id', 't.user_id').select(['t.pending_secret_encrypted', 't.confirmed_at', 'u.email']).where('t.user_id', '=', userId).executeTakeFirst();
+    if (row === undefined || row.confirmed_at === null || row.pending_secret_encrypted === null) return null;
+    const secret = cipher.decrypt(row.pending_secret_encrypted, `totp-pending:${userId}`);
+    return { secret, uri: otpauthUri(secret, row.email) };
+  });
+}
+
+/** Deuxième étape : un code du nouvel appareil remplace l'ancien secret et renouvelle les codes de secours. */
+export async function confirmDeviceChange(db: Database, cipher: TokenCrypto, userId: string, code: string, now: Date): Promise<string[]> {
+  return asSystem(db, async (trx) => {
+    const row = await trx.selectFrom('user_totp').select(['pending_secret_encrypted', 'confirmed_at']).where('user_id', '=', userId).forUpdate().executeTakeFirst();
+    if (row === undefined || row.confirmed_at === null || row.pending_secret_encrypted === null) throw new RefusedError('mfa_non_commencee', 'Commencez par afficher le code à scanner.');
+    const secret = cipher.decrypt(row.pending_secret_encrypted, `totp-pending:${userId}`);
+    const step = matchTotp(base32Decode(secret), code, now, 0);
+    if (step === null) throw new RefusedError('code_faux', 'Code incorrect. Vérifiez l’heure de votre téléphone et saisissez le code affiché.');
+    await trx
+      .updateTable('user_totp')
+      .set({ secret_encrypted: Buffer.from(cipher.encrypt(secret, `totp:${userId}`)), last_step: String(step), pending_secret_encrypted: null, pending_created_at: null })
+      .where('user_id', '=', userId)
+      .execute();
+    return replaceRecoveryCodes(trx, userId);
+  });
+}
+
+export async function cancelDeviceChange(db: Database, userId: string): Promise<void> {
+  await asSystem(db, (trx) => trx.updateTable('user_totp').set({ pending_secret_encrypted: null, pending_created_at: null }).where('user_id', '=', userId).execute());
 }
 
 /** Codes de secours restants. */

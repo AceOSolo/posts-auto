@@ -8,7 +8,9 @@ import {
   TRANSITIONS,
   applyPostCommand,
   availableCommands,
+  mayOverrideValidation,
   onTextEdited,
+  readableReason,
 } from './status.ts';
 
 const at = new Date('2026-11-17T11:00:00Z');
@@ -27,15 +29,23 @@ const SAMPLE_COMMANDS: Record<PostCommand['type'], PostCommand> = {
   autoValidate: { type: 'autoValidate' },
   requestChanges: { type: 'requestChanges', note: 'Raccourcir le 2e paragraphe' },
   refuse: { type: 'refuse', reason: 'deja_traite' },
+  overrideRefuse: { type: 'overrideRefuse', reason: 'sujet_sensible' },
+  overrideRequestChanges: { type: 'overrideRequestChanges', note: 'Retirer le chiffre' },
+  undoRefuse: { type: 'undoRefuse' },
   withdraw: { type: 'withdraw' },
   startPublishing: { type: 'startPublishing' },
   markPublished: { type: 'markPublished' },
   markFailed: { type: 'markFailed', message: 'HTTP 500' },
   retry: { type: 'retry' },
+  autoRetry: { type: 'autoRetry' },
+  confirmPublished: { type: 'confirmPublished' },
   backToReview: { type: 'backToReview' },
   replace: { type: 'replace' },
   abandon: { type: 'abandon', reason: 'manuel' },
   reactivate: { type: 'reactivate' },
+  requireRevalidation: { type: 'requireRevalidation', reason: 'Compte déconnecté' },
+  requeue: { type: 'requeue', reason: 'Nouveau créneau' },
+  stopRetry: { type: 'stopRetry', reason: 'compte_deconnecte' },
 };
 
 /** Un acteur qui a l'autorité requise par la règle, pour isoler le contrôle du statut. */
@@ -88,6 +98,68 @@ describe('cycle de vie d’un post (6.1)', () => {
       status: 'modif',
       change: { from: 'a_valider', to: 'modif', actor: holder, at, reason: 'Ajouter la date' },
     });
+  });
+});
+
+describe('motifs lisibles dans l’historique (V3-09)', () => {
+  it('retire les références internes, y compris sur les lignes déjà enregistrées', () => {
+    expect(readableReason('Texte corrigé par une personne non déléguée : nouvelle validation nécessaire (RÈG-07)')).toBe('Texte corrigé par une personne non déléguée : nouvelle validation nécessaire');
+    expect(readableReason('Replanifié faute de validation : mardi à 12:00 → mercredi à 12:00 (RÈG-08)')).toBe('Replanifié faute de validation : mardi à 12:00 → mercredi à 12:00');
+    expect(readableReason('Compte LinkedIn déconnecté (LNK-05)')).toBe('Compte LinkedIn déconnecté');
+    expect(readableReason(null)).toBeNull();
+  });
+
+  it('traduit les clés de refus et d’abandon', () => {
+    expect(readableReason('deja_traite')).toBe('Sujet déjà traité récemment');
+    expect(readableReason('compte_deconnecte : Personne retirée de l’espace')).toBe('Compte LinkedIn déconnecté : Personne retirée de l’espace');
+    expect(readableReason('autre : Trop commercial')).toBe('Trop commercial');
+  });
+
+  it('laisse un texte libre intact', () => {
+    expect(readableReason('Citer le salon (mars 2027)')).toBe('Citer le salon (mars 2027)');
+  });
+});
+
+describe('le titulaire reprend une décision avant le départ (W2-01)', () => {
+  it('son refus et sa demande de modification s’appliquent à un post validé, en file ou en erreur', () => {
+    for (const status of ['valide', 'en_publication', 'erreur'] as const) {
+      expect(applyPostCommand(post(status), { type: 'overrideRefuse', reason: 'sujet_sensible' }, holder, at)).toMatchObject({
+        ok: true,
+        status: 'refuse',
+        decision: { decidedBy: 'jp', asDelegate: false, note: 'sujet_sensible' },
+      });
+      expect(applyPostCommand(post(status), { type: 'overrideRequestChanges', note: ' Retirer le chiffre ' }, holder, at)).toMatchObject({ ok: true, status: 'modif', decision: { note: 'Retirer le chiffre' } });
+    }
+  });
+
+  it('jamais après le départ, et jamais sans motif', () => {
+    for (const status of ['publie', 'remplace', 'abandonne', 'a_valider'] as const) {
+      expect(applyPostCommand(post(status), { type: 'overrideRefuse', reason: 'sujet_sensible' }, holder, at)).toEqual({ ok: false, error: 'transition_not_allowed' });
+    }
+    expect(applyPostCommand(post('valide'), { type: 'overrideRequestChanges', note: ' ' }, holder, at)).toEqual({ ok: false, error: 'note_required' });
+    expect(applyPostCommand(post('valide'), { type: 'overrideRefuse', reason: 'autre' }, holder, at)).toEqual({ ok: false, error: 'details_required' });
+  });
+
+  it('seul le titulaire, ou la personne qui a validé, peut revenir sur la validation', () => {
+    expect(mayOverrideValidation('holder', 'jp', 'alice')).toBe(true);
+    expect(mayOverrideValidation('holder', 'jp', null)).toBe(true);
+    expect(mayOverrideValidation('delegate', 'alice', 'alice')).toBe(true);
+    expect(mayOverrideValidation('delegate', 'alice', 'jp')).toBe(false);
+    expect(mayOverrideValidation('delegate', 'alice', null)).toBe(false);
+    expect(mayOverrideValidation('none', 'alexis', 'alexis')).toBe(false);
+  });
+});
+
+describe('relances réservées au système', () => {
+  it('une personne ne peut ni réarmer ni annuler une relance par ces commandes', () => {
+    for (const command of [SAMPLE_COMMANDS.requireRevalidation, SAMPLE_COMMANDS.requeue, SAMPLE_COMMANDS.stopRetry]) {
+      expect(applyPostCommand(post('en_publication'), command, holder, at)).toEqual({ ok: false, error: 'actor_not_allowed' });
+      expect(applyPostCommand(post('erreur'), command, admin, at)).toEqual({ ok: false, error: 'actor_not_allowed' });
+    }
+  });
+
+  it('un texte à compléter ne reprend pas sa place dans la file', () => {
+    expect(applyPostCommand(post('erreur', true), SAMPLE_COMMANDS.requeue, system, at)).toEqual({ ok: false, error: 'blocking_markers' });
   });
 });
 
@@ -239,8 +311,24 @@ describe('correction du texte (RÈG-07, VAL-08)', () => {
     expect(onTextEdited(post('erreur'), delegate, at)).toEqual({ allowed: true, statusChange: null });
   });
 
+  it('un marqueur ajouté à un post validé le renvoie en validation, même par le titulaire (A2-12)', () => {
+    for (const actor of [holder, delegate, editor]) {
+      expect(onTextEdited(post('valide'), actor, at, true)).toMatchObject({
+        allowed: true,
+        statusChange: { from: 'valide', to: 'a_valider', reason: expect.stringContaining('Marqueur') },
+      });
+    }
+    expect(onTextEdited(post('valide'), holder, at, false)).toEqual({ allowed: true, statusChange: null });
+  });
+
   it('ne change rien au statut quand le post n’était pas encore validé', () => {
     expect(onTextEdited(post('a_valider'), editor, at)).toEqual({ allowed: true, statusChange: null });
+  });
+
+  it('un post « à modifier » corrigé à la main redevient à valider, quelle que soit la personne', () => {
+    for (const actor of [holder, delegate, editor, admin]) {
+      expect(onTextEdited(post('modif'), actor, at)).toMatchObject({ allowed: true, statusChange: { from: 'modif', to: 'a_valider', actor } });
+    }
   });
 
   it('interdit toute correction une fois l’envoi commencé ou le post sorti du circuit', () => {

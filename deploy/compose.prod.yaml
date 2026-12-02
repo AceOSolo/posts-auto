@@ -2,16 +2,28 @@
 #   cd deploy && cp .env.production.example .env && (compléter) && docker compose -f compose.prod.yaml up -d
 name: rostra
 
+# Journaux bornés (50 Mo par service) : un disque plein arrêterait PostgreSQL.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-app: &app
   image: ${IMAGE:-ghcr.io/aceosolo/posts-auto:latest}
   build:
     context: ..
   env_file: .env
   environment:
-    DATABASE_URL: postgres://${POSTGRES_USER:-rostra}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}@postgres:5432/${POSTGRES_DB:-rostra}
+    # Compte sans privilège : il ne peut que basculer sur les rôles app_web et app_worker.
+    DATABASE_URL: postgres://${APP_DB_USER:-rostra_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD manquant}@postgres:5432/${POSTGRES_DB:-rostra}
     MEDIA_ROOT: /data/media
+    # Le mot de passe d'administration de la base ne doit pas être visible de l'application.
+    POSTGRES_PASSWORD: ""
+    APP_DB_PASSWORD: ""
   volumes:
     - media:/data/media
+  logging: *logging
   restart: unless-stopped
   depends_on:
     migrate:
@@ -31,13 +43,20 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+    logging: *logging
     restart: unless-stopped
     # Pas de port publié : la base n'est joignable que par les services ci-dessous.
 
-  # Migrations appliquées avant le démarrage du web et des tâches de fond.
+  # Migrations appliquées avant le démarrage du web et des tâches de fond, avec le compte
+  # d'administration ; crée ou met à jour le compte de connexion de l'application.
   migrate:
     <<: *app
     command: ["migrate"]
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-rostra}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD manquant}@postgres:5432/${POSTGRES_DB:-rostra}
+      APP_DB_USER: ${APP_DB_USER:-rostra_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD manquant}
+      MEDIA_ROOT: /data/media
     restart: "no"
     depends_on:
       postgres:
@@ -50,6 +69,8 @@ services:
   worker:
     <<: *app
     command: ["worker"]
+    # Laisse finir un envoi en cours lors d'une mise à jour.
+    stop_grace_period: 120s
     healthcheck:
       disable: true
 
@@ -68,10 +89,11 @@ services:
       - caddy-config:/config
     depends_on:
       - web
+    logging: *logging
     restart: unless-stopped
 
-  # Sauvegarde chaque nuit : base (pg_dump) et médias, 14 jours gardés sur le serveur ;
-  # copie hors du serveur : voir docs/deploiement.md (indispensable).
+  # Sauvegarde chaque nuit : base (pg_dump, 14 jours gardés) et copie miroir des médias ;
+  # surveille le disque. Copie hors du serveur : voir docs/deploiement.md (indispensable).
   backup:
     image: postgres:16-alpine
     environment:
@@ -89,6 +111,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    logging: *logging
     restart: unless-stopped
 
 volumes:

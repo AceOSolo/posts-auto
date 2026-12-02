@@ -74,6 +74,29 @@ describe('OAuth LinkedIn (LNK-01)', () => {
   });
 });
 
+describe('classement des erreurs de jeton (A7-10)', () => {
+  it.each([
+    [400, 'auth'],
+    [401, 'auth'],
+    [429, 'rate_limit'],
+    [500, 'server'],
+    [503, 'server'],
+  ] as const)('renouvellement : HTTP %i → %s', async (status, kind) => {
+    const { oauth } = client(() => Response.json({ error: 'x' }, { status }));
+    await expect(oauth.refresh('RT', NOW)).rejects.toMatchObject({ kind, status });
+  });
+
+  it('une coupure réseau est une erreur LinkedIn passagère, au renouvellement comme au contrôle', async () => {
+    const failing = new LinkedInOAuthClient({ ...config, fetch: (async () => Promise.reject(new TypeError('fetch failed'))) as unknown as typeof fetch });
+    await expect(failing.refresh('RT', NOW)).rejects.toMatchObject({ kind: 'network' });
+    await expect(failing.memberProfile('AT')).rejects.toMatchObject({ kind: 'network' });
+  });
+
+  it('une panne au contrôle du profil n’est pas un refus du jeton', async () => {
+    await expect(client(() => new Response(null, { status: 503 })).oauth.memberProfile('AT')).rejects.toMatchObject({ kind: 'server', status: 503 });
+  });
+});
+
 describe('OAuth simulé (développement)', () => {
   it('passe par l’écran simulé et fournit un jeton, une identité et une photo', async () => {
     const fake = new FakeLinkedInOAuth('http://localhost:3000/comptes/connecter/retour');

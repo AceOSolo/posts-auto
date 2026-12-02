@@ -1,3 +1,4 @@
+import { frenchDateTime } from '@posts-auto/core';
 import { NotFoundError, getGenerationRun } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
@@ -10,7 +11,7 @@ export const metadata: Metadata = { title: 'Rapport de rédaction' };
 export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const dateTime = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
+const dateTime = frenchDateTime({ weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
 const ORIGINS: Record<string, string> = {
   planning: 'Planning',
   event: 'Événement',
@@ -62,10 +63,14 @@ export default async function GenerationReportPage({ params }: { params: Promise
       </p>
       <h1>Rapport de rédaction</h1>
       <p className="muted">
-        {dateTime.format(run.startedAt)} · semaines du {run.weeks.map(mondayLabel).join(' et du ')} · modèle {run.model ?? 'inconnu'}, consignes{' '}
-        {run.promptVersion ?? '?'}
+        {dateTime.format(run.startedAt)} · semaines du {run.weeks.map(mondayLabel).join(' et du ')}
       </p>
-      {run.error && <p className="flash error">Rédaction interrompue : {run.error}</p>}
+      {run.status === 'failed' && (
+        <p className="flash error">
+          Cette rédaction n’a pas abouti. Vos sujets sont conservés. <Link href={`/planning/${workspaceId}/redactions`}>Voir où elle en est</Link>
+        </p>
+      )}
+      {run.emptyReason && <p className="hint">{run.emptyReason}</p>}
 
       {toCheck.length > 0 && (
         <section aria-labelledby="a-verifier">

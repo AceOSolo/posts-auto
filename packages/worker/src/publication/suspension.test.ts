@@ -69,6 +69,15 @@ describe('suspension de l’éditeur', () => {
     await suspendOrganization(db, admin, s.orgId, 'Contrôle en cours', NOON);
     expect(await dueWorkspaces(db, NOON)).not.toContain(s.workspaceId);
   });
+
+  it('W2-14 : essai terminé, plus de passage de rédaction ni d’e-mail « sans nouveau post »', async () => {
+    const s = await connected();
+    await asSystem(db, (trx) => trx.updateTable('workspaces').set({ generation_requested_at: NOON }).where('id', '=', s.workspaceId).execute());
+    await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: new Date(NOON.getTime() + 86_400_000) }).where('id', '=', s.orgId).execute());
+    expect(await dueWorkspaces(db, NOON)).toContain(s.workspaceId);
+    await asSystem(db, (trx) => trx.updateTable('organizations').set({ trial_ends_at: new Date(NOON.getTime() - 86_400_000) }).where('id', '=', s.orgId).execute());
+    expect(await dueWorkspaces(db, NOON)).not.toContain(s.workspaceId);
+  });
 });
 
 describe('impayé', () => {

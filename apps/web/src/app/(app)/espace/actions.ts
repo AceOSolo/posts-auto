@@ -2,9 +2,10 @@
 
 import {
   changeMemberRole,
+  firstSubmission,
   ForbiddenError,
   grantSupportAccess,
-  invitationMail,
+  invitationTarget,
   inviteMember,
   MEMBER_ROLES,
   type MemberRole,
@@ -12,17 +13,22 @@ import {
   RefusedError,
   removeMember,
   removeTeamChat,
-  requestLoginLink,
   revokeSupportAccess,
   setAccountPaused,
+  askHolderToReconnect,
+  getTeamChat,
+  isManagedByAgency,
   setDelegates,
   setTeamChat,
+  SUBMIT_TOKEN_FIELD,
+  submissionToken,
   testTeamChat,
 } from '@posts-auto/services';
 import { asUser } from '@posts-auto/db';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
-import { appUrl, database, mailer, tokenCipher } from '../../../server/context.ts';
+import { database, tokenCipher } from '../../../server/context.ts';
+import { sendInvitation } from '../../../server/invitations.ts';
 import { requireUserId } from '../../../server/session.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -57,23 +63,27 @@ export async function inviteAction(workspaceId: string, formData: FormData): Pro
       database(),
       userId,
       workspaceId,
-      { email: String(formData.get('email') ?? ''), fullName: String(formData.get('nom') ?? ''), role: role(formData.get('role')) },
+      { email: String(formData.get('email') ?? ''), fullName: String(formData.get('nom') ?? ''), role: role(formData.get('role')), submission: submissionToken(formData.get(SUBMIT_TOKEN_FIELD)) },
       now,
     );
-    const context = await asUser(database(), userId, async (trx) => ({
-      workspace: await trx.selectFrom('workspaces').select('name').where('id', '=', workspaceId).executeTakeFirstOrThrow(),
-      inviter: await trx.selectFrom('users').select('full_name').where('id', '=', userId).executeTakeFirst(),
-    }));
-    const link = await requestLoginLink(database(), invited.email, now);
-    if (link.kind === 'send') {
-      const url = `${appUrl()}/connexion/lien?jeton=${encodeURIComponent(link.token)}`;
-      await mailer().send({
-        to: { email: invited.email },
-        ...invitationMail({ appUrl: appUrl(), recipientName: null }, url, context.workspace.name, context.inviter?.full_name ?? null),
-        tag: 'invitation',
-      });
+    // X2-08 : même envoi reçu deux fois, un seul e-mail et le même message de réussite.
+    if (!invited.repeated) {
+      const member = await asUser(database(), userId, (trx) => trx.selectFrom('workspace_members').select('role').where('workspace_id', '=', workspaceId).where('user_id', '=', invited.userId).executeTakeFirst());
+      await sendInvitation(userId, workspaceId, invited.email, member?.role ?? null, now);
     }
     return invited.alreadyMember ? 'deja-membre' : 'invite';
+  });
+}
+
+/** Renvoie l'invitation d'une personne qui ne s'est pas encore connectée. */
+export async function resendInvitationAction(workspaceId: string, memberId: string, formData: FormData): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    if (!UUID.test(memberId)) throw new NotFoundError('Membre');
+    const target = await invitationTarget(database(), userId, workspaceId, memberId);
+    if (await firstSubmission(database(), userId, 'invitation-renvoi', submissionToken(formData.get(SUBMIT_TOKEN_FIELD)), { workspaceId, memberId }, now)) {
+      await sendInvitation(userId, workspaceId, target.email, target.role, now);
+    }
+    return 'invitation-renvoyee';
   });
 }
 
@@ -88,8 +98,8 @@ export async function changeRoleAction(workspaceId: string, memberId: string, fo
 export async function removeMemberAction(workspaceId: string, memberId: string): Promise<void> {
   await run(workspaceId, async (userId, now) => {
     if (!UUID.test(memberId)) throw new NotFoundError('Membre');
-    await removeMember(database(), userId, workspaceId, memberId, now);
-    return 'membre-retire';
+    const removal = await removeMember(database(), userId, workspaceId, memberId, now);
+    return removal.disconnected > 0 ? 'membre-retire-profil' : 'membre-retire';
   });
 }
 
@@ -107,7 +117,17 @@ export async function pauseAction(workspaceId: string, accountId: string, formDa
   await run(workspaceId, async (userId, now) => {
     if (!UUID.test(accountId)) throw new NotFoundError('Compte');
     const status = await setAccountPaused(database(), userId, accountId, formData.get('pause') === 'oui', now);
-    return status === 'paused' ? 'compte-en-pause' : status === 'connected' ? 'compte-repris' : 'compte-repris-expire';
+    if (status === 'paused') return (await isManagedByAgency(database(), userId, workspaceId)) ? 'compte-en-pause-client' : 'compte-en-pause';
+    return status === 'connected' ? 'compte-repris' : 'compte-repris-expire';
+  }, '', '/comptes');
+}
+
+/** Compte d'un collègue à reconnecter : seul le titulaire peut le faire, on le lui demande. */
+export async function askReconnectAction(workspaceId: string, accountId: string): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    if (!UUID.test(accountId)) throw new NotFoundError('Compte');
+    await askHolderToReconnect(database(), userId, accountId, now);
+    return 'reconnexion-demandee';
   }, '', '/comptes');
 }
 
@@ -127,11 +147,15 @@ export async function revokeSupportAction(workspaceId: string, grantId: string):
   }, INTEGRATIONS);
 }
 
-/** Messagerie d'équipe : relie un canal Slack ou Teams, ou change les événements annoncés. */
+/**
+ * Messagerie d'équipe : réglages d'un canal déjà relié. Aucun nouveau canal ne se crée ici,
+ * car cela demanderait au client de fabriquer un webhook.
+ */
 export async function saveTeamChatAction(workspaceId: string, formData: FormData): Promise<void> {
   await run(workspaceId, async (userId, now) => {
     const cipher = tokenCipher();
     if (cipher === null) return 'chiffrement-non-configure';
+    if ((await getTeamChat(database(), userId, workspaceId)) === null) return 'messagerie_absente';
     await setTeamChat(
       database(),
       cipher,

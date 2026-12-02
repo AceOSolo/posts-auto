@@ -8,6 +8,7 @@ import { type CanvaApi, type CanvaFieldMap, galleryTemplates, guessCanvaFieldMap
 import { canManageContent, workspaceRole } from '../access.ts';
 import type { TokenCrypto } from '../accounts/pages.ts';
 import { audit } from '../audit.ts';
+import { hasPlanFeature, requirePlanFeature } from '../billing/entitlements.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { loadBranding } from './branding.ts';
 
@@ -27,6 +28,7 @@ export async function confirmCanvaConnection(
   now: Date,
 ): Promise<void> {
   await requireManager(db, userId, workspaceId);
+  await asSystem(db, (trx) => requirePlanFeature(trx, userId, workspaceId, 'canva', now));
   const tokens = await api.exchangeCode(input, now);
   await asSystem(db, async (trx) => {
     const values = {
@@ -53,8 +55,9 @@ export async function disconnectCanva(db: Database, userId: string, workspaceId:
   await asUser(db, userId, (trx) => audit(trx, { workspaceId, actorUserId: userId, action: 'canva.deconnecte', entity: 'workspace', entityId: workspaceId, details: {}, at: now }));
 }
 
-/** Jeton d'accès valable (renouvelé à 5 minutes de l'échéance) ; null sans connexion. */
+/** Jeton d'accès valable (renouvelé à 5 minutes de l'échéance) ; null sans connexion ou si la formule ne comprend pas Canva. */
 export async function canvaAccessToken(trx: Tx, api: CanvaApi, cipher: TokenCrypto, workspaceId: string, now: Date): Promise<string | null> {
+  if (!(await hasPlanFeature(trx, workspaceId, 'canva', now))) return null;
   const row = await trx.selectFrom('canva_connections').selectAll().where('workspace_id', '=', workspaceId).forUpdate().executeTakeFirst();
   if (row === undefined) return null;
   if (row.expires_at.getTime() - now.getTime() > 5 * 60_000) return cipher.decrypt(row.access_token_enc, `canva:${workspaceId}`);

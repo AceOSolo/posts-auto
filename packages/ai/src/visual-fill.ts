@@ -6,6 +6,7 @@
  * Le post est une donnée (GEN-13). La consigne de « refaire le visuel » (VIS-13) vient d'un
  * membre de l'espace : elle est suivie, dans le respect des règles absolues.
  */
+import { findBlockingMarkers } from '@posts-auto/core';
 import { z } from 'zod';
 import { asDocument, detectInjection } from './injection.ts';
 import type { TextModel } from './model.ts';
@@ -54,8 +55,9 @@ export interface VisualFill {
 
 /** Coupe au dernier mot entier qui tient (sans « … » : le rendu signalera un texte trop long). */
 function fit(text: string, max: number): string {
-  const clean = text
-    .replace(/\[(À|A) (COMPLÉTER|COMPLETER|VÉRIFIER|VERIFIER)[^\]]*\]/gi, '')
+  // Un passage à compléter ne va jamais dans le visuel, quelle que soit la façon dont il est écrit.
+  const withoutMarkers = findBlockingMarkers(text).reduceRight((rest, marker) => rest.slice(0, marker.start) + rest.slice(marker.end), text);
+  const clean = withoutMarkers
     .replace(/(^|\s)[#@][\p{L}\p{N}_]+/gu, '$1')
     .replace(/\s+/g, ' ')
     .trim()

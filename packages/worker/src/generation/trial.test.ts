@@ -19,7 +19,7 @@ const counted = async () =>
 
 beforeAll(async () => {
   db = await openTestDatabase();
-  const request = await requestSignup(db, { email: 'essai@exemple.fr', fullName: 'Essai', orgName: 'Essai SARL', orgKind: 'entreprise' }, RUN);
+  const request = await requestSignup(db, { termsAccepted: true, email: 'essai@exemple.fr', fullName: 'Essai', orgName: 'Essai SARL', orgKind: 'entreprise' }, RUN);
   if (request.kind !== 'confirm') throw new Error(request.kind);
   const outcome = await confirmSignup(db, request.token, RUN);
   if (!outcome.ok) throw new Error('inscription');

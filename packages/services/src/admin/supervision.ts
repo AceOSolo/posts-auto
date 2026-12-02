@@ -17,6 +17,8 @@ export interface Supervision {
   readonly accounts: { readonly expiring: number; readonly expired: number; readonly revoked: number; readonly paused: number };
   readonly expiredAccounts: readonly { readonly orgName: string; readonly workspaceName: string; readonly accountName: string; readonly status: string; readonly since: Date }[];
   readonly aiCosts: readonly { readonly provider: string; readonly kind: string; readonly calls: number; readonly units: number; readonly costEurThisMonth: number; readonly costEurLastMonth: number }[];
+  /** Plafond de dépenses atteint ou clé refusée : tâches d'IA en attente. */
+  readonly aiHold: { readonly reason: 'quota' | 'auth'; readonly detail: string; readonly since: Date; readonly until: Date } | null;
 }
 
 export async function supervision(db: Database, adminId: string, now: Date): Promise<Supervision> {
@@ -60,8 +62,10 @@ export async function supervision(db: Database, adminId: string, now: Date): Pro
       .where('status', 'in', ['new', 'in_progress'])
       .executeTakeFirstOrThrow();
     const visuals = await trx
-      .selectFrom('visual_tasks')
-      .select([sql<number>`(count(*) filter (where failed_at is null))::int`.as('waiting'), sql<number>`(count(*) filter (where failed_at is not null))::int`.as('failed')])
+      .selectFrom('visual_tasks as t')
+      .innerJoin('posts as p', 'p.id', 't.post_id')
+      // La demande d'un post refusé ou sorti du circuit reste ouverte, mais n'attend pas le worker.
+      .select([sql<number>`(count(*) filter (where t.failed_at is null and p.status in ('brouillon', 'a_valider', 'modif', 'valide')))::int`.as('waiting'), sql<number>`(count(*) filter (where t.failed_at is not null))::int`.as('failed')])
       .executeTakeFirstOrThrow();
     const pub = await trx
       .selectFrom('posts')
@@ -114,7 +118,9 @@ export async function supervision(db: Database, adminId: string, now: Date): Pro
       .orderBy('kind')
       .execute();
     const round = (n: number) => Math.round(n * 100) / 100;
+    const hold = await trx.selectFrom('ai_service_hold').select(['reason', 'detail', 'since', 'until']).where('until', '>', now).executeTakeFirst();
     return {
+      aiHold: hold === undefined ? null : { reason: hold.reason as 'quota' | 'auth', detail: hold.detail, since: hold.since, until: hold.until },
       generation: { running: gen.running, oldestRunningAt: gen.oldest, doneLast24h: gen.done, failedLast7d: gen.failed },
       recentFailures: [
         ...failedRuns.map((r) => ({ at: r.at, orgName: r.org, workspaceName: r.ws, what: `rédaction (${r.kind})`, error: r.error ?? '' })),

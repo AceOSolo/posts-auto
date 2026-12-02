@@ -1,7 +1,6 @@
-import type { Metadata } from 'next';
-import { LegalPage } from '../legal.tsx';
+import { LegalPage, legalMetadata } from '../legal.tsx';
 
-export const metadata: Metadata = { title: 'Cookies', robots: { index: true, follow: true } };
+export const generateMetadata = () => legalMetadata('Cookies', 'Les cookies strictement nécessaires déposés par le service Rostra, leur rôle et leur durée.', '/cookies');
 
 /**
  * SIT-04, SIT-05 : le site et le service ne déposent que des cookies strictement nécessaires,
@@ -9,7 +8,7 @@ export const metadata: Metadata = { title: 'Cookies', robots: { index: true, fol
  */
 export default function CookiesPage() {
   return (
-    <LegalPage title="Cookies" updated="20 novembre 2026">
+    <LegalPage title="Cookies" updated="23 novembre 2026">
       <p>
         Le site vitrine ne dépose aucun cookie. Le service ne dépose que des cookies strictement nécessaires à son fonctionnement, exemptés de consentement : aucun bandeau ne vous est donc
         présenté, et aucun cookie publicitaire ou de mesure d’audience n’est utilisé.
@@ -37,6 +36,21 @@ export default function CookiesPage() {
             <th scope="row">codes-secours</th>
             <td>Afficher une seule fois les codes de secours de la double authentification</td>
             <td>10 minutes</td>
+          </tr>
+          <tr>
+            <th scope="row">canva_oauth</th>
+            <td>Protéger une connexion à Canva en cours</td>
+            <td>10 minutes</td>
+          </tr>
+          <tr>
+            <th scope="row">rostra_demarrage</th>
+            <td>Retrouver l’étape du démarrage guidé en cours</td>
+            <td>24 heures</td>
+          </tr>
+          <tr>
+            <th scope="row">rostra_espace</th>
+            <td>Rouvrir l’application sur le dernier espace utilisé</td>
+            <td>1 an</td>
           </tr>
         </tbody>
       </table>

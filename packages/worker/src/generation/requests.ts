@@ -7,20 +7,29 @@
  *
  * Une demande est prise avec un bail : une passe interrompue est reprise quand il expire.
  * Les posts déjà rédigés pour une demande ne sont pas refaits (reprise après échec partiel).
+ * Après un échec, nouvel essai à intervalles croissants ; si tous échouent, la personne lit
+ * un message clair et dispose de « Réessayer ». Pendant une suspension de l'IA, la demande
+ * attend sans consommer d'essai.
  */
-import { ModelError, PROMPT_VERSION, renderBrief, writePost } from '@posts-auto/ai';
+import { ModelError, PROMPT_VERSION, extractLinks, renderBrief, writePost } from '@posts-auto/ai';
 import { addMinutes, firstFreeSlot, isSlotFree } from '@posts-auto/core';
 import { asSystem, weekStartOf } from '@posts-auto/db';
 import { allowanceForWorkspace, currentEditorialLine, offerItems, workspaceNotSuspended } from '@posts-auto/services';
 import { notify } from '../notifications/recipients.ts';
 import { storeVisual } from '../visuals/prepare.ts';
 import { openVisualSession, photoPlan, tryPrepareVisual } from '../visuals/session.ts';
+import { activeAiHold } from './ai-guard.ts';
+import { BoundedDispatcher, runGrouped } from './dispatcher.ts';
 import { loadAccounts, loadOccupied, loadOtherPosts, loadSettings } from './load.ts';
 import { accountContext, insertGeneratedPost, recordUsage, slotLabel } from './store.ts';
 import type { GenerationDeps } from './weekly.ts';
 
 export const REQUEST_LEASE_MINUTES = 30;
-export const REQUEST_MAX_ATTEMPTS = 3;
+export const REQUEST_MAX_ATTEMPTS = 5;
+/** Délais avant les essais suivants : une panne de quelques heures ne perd pas la demande. */
+export const REQUEST_RETRY_MINUTES = [2, 10, 30, 120] as const;
+/** Demandes de clients différents traitées de front. */
+export const REQUEST_CONCURRENCY = 3;
 /** Le post laisse au moins une heure au titulaire pour valider. */
 export const REQUEST_LEAD_MINUTES = 60;
 /** Délai minimal d'un créneau choisi (RÈG-04). */
@@ -34,40 +43,76 @@ export interface RequestTickReport {
   readonly retrying: readonly string[];
 }
 
-export async function runRequestTick(deps: GenerationDeps): Promise<RequestTickReport> {
-  const { db } = deps;
-  const clock = deps.clock ?? (() => new Date());
-  const now = clock();
+interface ClaimedRequest {
+  readonly id: string;
+  readonly workspaceId: string;
+}
 
-  const claimed = await asSystem(db, async (trx) => {
-    const rows = await trx
+/** Prend des demandes sous bail : jamais pendant une suspension de l'IA ni avant leur prochain essai. */
+async function claimRequests(deps: GenerationDeps, now: Date, limit: number, options: { readonly busyWorkspaces?: ReadonlySet<string>; readonly onePerWorkspace?: boolean } = {}): Promise<ClaimedRequest[]> {
+  if ((await activeAiHold(deps.db, now)) !== null) return [];
+  return asSystem(deps.db, async (trx) => {
+    let query = trx
       .selectFrom('post_requests')
-      .select(['id'])
+      .select(['id', 'workspace_id'])
       .where((eb) => eb.or([eb('status', '=', 'new'), eb.and([eb('status', '=', 'in_progress'), eb('lease_until', '<', now)])]))
+      .where((eb) => eb.or([eb('retry_at', 'is', null), eb('retry_at', '<=', now)]))
       // Suspension de l'éditeur : les demandes attendent la réactivation, sans être perdues.
       .where(workspaceNotSuspended('post_requests.workspace_id'))
       .orderBy('created_at')
-      .limit(BATCH)
+      .limit(options.onePerWorkspace ? limit * BATCH : limit)
       .forUpdate()
-      .skipLocked()
-      .execute();
-    const ids = rows.map((r) => r.id);
+      .skipLocked();
+    if (options.busyWorkspaces !== undefined && options.busyWorkspaces.size > 0) query = query.where('workspace_id', 'not in', [...options.busyWorkspaces]);
+    const rows = await query.execute();
+    const seen = new Set<string>();
+    const kept = rows
+      .filter((row) => {
+        if (!options.onePerWorkspace) return true;
+        if (seen.has(row.workspace_id)) return false;
+        seen.add(row.workspace_id);
+        return true;
+      })
+      .slice(0, limit);
+    const ids = kept.map((r) => r.id);
     if (ids.length > 0) {
       await trx
         .updateTable('post_requests')
-        .set((eb) => ({ status: 'in_progress', lease_until: addMinutes(now, REQUEST_LEASE_MINUTES), attempts: eb('attempts', '+', 1) }))
+        .set((eb) => ({ status: 'in_progress', lease_until: addMinutes(now, REQUEST_LEASE_MINUTES), retry_at: null, attempts: eb('attempts', '+', 1) }))
         .where('id', 'in', ids)
         .execute();
     }
-    return ids;
+    return kept.map((r) => ({ id: r.id, workspaceId: r.workspace_id }));
   });
+}
 
+export async function runRequestTick(deps: GenerationDeps): Promise<RequestTickReport> {
+  const clock = deps.clock ?? (() => new Date());
+  const claimed = await claimRequests(deps, clock(), BATCH);
   const report = { done: [] as string[], impossible: [] as string[], retrying: [] as string[] };
-  for (const requestId of claimed) {
-    const outcome = await processRequest(deps, requestId, clock);
-    report[outcome].push(requestId);
-  }
+  // Deux demandes d'un même espace se suivent (créneaux) ; des clients différents avancent de front.
+  const byWorkspace = new Map<string, ClaimedRequest[]>();
+  for (const request of claimed) byWorkspace.set(request.workspaceId, [...(byWorkspace.get(request.workspaceId) ?? []), request]);
+  await runGrouped([...byWorkspace.values()], REQUEST_CONCURRENCY, async (request) => {
+    report[await processRequest(deps, request.id, clock)].push(request.id);
+  });
   return report;
+}
+
+/** Lanceur de la tâche « demandes » : une passe courte, qui n'attend pas la fin des rédactions. */
+export function requestDispatcher(deps: GenerationDeps, onError?: (requestId: string, error: unknown) => void): BoundedDispatcher<Outcome> {
+  const clock = deps.clock ?? (() => new Date());
+  const workspaceOf = new Map<string, string>();
+  return new BoundedDispatcher<Outcome>({
+    limit: REQUEST_CONCURRENCY,
+    claim: async (free, running) => {
+      for (const id of workspaceOf.keys()) if (!running.has(id)) workspaceOf.delete(id);
+      const claimed = await claimRequests(deps, clock(), free, { busyWorkspaces: new Set(workspaceOf.values()), onePerWorkspace: true });
+      for (const request of claimed) workspaceOf.set(request.id, request.workspaceId);
+      return claimed.map((request) => ({ key: request.id, run: () => processRequest(deps, request.id, clock) }));
+    },
+    ...(onError !== undefined && { onError }),
+  });
 }
 
 type Outcome = 'done' | 'impossible' | 'retrying';
@@ -135,7 +180,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
       const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
       if (allowance.posts.remaining === 0) {
         trialBlocked = true;
-        followups.push(`${account.profile.displayName ?? 'Compte'} : ${allowance.reason ?? allowance.limitReason}`);
+        followups.push(`${account.profile.displayName ?? 'Compte'} : ${allowance.memberReason}`);
         continue;
       }
       // Créneau : celui souhaité s'il est libre, sinon le prochain créneau libre (IDE-06).
@@ -174,6 +219,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
         bannedPhrases: editorial.bannedPhrases,
         externalContents: [text],
         otherPosts,
+        allowedLinks: [...request.links, ...extractLinks(text)],
       });
       const visual =
         visuals === null
@@ -200,6 +246,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
             body: outcome.body,
             summary: subject,
             reason: `Rédigé par l’IA (demande de ${author})`,
+            needsHumanReview: outcome.report.suspiciousInstructions.length > 0,
           },
           clock(),
         );
@@ -226,8 +273,8 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
     await asSystem(db, (trx) =>
       trx.updateTable('generation_runs').set({ status: 'done', finished_at: clock(), lease_until: null, report: JSON.stringify({ requestId, posts: reportPosts }) }).where('id', '=', run.id).execute(),
     );
-    // Rien n'a pu être rédigé à cause de l'essai : la demande ne peut pas aboutir pour l'instant.
-    if (trialBlocked && reportPosts.length === 0) {
+    // Rien n'a pu être rédigé (essai, quota, aucun créneau) : la demande ne se dit pas « traitée ».
+    if ((trialBlocked || request.existing.length === 0) && reportPosts.length === 0) {
       await finish('impossible', followups.join(' '), null);
       return 'impossible';
     }
@@ -236,12 +283,33 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     await asSystem(db, (trx) => trx.updateTable('generation_runs').set({ status: 'failed', finished_at: clock(), lease_until: null, error: message, report: JSON.stringify({ requestId, posts: reportPosts }) }).where('id', '=', run.id).execute());
-    const retryable = error instanceof ModelError ? error.retryable : true;
-    if (retryable && request.attempts < REQUEST_MAX_ATTEMPTS) {
-      await asSystem(db, (trx) => trx.updateTable('post_requests').set({ status: 'new', lease_until: null, last_error: message }).where('id', '=', requestId).execute());
+    // Suspension de l'IA : la demande attend sa levée, sans consommer d'essai.
+    if (error instanceof ModelError && error.suspendsTasks) {
+      await asSystem(db, (trx) =>
+        trx
+          .updateTable('post_requests')
+          .set((eb) => ({ status: 'new', lease_until: null, last_error: message, attempts: eb('attempts', '-', 1) }))
+          .where('id', '=', requestId)
+          .execute(),
+      );
       return 'retrying';
     }
-    await finish('impossible', `La rédaction n’a pas abouti (${message}). L’équipe de rédaction peut reprendre la demande à la main.`, message);
+    const retryable = error instanceof ModelError ? error.retryable : true;
+    if (retryable && request.attempts < REQUEST_MAX_ATTEMPTS) {
+      const delay = REQUEST_RETRY_MINUTES[request.attempts - 1] ?? (REQUEST_RETRY_MINUTES.at(-1) as number);
+      await asSystem(db, (trx) =>
+        trx
+          .updateTable('post_requests')
+          .set({ status: 'new', lease_until: null, last_error: message, retry_at: addMinutes(clock(), delay), followup: 'L’IA est momentanément indisponible : nouvel essai automatique.' })
+          .where('id', '=', requestId)
+          .execute(),
+      );
+      return 'retrying';
+    }
+    const followup = retryable
+      ? 'La rédaction n’a pas abouti malgré plusieurs essais. Cliquez sur « Réessayer » : rien n’est à ressaisir.'
+      : 'L’IA n’a pas pu traiter cette demande. Reformulez-la, ou cliquez sur « Réessayer ».';
+    await finish('impossible', followup, message);
     return 'impossible';
   }
 }

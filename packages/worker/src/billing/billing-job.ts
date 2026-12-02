@@ -3,13 +3,16 @@
  *
  * 1. quantité facturée = comptes actifs, transmise à Stripe (ajout au prorata) ;
  * 2. relances d'impayé à J+3 et J+7, suspension à J+14 (propriétaires de l'organisation) ;
- * 3. alerte à 80 % et à 100 % du quota du mois (administrateurs et propriétaires) ;
- * 4. suppression des données 90 jours après la suspension, médias compris.
+ * 3. fin d'essai annoncée trois jours avant, la veille et le jour même (propriétaires) ;
+ * 4. alerte à 80 % et à 100 % du quota du mois (administrateurs et propriétaires) ;
+ * 5. effacement des données aux durées publiées (résiliation, essai, impayé) et à la demande,
+ *    avec préavis, médias compris (rgpd/erasure.ts) ; un client qui paie n'est jamais supprimé ;
+ * 6. double authentification : rappels par e-mail avant l'échéance (auth/totp.ts).
  *
  * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueUsageAlerts, purgeExpiredSuspensions, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialReminders, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
@@ -23,6 +26,7 @@ export interface BillingJobDeps {
 export interface BillingJobReport {
   readonly quantities: number;
   readonly dunning: number;
+  readonly trialReminders: number;
   readonly usageAlerts: number;
   readonly purged: readonly string[];
 }
@@ -31,12 +35,22 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
   const now = (deps.clock ?? (() => new Date()))();
   const { db } = deps;
   const quantities = deps.provider === null ? { updated: [] } : await syncSubscriptionQuantities(db, deps.provider, now);
+  // Adresse du client chez Stripe : reprend ce qu'un changement n'a pas pu transmettre.
+  if (deps.provider !== null) await syncBillingEmails(db, deps.provider);
 
   const dunning = await dueDunningNotices(db, now);
   for (const notice of dunning) {
     await asSystem(db, async (trx) => {
       const first = await trx.selectFrom('workspaces').select('id').where('org_id', '=', notice.orgId).orderBy('created_at').executeTakeFirst();
       if (first !== undefined) await notify(trx, notice.ownerIds, first.id, 'impaye', { step: notice.step, workspaceId: first.id }, ['email', 'in_app']);
+    });
+  }
+
+  const trialReminders = await dueTrialReminders(db, now);
+  for (const reminder of trialReminders) {
+    await asSystem(db, async (trx) => {
+      const first = await trx.selectFrom('workspaces').select('id').where('org_id', '=', reminder.orgId).orderBy('created_at').executeTakeFirst();
+      if (first !== undefined) await notify(trx, reminder.ownerIds, first.id, 'fin_essai', { step: reminder.step, endsAt: reminder.endsAt.toISOString(), workspaceId: first.id }, ['email', 'in_app']);
     });
   }
 
@@ -54,8 +68,10 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
     );
   }
 
-  const purged = await purgeExpiredSuspensions(db, now);
-  for (const org of purged) for (const key of org.storageKeys) await deps.media.remove(key).catch(() => undefined);
+  await dueMfaReminders(db, now);
 
-  return { quantities: quantities.updated.length, dunning: dunning.length, usageAlerts: alerts.length, purged: purged.map((p) => p.orgId) };
+  const erasure = await runErasureTick(db, now, deps.provider);
+  for (const key of erasure.storageKeys) await deps.media.remove(key).catch(() => undefined);
+
+  return { quantities: quantities.updated.length, dunning: dunning.length, trialReminders: trialReminders.length, usageAlerts: alerts.length, purged: erasure.purgedOrganizations };
 }

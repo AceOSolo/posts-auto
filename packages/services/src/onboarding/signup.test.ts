@@ -2,7 +2,7 @@ import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { closeTestDatabase, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { consumeLoginLink, resolveSession } from '../auth/auth.ts';
-import { SIGNUPS_PER_IP_PER_HOUR, TRIAL_DAYS, confirmSignup, pendingSignup, requestSignup } from './signup.ts';
+import { SIGNUPS_PER_IP_PER_HOUR, TRIAL_DAYS, confirmSignup, expiredSignup, pendingSignup, renewSignup, requestSignup, workspaceOfUsedSignup } from './signup.ts';
 
 let db: Database;
 const NOW = new Date('2026-11-20T10:00:00Z');
@@ -12,6 +12,7 @@ const input = (email: string, extra: Partial<{ fullName: string; orgName: string
   fullName: 'Camille Martin',
   orgName: 'Prévention Plus',
   orgKind: 'entreprise',
+  termsAccepted: true,
   ...extra,
 });
 const userCount = (email: string) => asSystem(db, (trx) => trx.selectFrom('users').select('id').where('email', '=', email).execute());
@@ -112,6 +113,56 @@ describe('inscription en libre-service (ONB-01, ONB-02, ONB-06)', () => {
     for (let i = 0; i < SIGNUPS_PER_IP_PER_HOUR; i += 1) expect((await requestSignup(db, input(`robot${i}@exemple.fr`), NOW, '198.51.100.9')).kind).toBe('confirm');
     expect(await requestSignup(db, input('robot-suivant@exemple.fr'), NOW, '198.51.100.9')).toEqual({ kind: 'rate_limited' });
     expect((await requestSignup(db, input('robot-suivant@exemple.fr'), later(61), '198.51.100.9')).kind).toBe('confirm');
+  });
+
+  it('double clic sur l’envoi du formulaire : un seul lien, donc un seul e-mail (A1-14)', async () => {
+    const submission = '22222222-2222-4222-8222-222222222222';
+    const results = await Promise.all([requestSignup(db, { ...input('double-clic@exemple.fr'), submission }, NOW), requestSignup(db, { ...input('double-clic@exemple.fr'), submission }, NOW)]);
+    expect(results.map((r) => r.kind).sort()).toEqual(['confirm', 'duplicate']);
+    const rows = await asSystem(db, (trx) => trx.selectFrom('signup_requests').select('email').where('email', '=', 'double-clic@exemple.fr').execute());
+    expect(rows).toHaveLength(1);
+  });
+
+  it('double clic sur « Créer mon espace » : retour au démarrage de cet espace (A1-14)', async () => {
+    const request = await requestSignup(db, input('reprise-clic@exemple.fr'), NOW);
+    if (request.kind !== 'confirm') throw new Error(request.kind);
+    const outcome = await confirmSignup(db, request.token, NOW);
+    if (!outcome.ok) throw new Error('refusé');
+    expect(await confirmSignup(db, request.token, NOW)).toEqual({ ok: false });
+    expect(await workspaceOfUsedSignup(db, request.token, outcome.session.userId)).toBe(outcome.workspaceId);
+    const other = await createUser(db, 'autre-session');
+    expect(await workspaceOfUsedSignup(db, request.token, other)).toBeNull();
+    expect(await workspaceOfUsedSignup(db, 'jeton-inconnu-de-la-base', outcome.session.userId)).toBeNull();
+  });
+
+  it('lien expiré : un nouveau lien sans rien ressaisir, une seule fois (A1-16)', async () => {
+    const request = await requestSignup(db, input('expire@exemple.fr', { orgName: 'Atelier Expiré' }), NOW);
+    if (request.kind !== 'confirm') throw new Error(request.kind);
+    expect(await expiredSignup(db, request.token, later(30))).toBe(false);
+    expect(await expiredSignup(db, request.token, later(61))).toBe(true);
+    const renewed = await renewSignup(db, request.token, later(61));
+    expect(renewed).toMatchObject({ kind: 'confirm', email: 'expire@exemple.fr' });
+    if (renewed.kind !== 'confirm') throw new Error(renewed.kind);
+    expect(await pendingSignup(db, renewed.token, later(62))).toEqual({ email: 'expire@exemple.fr', orgName: 'Atelier Expiré', orgKind: 'entreprise' });
+    expect(await expiredSignup(db, request.token, later(61))).toBe(false);
+    expect((await renewSignup(db, request.token, later(62))).kind).toBe('invalid');
+  });
+
+  it('lien expiré : un jeton inconnu, valide ou trop ancien ne déclenche aucun envoi', async () => {
+    expect((await renewSignup(db, 'jeton-inconnu-de-la-base', NOW)).kind).toBe('invalid');
+    const request = await requestSignup(db, input('encore-valable@exemple.fr'), NOW);
+    if (request.kind !== 'confirm') throw new Error(request.kind);
+    expect((await renewSignup(db, request.token, later(10))).kind).toBe('invalid');
+    expect((await renewSignup(db, request.token, later(60 * 24 * 32))).kind).toBe('invalid');
+  });
+
+  it('lien expiré et limite atteinte : l’ancien lien reste utilisable', async () => {
+    const request = await requestSignup(db, input('limite-expire@exemple.fr'), NOW);
+    if (request.kind !== 'confirm') throw new Error(request.kind);
+    const retry = later(61);
+    for (let i = 0; i < 5; i += 1) expect((await requestSignup(db, input('limite-expire@exemple.fr'), retry)).kind).toBe('confirm');
+    expect((await renewSignup(db, request.token, retry)).kind).toBe('rate_limited');
+    expect(await expiredSignup(db, request.token, retry)).toBe(true);
   });
 
   it('les demandes d’inscription sont fermées à l’application web', async () => {

@@ -14,6 +14,7 @@ import { workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { workspaceDefaults } from '../admin/platform.ts';
+import { onboardingStepsDone } from '../onboarding/onboarding.ts';
 
 export const WORKSPACE_NAME_MAX = 80;
 
@@ -24,6 +25,8 @@ export interface OrgWorkspace {
   readonly members: number;
   readonly pendingValidation: number;
   readonly onboarded: boolean;
+  /** Suppression demandée : date à laquelle l'espace disparaîtra. */
+  readonly deletionDueAt: Date | null;
 }
 
 export interface OrgWorkspaces {
@@ -60,7 +63,7 @@ export async function workspaceLimit(trx: Tx, orgId: string): Promise<number | n
 }
 
 /** Page « Clients » d'une agence (ou « Espaces ») : les espaces de l'organisation, pour son propriétaire. */
-export async function listOrgWorkspaces(db: Database, userId: string, workspaceId: string): Promise<OrgWorkspaces> {
+export async function listOrgWorkspaces(db: Database, userId: string, workspaceId: string, now: Date = new Date()): Promise<OrgWorkspaces> {
   const { orgId, owner } = await ownerOrgOf(db, userId, workspaceId);
   if (!owner) throw new ForbiddenError('manageOrganization');
   return asSystem(db, async (trx) => {
@@ -71,6 +74,7 @@ export async function listOrgWorkspaces(db: Database, userId: string, workspaceI
         'w.id',
         'w.name',
         'w.onboarding_done_at',
+        'w.deletion_due_at',
         sql<number>`(select count(*)::int from social_accounts a where a.workspace_id = w.id and a.status in ('connected', 'expiring', 'expired'))`.as('accounts'),
         sql<number>`(select count(*)::int from workspace_members m where m.workspace_id = w.id)`.as('members'),
         sql<number>`(select count(*)::int from posts p where p.workspace_id = w.id and p.status = 'a_valider')`.as('pending'),
@@ -79,13 +83,19 @@ export async function listOrgWorkspaces(db: Database, userId: string, workspaceI
       .orderBy('w.name')
       .execute();
     const max = await workspaceLimit(trx, orgId);
+    // Démarrage terminé : l'assistant a été fermé, ou ses cinq étapes sont faites.
+    const workspaces: OrgWorkspace[] = [];
+    for (const r of rows) {
+      const onboarded = r.onboarding_done_at !== null || (await onboardingStepsDone(trx, r.id, now));
+      workspaces.push({ id: r.id, name: r.name, accounts: r.accounts, members: r.members, pendingValidation: r.pending, onboarded, deletionDueAt: r.deletion_due_at });
+    }
     return {
       orgId,
       orgName: org.name,
       orgKind: org.kind as 'entreprise' | 'agence',
       maxWorkspaces: max,
       canCreate: max === null || rows.length < max,
-      workspaces: rows.map((r) => ({ id: r.id, name: r.name, accounts: r.accounts, members: r.members, pendingValidation: r.pending, onboarded: r.onboarding_done_at !== null })),
+      workspaces,
     };
   });
 }
@@ -112,16 +122,16 @@ export async function createWorkspace(db: Database, userId: string, fromWorkspac
   return created;
 }
 
-/** Organisations dont la personne est propriétaire, avec leur premier espace (navigation). */
-export async function ownedOrganizations(db: Database, userId: string): Promise<{ readonly orgId: string; readonly kind: 'entreprise' | 'agence'; readonly workspaceId: string }[]> {
+/** Organisations dont la personne est propriétaire, avec leurs espaces (navigation). */
+export async function ownedOrganizations(db: Database, userId: string): Promise<{ readonly orgId: string; readonly kind: 'entreprise' | 'agence'; readonly workspaceId: string; readonly workspaceIds: readonly string[] }[]> {
   return asUser(db, userId, async (trx) => {
     const rows = await trx
       .selectFrom('org_members as o')
       .innerJoin('organizations as g', 'g.id', 'o.org_id')
-      .select(['o.org_id', 'g.kind', sql<string | null>`(select w.id from workspaces w where w.org_id = o.org_id order by w.created_at limit 1)`.as('workspace_id')])
+      .select(['o.org_id', 'g.kind', sql<string[]>`array(select w.id from workspaces w where w.org_id = o.org_id order by w.created_at)`.as('workspace_ids')])
       .where('o.user_id', '=', userId)
       .where('o.role', '=', 'owner')
       .execute();
-    return rows.filter((r) => r.workspace_id !== null).map((r) => ({ orgId: r.org_id, kind: r.kind as 'entreprise' | 'agence', workspaceId: r.workspace_id as string }));
+    return rows.filter((r) => r.workspace_ids.length > 0).map((r) => ({ orgId: r.org_id, kind: r.kind as 'entreprise' | 'agence', workspaceId: r.workspace_ids[0] as string, workspaceIds: r.workspace_ids }));
   });
 }

@@ -74,5 +74,9 @@ export const linkedInFailures = {
     type: 'error',
     error: new LinkedInError({ kind: 'auth', phase: 'image_upload', outcome: 'not_created', status: 401, message: 'EMPTY_ACCESS_TOKEN' }),
   }),
+  rateLimited: (): FakeFailure => ({
+    type: 'error',
+    error: new LinkedInError({ kind: 'rate_limit', phase: 'post_create', outcome: 'not_created', status: 429, message: 'TOO_MANY_REQUESTS' }),
+  }),
   createdThenLost: (): FakeFailure => ({ type: 'created_then_lost' }),
 };

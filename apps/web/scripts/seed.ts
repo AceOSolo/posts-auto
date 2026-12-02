@@ -264,7 +264,8 @@ await asSystem(db, async (trx) => {
   await post(pageSecutop, slot(-1, '12:00'), 'Bienvenue à nos deux nouveaux formateurs ! (post déjà publié)', { status: 'publie' });
   // Meilleurs moments pour publier : posts publiés des semaines passées, avec leurs statistiques
   // à J+7. Ceux du mardi midi marchent nettement mieux que ceux du mercredi matin.
-  const isoToday = ((now.getUTCDay() + 6) % 7) + 1;
+  // Jour de la semaine à Paris, comme `slot` : en UTC, il serait faux juste après minuit.
+  const isoToday = ((new Date(`${localDate(now, calendar)}T12:00:00Z`).getUTCDay() + 6) % 7) + 1;
   const pastDay = (weeksAgo: number, weekday: number) => -7 * weeksAgo + (weekday - isoToday);
   const pastPosts: [number, number, string, string, { impressions: number; reactions: number; comments: number; shares: number }][] = [
     [2, 2, '12:00', 'Trois idées reçues sur le défibrillateur, et ce qu’il faut vraiment savoir.', { impressions: 1450, reactions: 52, comments: 9, shares: 4 }],

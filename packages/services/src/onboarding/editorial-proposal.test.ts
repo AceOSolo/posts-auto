@@ -1,4 +1,4 @@
-import { FakeModel, type ModelCall } from '@posts-auto/ai';
+import { FakeModel, type ModelCall, type TextModel } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createOrganization, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -104,6 +104,70 @@ describe('ligne éditoriale proposée par l’IA (ONB-04)', () => {
 
   it('sans site ni post : rien à proposer', async () => {
     await expect(proposeEditorialLineFor(db, model(), editor, workspaceId, { website: '', posts: [] }, NOW)).rejects.toMatchObject({ code: 'proposition_vide' });
+  });
+
+  it('site illisible et rien d’autre : la vraie cause est dite (A1-05)', async () => {
+    const broken = async () => Promise.reject(new SafeFetchError('injoignable', 'Adresse injoignable.'));
+    await expect(proposeEditorialLineFor(db, model(), editor, workspaceId, { website: 'https://hors-ligne.fr' }, NOW, { fetcher: broken })).rejects.toMatchObject({ code: 'site_illisible' });
+  });
+
+  it('sans site ni post : trois réponses simples suffisent, traitées comme des données (A1-06)', async () => {
+    const calls: ModelCall<unknown>[] = [];
+    const fetched: string[] = [];
+    const proposal = await proposeEditorialLineFor(
+      db,
+      model(calls),
+      editor,
+      workspaceId,
+      { website: 'https://hors-ligne.fr', answers: { offer: 'Formations SST pour le bâtiment', audience: 'Dirigeants de PME', tone: '' } },
+      NOW,
+      {
+        fetcher: async (url) => {
+          fetched.push(url);
+          return { text: '', url };
+        },
+      },
+    );
+    expect(fetched).toEqual([]);
+    expect(proposal).toMatchObject({ sourceUrl: null, websiteError: null, offers: answer.offers });
+    const task = calls[0]?.task ?? '';
+    expect(task).toContain('<document type="reponses_du_dirigeant" id="reponses">');
+    expect(task).toContain('Formations SST pour le bâtiment');
+    expect(task).toContain('Ton souhaité : Professionnel et concret');
+  });
+
+  it('une réponse manquante : les réponses ne suffisent pas', async () => {
+    await expect(proposeEditorialLineFor(db, model(), editor, workspaceId, { website: '', answers: { offer: 'Formations', audience: ' ', tone: '' } }, NOW)).rejects.toMatchObject({
+      code: 'proposition_vide',
+    });
+  });
+
+  it('clics répétés : un seul appel au modèle (A1-08)', async () => {
+    const other = (await createOrganization(db)).workspaceIds[0] as string;
+    const person = await createUser(db, 'double-clic-ligne');
+    await addMember(db, other, person, 'editor');
+    let calls = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const inner = model();
+    const slow: TextModel = {
+      provider: inner.provider,
+      model: inner.model,
+      call: async (call) => {
+        calls += 1;
+        await held;
+        return inner.call(call);
+      },
+    };
+    const request = { posts: [{ text: 'Un post publié par l’entreprise sur ses chantiers.' }] };
+    const first = proposeEditorialLineFor(db, slow, person, other, request, NOW);
+    await expect.poll(() => calls).toBe(1);
+    await expect(proposeEditorialLineFor(db, slow, person, other, request, NOW)).rejects.toMatchObject({ code: 'ia_en_cours' });
+    release();
+    await first;
+    expect(calls).toBe(1);
   });
 
   it('réservé à la gestion du contenu, et limité par heure', async () => {

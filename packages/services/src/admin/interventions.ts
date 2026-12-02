@@ -12,6 +12,7 @@ import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { allowanceForWorkspace } from '../billing/allowance.ts';
 import { NotFoundError, RefusedError } from '../errors.ts';
+import { decideRetry, postponedRetry, refusingSlotRace, validationStaleSql } from '../posts/slot-recovery.ts';
 import { requirePlatformAdmin } from './platform.ts';
 
 const DAY = 86_400_000;
@@ -114,6 +115,26 @@ export async function suspendOrganization(db: Database, adminId: string, orgId: 
   });
 }
 
+/**
+ * Personne qui a perdu son téléphone et ses codes de secours : le support retire sa double
+ * authentification, après vérification de son identité. Ses sessions sont fermées ; elle la
+ * remettra en place à la prochaine connexion. L'intervention est inscrite au journal du client.
+ */
+export async function resetMfaBySupport(db: Database, adminId: string, orgId: string, userId: string, reason: string, now: Date): Promise<void> {
+  await requirePlatformAdmin(db, adminId);
+  const text = reason.trim();
+  if (text.length < 3 || text.length > 500) throw new RefusedError('motif_mfa_requis', 'Indiquez comment l’identité a été vérifiée (3 à 500 caractères).');
+  await asSystem(db, async (trx) => {
+    const owner = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', orgId).where('user_id', '=', userId).executeTakeFirst();
+    const member = await trx.selectFrom('workspace_members as m').innerJoin('workspaces as w', 'w.id', 'm.workspace_id').select('m.user_id').where('w.org_id', '=', orgId).where('m.user_id', '=', userId).executeTakeFirst();
+    if (owner === undefined && member === undefined) throw new NotFoundError('Personne');
+    await trx.deleteFrom('user_totp').where('user_id', '=', userId).execute();
+    await trx.deleteFrom('totp_recovery_codes').where('user_id', '=', userId).execute();
+    await trx.updateTable('sessions').set({ revoked_at: now }).where('user_id', '=', userId).where('revoked_at', 'is', null).execute();
+    await adminAudit(trx, { orgId, workspaceId: null, adminId, action: 'support.double_authentification_reinitialisee', entity: 'user', entityId: userId, details: { reason: text }, at: now });
+  });
+}
+
 /** Lève la suspension de l'éditeur. Un impayé en cours continue de s'appliquer. */
 export async function reactivateOrganization(db: Database, adminId: string, orgId: string, now: Date): Promise<void> {
   await requirePlatformAdmin(db, adminId);
@@ -129,6 +150,7 @@ export async function reactivateOrganization(db: Database, adminId: string, orgI
 // ---------------------------------------------------------------------------
 
 export type PublicationRetryBlock =
+  | 'validation_perimee'
   | 'organisation_suspendue'
   | 'publication_bloquee_paiement'
   | 'espace_en_pause'
@@ -137,6 +159,7 @@ export type PublicationRetryBlock =
   | 'compte_en_manuel'
   | 'evenement_passe'
   | 'marqueur_present'
+  | 'visuel_a_revoir'
   | 'publication_trop_ancienne';
 
 const RETRY_BLOCK_TEXT: Record<PublicationRetryBlock, string> = {
@@ -148,6 +171,8 @@ const RETRY_BLOCK_TEXT: Record<PublicationRetryBlock, string> = {
   compte_en_manuel: 'Compte en publication manuelle.',
   evenement_passe: 'L’événement du post est passé.',
   marqueur_present: 'Le texte contient un marqueur à compléter.',
+  validation_perimee: 'Le compte a été déconnecté depuis la validation : le client doit revalider ce post.',
+  visuel_a_revoir: 'L’image reprend un ancien texte ou porte un défaut : le client doit la revoir.',
   publication_trop_ancienne: `Créneau passé depuis plus de ${SUPPORT_RETRY_WINDOW_HOURS} heures : au client de décider.`,
 };
 
@@ -161,10 +186,13 @@ function errorPosts(trx: Tx) {
     .select([
       'p.id',
       'p.workspace_id',
+      'p.account_id',
       'p.scheduled_at',
       'p.must_publish_by',
       'p.last_error',
+      'p.first_comment_has_markers',
       'v.has_blocking_markers',
+      validationStaleSql.as('validation_stale'),
       'a.status as account_status',
       'a.publish_mode',
       'a.display_name',
@@ -188,6 +216,8 @@ interface RetryFacts {
   readonly account_status: string;
   readonly must_publish_by: Date | null;
   readonly has_blocking_markers: boolean | null;
+  readonly first_comment_has_markers: boolean;
+  readonly validation_stale: boolean;
   readonly scheduled_at: Date;
 }
 
@@ -201,7 +231,9 @@ function retryBlock(post: RetryFacts, canPublish: boolean, now: Date): Publicati
   if (post.publish_mode === 'auto' && post.account_status !== 'connected' && post.account_status !== 'expiring') return 'compte_non_connecte';
   if (post.account_status === 'paused' || post.account_status === 'revoked') return 'compte_non_connecte';
   if (post.must_publish_by !== null && post.must_publish_by.getTime() < now.getTime()) return 'evenement_passe';
-  if (post.has_blocking_markers !== false) return 'marqueur_present';
+  if (post.has_blocking_markers !== false || post.first_comment_has_markers) return 'marqueur_present';
+  // LNK-05 : le compte a été déconnecté depuis la validation, seule une personne peut revalider.
+  if (post.validation_stale) return 'validation_perimee';
   if (now.getTime() - post.scheduled_at.getTime() > SUPPORT_RETRY_WINDOW_HOURS * HOUR) return 'publication_trop_ancienne';
   return null;
 }
@@ -242,10 +274,13 @@ export async function listPublicationsInError(db: Database, adminId: string, now
   });
 }
 
-/** Relance un post dont l'échec est certain ; la file de publication le reprend à la minute. */
-export async function retryPublicationAsSupport(db: Database, adminId: string, postId: string, now: Date): Promise<void> {
+/**
+ * Relance un post dont l'échec est certain ; la file de publication le reprend à la minute.
+ * Si son créneau a été repris, il prend le prochain créneau libre : la date est rendue.
+ */
+export async function retryPublicationAsSupport(db: Database, adminId: string, postId: string, now: Date): Promise<{ readonly postponedTo: Date | null }> {
   await requirePlatformAdmin(db, adminId);
-  await asSystem(db, async (trx) => {
+  return refusingSlotRace(() => asSystem(db, async (trx) => {
     const post = await errorPosts(trx).where('p.id', '=', postId).forUpdate('p').executeTakeFirst();
     if (post === undefined) throw new RefusedError('publication_plus_en_erreur', 'Ce post n’est plus en erreur.');
     const allowance = await allowanceForWorkspace(trx, post.workspace_id, now);
@@ -255,9 +290,30 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
     const from: PostStatus = 'erreur';
     const result = applyPostCommand({ status: from, hasBlockingMarkers: false }, { type: 'retry' }, actor, now);
     if (!result.ok) throw new RefusedError('publication_plus_en_erreur', 'Ce post n’est plus en erreur.');
+    // La règle unique de départ : le support ne devance pas un créneau, ni les plages autorisées.
+    const { decision, weekOf } = await decideRetry(trx, { ...post, block: null }, now);
+    if (decision.kind === 'revalidate') {
+      const code = decision.cause === 'marqueur' ? 'marqueur_present' : decision.cause === 'visuel' || decision.cause === 'visuel_demande' ? 'visuel_a_revoir' : 'validation_perimee';
+      throw new RefusedError(code, RETRY_BLOCK_TEXT[code]);
+    }
+    if (decision.kind === 'blocked') throw new RefusedError('compte_non_connecte', RETRY_BLOCK_TEXT.compte_non_connecte);
+    if (decision.kind === 'stop') {
+      if (decision.reason === 'evenement_passe') throw new RefusedError('evenement_passe', RETRY_BLOCK_TEXT.evenement_passe);
+      throw new RefusedError('plus_de_creneau', 'Aucun créneau libre n’a été trouvé pour ce post.');
+    }
+    if (decision.kind === 'wait') {
+      await trx.updateTable('posts').set(postponedRetry({ at: decision.at, weekStart: weekOf(decision.at), cause: decision.cause })).where('id', '=', post.id).execute();
+      await trx
+        .insertInto('post_status_history')
+        .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: from, to_status: from, actor_kind: 'user', actor_user_id: adminId, reason: decision.cause === 'hors_plage' ? 'Relance par le support hors des plages de publication : nouvel essai au prochain créneau libre' : `Relance par le support : nouvel essai le ${decision.at.toISOString()}`, at: now })
+        .execute();
+      await adminAudit(trx, { orgId: post.org_id, workspaceId: post.workspace_id, adminId, action: 'support.publication_relancee', entity: 'post', entityId: post.id, details: { postponedTo: decision.at.toISOString() }, at: now });
+      return { postponedTo: decision.at };
+    }
+    const moved = decision.at.getTime() !== post.scheduled_at.getTime();
     await trx
       .updateTable('posts')
-      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null })
+      .set({ status: result.status, publish_retries_left: 3, next_publish_attempt_at: now, publish_lease_until: null, publish_resume_until: null, last_error: null, ...(moved && { scheduled_at: decision.at, week_start: weekOf(decision.at) }) })
       .where('id', '=', post.id)
       .execute();
     await trx
@@ -265,7 +321,8 @@ export async function retryPublicationAsSupport(db: Database, adminId: string, p
       .values({ workspace_id: post.workspace_id, post_id: post.id, from_status: from, to_status: result.status, actor_kind: 'user', actor_user_id: adminId, reason: 'Relance par le support de l’éditeur', at: now })
       .execute();
     await adminAudit(trx, { orgId: post.org_id, workspaceId: post.workspace_id, adminId, action: 'support.publication_relancee', entity: 'post', entityId: post.id, details: {}, at: now });
-  });
+    return { postponedTo: null };
+  }));
 }
 
 // ---------------------------------------------------------------------------

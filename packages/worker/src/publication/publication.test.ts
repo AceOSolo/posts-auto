@@ -14,9 +14,12 @@ import {
   openTestDatabase,
 } from '@posts-auto/db/testing';
 import { FakeLinkedIn, linkedInFailures } from '@posts-auto/linkedin';
+import { ConsoleMailer, MailError, type Mailer, retryPublication } from '@posts-auto/services';
 import { sql } from 'kysely';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { runTokenCheck } from '../accounts/token-check.ts';
 import { MemoryMediaStore } from '../media/media-store.ts';
+import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { TokenCipher } from '../secrets/token-cipher.ts';
 import { type PublicationDeps, runPublicationTick } from './publication.ts';
 
@@ -25,6 +28,7 @@ const cipher = new TokenCipher(new Map([['k1', randomBytes(32)]]), 'k1');
 
 beforeAll(async () => {
   db = await openTestDatabase();
+  vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 afterAll(() => closeTestDatabase(db));
 
@@ -106,6 +110,10 @@ async function postRow(id: string) {
   return asSystem(db, (trx) => trx.selectFrom('posts').selectAll().where('id', '=', id).executeTakeFirstOrThrow());
 }
 
+/** La base est partagée entre les tests : un post en reprise ne doit pas repartir dans le suivant. */
+const endRecovery = (postId: string) =>
+  asSystem(db, (trx) => trx.updateTable('posts').set({ next_publish_attempt_at: null, publish_resume_until: null }).where('id', '=', postId).execute());
+
 async function notificationsOf(postId: string, kind: string) {
   return asSystem(db, (trx) =>
     trx
@@ -186,6 +194,7 @@ describe('pannes de LinkedIn (PUB-04, REC-08)', () => {
     const alerts = await notificationsOf(postId, 'publication_erreur');
     expect(new Set(alerts.map((a) => a.user_id))).toEqual(new Set([s.holderId, s.adminId, (await orgOwner(s.orgId))]));
     expect(new Set(alerts.map((a) => a.channel))).toEqual(new Set(['email', 'in_app']));
+    await endRecovery(postId);
   });
 
   it('se rétablit après un échec passager et publie une seule fois', async () => {
@@ -313,12 +322,194 @@ describe('publication manuelle (PUB-09)', () => {
     const report = await runPublicationTick(s.deps(() => minutes(1)));
     expect(report.manual).toEqual([postId]);
     expect(s.linkedin.published).toHaveLength(0);
-    expect(await postRow(postId)).toMatchObject({ status: 'publie', published_manually: true, external_post_url: null });
+    // Il n'est « publié » qu'une fois l'e-mail réellement parti (A2-16).
+    expect(await postRow(postId)).toMatchObject({ status: 'en_publication', published_manually: true, external_post_url: null });
     const sent = await notificationsOf(postId, 'publication_manuelle');
     expect(sent.map((n) => n.channel).sort()).toEqual(['email', 'in_app']);
     expect(sent[0]?.user_id).toBe(s.holderId);
     // Une seule fois : le post a quitté la file.
     expect((await runPublicationTick(s.deps(() => minutes(2)))).manual).toEqual([]);
+    await runEmailDispatch({ db, mailer: new ConsoleMailer(), appUrl: 'https://app.test', media: s.media, clock: () => minutes(3) });
+    expect(await postRow(postId)).toMatchObject({ status: 'publie', published_manually: true });
+  });
+
+  it('e-mail refusé : le post passe en erreur, l’équipe est alertée, « Réessayer » renvoie un e-mail (A2-16)', async () => {
+    const s = await scene();
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ publish_mode: 'manual' }).where('id', '=', s.accountId).execute());
+    const postId = await validatedPost(s, { first_comment: 'Le lien du guide' });
+    await runPublicationTick(s.deps(() => minutes(1)));
+    const refusing: Mailer = { send: async () => Promise.reject(new MailError('Adresse refusée', false)) };
+    await runEmailDispatch({ db, mailer: refusing, appUrl: 'https://app.test', clock: () => minutes(2) });
+    expect(await postRow(postId)).toMatchObject({ status: 'erreur', last_error: expect.stringContaining('e-mail') });
+    expect((await notificationsOf(postId, 'publication_erreur')).length).toBeGreaterThan(0);
+
+    await retryPublication(db, s.holderId, postId, minutes(3));
+    expect((await runPublicationTick(s.deps(() => minutes(3)))).manual).toEqual([postId]);
+    expect(s.linkedin.published).toHaveLength(0);
+    const mailer = new ConsoleMailer();
+    await runEmailDispatch({ db, mailer, appUrl: 'https://app.test', clock: () => minutes(4) });
+    expect(mailer.sent.filter((m) => m.tag === 'publication_manuelle').at(-1)?.text).toContain('Le lien du guide');
+    expect(await postRow(postId)).toMatchObject({ status: 'publie' });
+  });
+});
+
+describe('une file qui ne se bloque jamais (A2-01, A2-02)', () => {
+  it('50 posts d’un compte en pause ne retardent pas le post d’un autre client', async () => {
+    const blocked = await scene();
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'paused' }).where('id', '=', blocked.accountId).execute());
+    for (let i = 0; i < 55; i += 1) await validatedPost(blocked, { scheduled_at: minutes(-(600 + i)) });
+    const healthy = await scene();
+    const victim = await validatedPost(healthy, { scheduled_at: minutes(-1) });
+    await runPublicationTick(healthy.deps(() => minutes(0)));
+    expect((await postRow(victim)).status).toBe('publie');
+    expect(blocked.linkedin.published).toHaveLength(0);
+  });
+
+  it('une nouvelle tentative attend la reprise d’un compte mis en pause', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    s.linkedin.failNext(linkedInFailures.serviceUnavailable());
+    await runPublicationTick(s.deps(() => minutes(0)));
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'paused' }).where('id', '=', s.accountId).execute());
+    await runPublicationTick(s.deps(() => minutes(2)));
+    expect(s.linkedin.published).toHaveLength(0);
+    expect((await postRow(postId)).status).toBe('en_publication');
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'connected' }).where('id', '=', s.accountId).execute());
+    await runPublicationTick(s.deps(() => minutes(3)));
+    expect((await postRow(postId)).status).toBe('publie');
+    expect(s.linkedin.published).toHaveLength(1);
+  });
+
+  it('« Réessayer » est refusé tant que le compte est en pause', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    s.linkedin.failNext(linkedInFailures.tokenRevoked());
+    await runPublicationTick(s.deps(() => minutes(0)));
+    await asSystem(db, (trx) => trx.updateTable('social_accounts').set({ status: 'paused' }).where('id', '=', s.accountId).execute());
+    await expect(retryPublication(db, s.holderId, postId, minutes(1))).rejects.toMatchObject({ code: 'compte_en_pause' });
+    expect((await postRow(postId)).status).toBe('erreur');
+  });
+});
+
+describe('rien ne se perd en silence (A2-06, A2-07, A2-10, A2-12, A2-17, A7-18)', () => {
+  it('abandon pour événement passé, compte encore expiré : titulaire et admin sont prévenus aussitôt', async () => {
+    const s = await scene('expired');
+    const postId = await validatedPost(s, { must_publish_by: minutes(30) });
+    expect((await runPublicationTick(s.deps(() => minutes(10)))).abandoned).toEqual([]);
+    expect((await runPublicationTick(s.deps(() => minutes(31)))).abandoned).toEqual([postId]);
+    const alerts = await notificationsOf(postId, 'post_abandonne');
+    expect(new Set(alerts.map((a) => a.user_id))).toEqual(new Set([s.holderId, s.adminId, await orgOwner(s.orgId)]));
+    expect(new Set(alerts.map((a) => a.channel))).toEqual(new Set(['email', 'in_app']));
+  });
+
+  it('après une panne de plus de 21 minutes, le post repart seul au retour de LinkedIn, une alerte, une publication', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    s.linkedin.failNext(...Array.from({ length: 5 }, linkedInFailures.connectionRefused));
+    for (const at of [0, 1, 6, 21]) await runPublicationTick(s.deps(() => minutes(at)));
+    const failed = await postRow(postId);
+    expect(failed).toMatchObject({ status: 'erreur', last_error: expect.stringContaining('repartira seul') });
+    expect(failed.next_publish_attempt_at?.toISOString()).toBe(minutes(81).toISOString());
+    const alerts = (await notificationsOf(postId, 'publication_erreur')).length;
+
+    await runPublicationTick(s.deps(() => minutes(81))); // encore en panne
+    expect((await postRow(postId)).status).toBe('erreur');
+    expect((await notificationsOf(postId, 'publication_erreur')).length).toBe(alerts);
+
+    await runPublicationTick(s.deps(() => minutes(141)));
+    expect(await postRow(postId)).toMatchObject({ status: 'publie', next_publish_attempt_at: null, publish_resume_until: null, last_error: null });
+    expect(s.linkedin.published).toHaveLength(1);
+  });
+
+  it('panne qui dure au-delà de la reprise : message d’échec définitif, sans promesse, avec une seconde alerte', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    s.linkedin.failNext(...Array.from({ length: 60 }, linkedInFailures.connectionRefused));
+    for (const at of [0, 1, 6, 21]) await runPublicationTick(s.deps(() => minutes(at)));
+    const before = (await notificationsOf(postId, 'publication_erreur')).length;
+    for (let hour = 1; hour <= 30; hour += 1) await runPublicationTick(s.deps(() => minutes(21 + hour * 60)));
+    const row = await postRow(postId);
+    expect(row).toMatchObject({ status: 'erreur', next_publish_attempt_at: null, publish_resume_until: null });
+    expect(row.last_error).toMatch(/n’est pas parti/);
+    expect(row.last_error).not.toMatch(/nouvel essai plus tard|repartira/);
+    expect((await notificationsOf(postId, 'publication_erreur')).length).toBeGreaterThan(before);
+  });
+
+  it('limite d’appels LinkedIn : reprise après la remise à zéro de minuit UTC, sans insister avant', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    s.linkedin.failNext(linkedInFailures.rateLimited());
+    await runPublicationTick(s.deps(() => minutes(0)));
+    const row = await postRow(postId);
+    expect(row).toMatchObject({ status: 'erreur', last_error: expect.stringContaining('limite') });
+    expect(row.next_publish_attempt_at?.toISOString()).toBe('2026-11-18T00:05:00.000Z');
+    await runPublicationTick(s.deps(() => minutes(5)));
+    expect(s.linkedin.published).toHaveLength(0);
+    // 1 h 05 à Paris : hors des plages autorisées, le post prend le premier créneau du matin.
+    await runPublicationTick(s.deps(() => new Date('2026-11-18T00:05:00Z')));
+    const moved = await postRow(postId);
+    expect(moved.status).toBe('erreur');
+    expect(moved.next_publish_attempt_at?.getTime()).toBeGreaterThan(new Date('2026-11-18T06:00:00Z').getTime());
+    await runPublicationTick(s.deps(() => moved.next_publish_attempt_at as Date));
+    expect((await postRow(postId)).status).toBe('publie');
+    expect(s.linkedin.published).toHaveLength(1);
+  });
+
+  it('une issue incertaine n’entre jamais dans la reprise automatique', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    s.linkedin.failNext(linkedInFailures.createdThenLost());
+    await runPublicationTick(s.deps(() => minutes(0)));
+    expect(await postRow(postId)).toMatchObject({ status: 'erreur', next_publish_attempt_at: null, publish_resume_until: null });
+  });
+
+  it('post validé déplacé pour retard : ligne d’historique et alerte du titulaire', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s, { scheduled_at: minutes(-7 * 24 * 60), week_start: '2026-11-09' });
+    await runPublicationTick(s.deps(() => minutes(10)));
+    const history = await asSystem(db, (trx) => trx.selectFrom('post_status_history').select(['from_status', 'to_status', 'reason']).where('post_id', '=', postId).execute());
+    expect(history).toEqual([expect.objectContaining({ from_status: 'valide', to_status: 'valide', reason: expect.stringContaining('Départ manqué') })]);
+    const alerts = await notificationsOf(postId, 'post_replanifie');
+    expect(alerts.map((a) => a.channel).sort()).toEqual(['email', 'in_app']);
+    expect(alerts[0]?.user_id).toBe(s.holderId);
+  });
+
+  it('marqueur retrouvé au créneau : le post revient en validation et le titulaire est prévenu', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s, { body: 'Rendez-vous le [À COMPLÉTER : date].', reminders_sent: ['3h@x'] });
+    await runPublicationTick(s.deps(() => minutes(0)));
+    expect(await postRow(postId)).toMatchObject({ status: 'a_valider', reminders_sent: [] });
+    expect((await notificationsOf(postId, 'post_a_revalider')).map((a) => a.channel).sort()).toEqual(['email', 'in_app']);
+  });
+
+  it('premier commentaire refusé : le titulaire reçoit le texte à poster à la main', async () => {
+    const s = await scene();
+    s.linkedin.failNextComment = true;
+    const postId = await validatedPost(s, { first_comment: 'Le lien du guide' });
+    await runPublicationTick(s.deps(() => minutes(0)));
+    expect(await postRow(postId)).toMatchObject({ status: 'publie', first_comment_status: 'failed' });
+    const alerts = await notificationsOf(postId, 'commentaire_echec');
+    expect(alerts.map((a) => a.channel).sort()).toEqual(['email', 'in_app']);
+    expect(alerts[0]?.user_id).toBe(s.holderId);
+  });
+
+  it('jeton refusé à la publication : alerte immédiate, et la surveillance ne rétablit pas le compte (A2-09)', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    s.linkedin.failNext(linkedInFailures.tokenRevoked());
+    await runPublicationTick(s.deps(() => minutes(0)));
+    expect((await postRow(postId)).status).toBe('erreur');
+    const read = () => asSystem(db, async (trx) => ({
+      account: await trx.selectFrom('social_accounts').select('status').where('id', '=', s.accountId).executeTakeFirstOrThrow(),
+      alerts: await trx.selectFrom('notifications').select('id').where('workspace_id', '=', s.workspaceId).where('kind', '=', 'connexion_expiree').where('channel', '=', 'email').execute(),
+    }));
+    await runTokenCheck({ db, oauth: null, cipher, clock: () => minutes(60) });
+    const after = await read();
+    expect(after.account.status).toBe('expired');
+    expect(after.alerts.length).toBe(3); // titulaire, admin, propriétaire : une fois chacun
+    const next = await validatedPost(s, { scheduled_at: minutes(120) });
+    await runPublicationTick(s.deps(() => minutes(121)));
+    expect((await postRow(next)).status).toBe('valide');
   });
 });
 
@@ -384,7 +575,8 @@ describe('carrousel PDF (VIS-10)', () => {
       const key = `${s.workspaceId}/visuels/c.pdf`;
       await s.media.write(key, new Uint8Array([0x25, 0x50, 0x44, 0x46]));
       const asset = await trx.insertInto('media_assets').values({ workspace_id: s.workspaceId, kind: 'rendered', storage_key: key, mime: 'application/pdf' }).returning('id').executeTakeFirstOrThrow();
-      await trx.insertInto('post_media').values({ workspace_id: s.workspaceId, post_id: postId, asset_id: asset.id, position: 1, alt_text: 'Trois réflexes' }).execute();
+      const { current_version_id: version } = await trx.selectFrom('posts').select('current_version_id').where('id', '=', postId).executeTakeFirstOrThrow();
+      await trx.insertInto('post_media').values({ workspace_id: s.workspaceId, post_id: postId, asset_id: asset.id, position: 1, alt_text: 'Trois réflexes', visual_text_version_id: version }).execute();
     });
     await runPublicationTick(s.deps(() => minutes(1)));
     await runPublicationTick(s.deps(() => minutes(2)));

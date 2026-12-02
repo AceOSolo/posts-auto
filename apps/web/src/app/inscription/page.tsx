@@ -3,6 +3,8 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Flash } from '../../components/flash.tsx';
+import { SubmitButton } from '../../components/submit-button.tsx';
+import { SubmitToken } from '../../components/submit-token.tsx';
 import { currentUserId } from '../../server/session.ts';
 import { requestSignupAction } from './actions.ts';
 
@@ -20,6 +22,7 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
       </p>
       <Flash code={message} />
       <form action={requestSignupAction} className="stack">
+        <SubmitToken />
         <label htmlFor="email">Adresse e-mail professionnelle</label>
         <input id="email" name="email" type="email" autoComplete="email" inputMode="email" required />
         <label htmlFor="nom">Votre nom</label>
@@ -35,13 +38,15 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
             <input type="radio" name="type" value="agence" /> Une agence : les posts de plusieurs clients, chacun dans son espace
           </label>
         </fieldset>
+        <label className="check">
+          <input type="checkbox" name="conditions" value="oui" required /> J’agis à titre professionnel et j’accepte les <Link href="/cgu">conditions d’utilisation</Link> et les <Link href="/cgv">conditions de vente</Link>.
+        </label>
         <p className="hint">
-          En créant un compte, vous acceptez les <Link href="/cgu">conditions d’utilisation</Link> et les <Link href="/cgv">conditions de vente</Link>. Vos données sont traitées comme
-          indiqué dans la <Link href="/confidentialite">politique de confidentialité</Link>.
+          Vos données sont traitées comme indiqué dans la <Link href="/confidentialite">politique de confidentialité</Link>.
         </p>
-        <button type="submit" className="primary">
+        <SubmitButton className="primary" pendingLabel="Envoi du lien…">
           Recevoir mon lien de confirmation
-        </button>
+        </SubmitButton>
       </form>
       <p className="hint">
         Pas de mot de passe : vous vous connectez avec un lien reçu par e-mail. Déjà un compte ? <Link href="/connexion">Se connecter</Link>

@@ -64,6 +64,10 @@ export const REWORK_KEEP_SLOT_MIN_HOURS = 3;
 export const REWORK_SEARCH_DAYS = 14;
 /** Horizon de recherche d'un nouveau créneau pour un post validé en retard. */
 export const OVERDUE_SEARCH_DAYS = 28;
+/** Au-delà de ce retard, un post validé ou sa relance suit RÈG-06 (départ immédiat ou nouveau créneau). */
+export const LATE_GRACE_MINUTES = 15;
+/** Après un échec certain, le post peut repartir seul pendant cette durée (PUB-04, LNK-04). */
+export const PUBLISH_RECOVERY_WINDOW_HOURS = 26;
 
 /**
  * Conflits d'un créneau candidat pour un compte. `ignorePostId` retire de l'occupation

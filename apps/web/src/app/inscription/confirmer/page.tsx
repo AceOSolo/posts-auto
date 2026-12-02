@@ -1,8 +1,9 @@
-import { pendingSignup } from '@posts-auto/services';
+import { expiredSignup, pendingSignup } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
+import { SubmitButton } from '../../../components/submit-button.tsx';
 import { database } from '../../../server/context.ts';
-import { confirmSignupAction } from '../actions.ts';
+import { confirmSignupAction, renewSignupAction } from '../actions.ts';
 
 export const metadata: Metadata = { title: 'Créer mon espace' };
 export const dynamic = 'force-dynamic';
@@ -14,8 +15,23 @@ export const dynamic = 'force-dynamic';
 export default async function ConfirmSignupPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const { jeton } = await searchParams;
   if (typeof jeton !== 'string' || jeton.length < 20) redirect('/inscription?message=inscription_lien');
-  const pending = await pendingSignup(database(), jeton, new Date());
-  if (pending === null) redirect('/inscription?message=inscription_lien');
+  const now = new Date();
+  const pending = await pendingSignup(database(), jeton, now);
+  if (pending === null) {
+    if (!(await expiredSignup(database(), jeton, now))) redirect('/inscription?message=inscription_lien');
+    return (
+      <main className="narrow">
+        <h1>Ce lien a expiré</h1>
+        <p>Il était valable une heure. Recevez-en un nouveau à la même adresse, sans rien ressaisir.</p>
+        <form action={renewSignupAction}>
+          <input type="hidden" name="jeton" value={jeton} />
+          <SubmitButton className="primary" pendingLabel="Envoi du lien…">
+            Recevoir un nouveau lien
+          </SubmitButton>
+        </form>
+      </main>
+    );
+  }
   return (
     <main className="narrow">
       <h1>Créer mon espace</h1>
@@ -24,9 +40,9 @@ export default async function ConfirmSignupPage({ searchParams }: { searchParams
       </p>
       <form action={confirmSignupAction}>
         <input type="hidden" name="jeton" value={jeton} />
-        <button type="submit" className="primary">
+        <SubmitButton className="primary" pendingLabel="Création de votre espace…">
           Créer mon espace
-        </button>
+        </SubmitButton>
       </form>
     </main>
   );

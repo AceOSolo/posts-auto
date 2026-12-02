@@ -43,6 +43,8 @@ RUN chmod +x /usr/local/bin/entrypoint && mkdir -p /data/media && chown -R node:
 USER node
 ENV MEDIA_ROOT=/data/media
 EXPOSE 3000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=40s CMD node -e "fetch('http://127.0.0.1:3000/sante').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" || exit 1
+# Le conteneur web est sain s'il répond : un 503 de /sante signale une panne de la base ou du
+# worker, que la supervision externe remonte, et qu'un redémarrage du web ne réparerait pas.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s CMD node -e "fetch('http://127.0.0.1:3000/sante').then((r)=>process.exit(r.ok||r.status===503?0:1)).catch(()=>process.exit(1))" || exit 1
 ENTRYPOINT ["entrypoint"]
 CMD ["web"]

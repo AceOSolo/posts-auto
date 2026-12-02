@@ -9,14 +9,17 @@
  */
 import { randomUUID } from 'node:crypto';
 import type { PostStatus } from '@posts-auto/core';
-import { type Database, type Tx, asUser } from '@posts-auto/db';
-import { canManageContent, canPropose, workspaceRole } from '../access.ts';
+import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
+import { type WorkspaceRole, canManageContent, canPropose, workspaceRole } from '../access.ts';
 import { audit, cleanLines, cleanText } from '../audit.ts';
+import { type Allowance, PAUSED_BY_AGENCY, allowanceForWorkspace } from '../billing/allowance.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
+import { once } from '../guards.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
 import { MAX_PHOTOS_PER_POST, type UploadedPhoto } from '../posts/post-media.ts';
 import { isMonday } from '../planning/planning.ts';
+import { httpLink } from '../planning/subjects-events.ts';
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 const EXTENSIONS: Record<ImageMime, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif' };
@@ -135,7 +138,7 @@ function ideaValues(input: IdeaInput) {
   return {
     title,
     details: cleanText(input.details, 4000),
-    link: cleanText(input.link, 1000),
+    link: httpLink(input.link),
     starts_on: startsOn,
     ends_on: endsOn,
     event_on: date(input.eventOn, 'date_invalide'),
@@ -144,28 +147,39 @@ function ideaValues(input: IdeaInput) {
   };
 }
 
-export async function saveIdea(db: Database, userId: string, workspaceId: string, ideaId: string | null, input: IdeaInput, now: Date): Promise<string> {
+export async function saveIdea(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  ideaId: string | null,
+  input: IdeaInput,
+  now: Date,
+  options: { readonly submission?: string | null } = {},
+): Promise<string> {
   const values = ideaValues(input);
   const accountIds = [...new Set(input.accountIds)];
   return asUser(db, userId, async (trx) => {
     const role = await requireRole(trx, userId, workspaceId);
     if (!canPropose(role)) throw new ForbiddenError('proposeIdea');
     await requireAccounts(trx, workspaceId, accountIds);
-    let id: string;
-    if (ideaId === null) {
-      id = (await trx.insertInto('ideas').values({ workspace_id: workspaceId, origin: 'team', created_by: userId, ...values }).returning('id').executeTakeFirstOrThrow()).id;
-    } else {
-      const idea = await trx.selectFrom('ideas').select(['created_by', 'status']).where('id', '=', ideaId).where('workspace_id', '=', workspaceId).executeTakeFirst();
-      if (idea === undefined) throw new NotFoundError('Idée');
-      if (!canManageContent(role) && idea.created_by !== userId) throw new ForbiddenError('editIdea');
-      if (idea.status === 'used') throw new RefusedError('idee_utilisee', 'Cette idée a déjà donné un post.');
-      await trx.updateTable('ideas').set(values).where('id', '=', ideaId).execute();
-      await trx.deleteFrom('idea_accounts').where('idea_id', '=', ideaId).execute();
-      id = ideaId;
-    }
-    if (accountIds.length > 0) await trx.insertInto('idea_accounts').values(accountIds.map((accountId) => ({ idea_id: id, account_id: accountId, workspace_id: workspaceId }))).execute();
-    await audit(trx, { workspaceId, actorUserId: userId, action: ideaId === null ? 'idee.proposee' : 'idee.modifiee', entity: 'idea', entityId: id, details: {}, at: now });
-    return id;
+    const save = async () => {
+      let id: string;
+      if (ideaId === null) {
+        id = (await trx.insertInto('ideas').values({ workspace_id: workspaceId, origin: 'team', created_by: userId, ...values }).returning('id').executeTakeFirstOrThrow()).id;
+      } else {
+        const idea = await trx.selectFrom('ideas').select(['created_by', 'status']).where('id', '=', ideaId).where('workspace_id', '=', workspaceId).executeTakeFirst();
+        if (idea === undefined) throw new NotFoundError('Idée');
+        if (!canManageContent(role) && idea.created_by !== userId) throw new ForbiddenError('editIdea');
+        if (idea.status === 'used') throw new RefusedError('idee_utilisee', 'Cette idée a déjà donné un post.');
+        await trx.updateTable('ideas').set(values).where('id', '=', ideaId).execute();
+        await trx.deleteFrom('idea_accounts').where('idea_id', '=', ideaId).execute();
+        id = ideaId;
+      }
+      if (accountIds.length > 0) await trx.insertInto('idea_accounts').values(accountIds.map((accountId) => ({ idea_id: id, account_id: accountId, workspace_id: workspaceId }))).execute();
+      await audit(trx, { workspaceId, actorUserId: userId, action: ideaId === null ? 'idee.proposee' : 'idee.modifiee', entity: 'idea', entityId: id, details: {}, at: now });
+      return id;
+    };
+    return ideaId === null ? once(trx, { id: userId }, `idee:${workspaceId}`, options.submission, { ...values, accountIds }, now, save) : save();
   });
 }
 
@@ -211,10 +225,18 @@ export interface PostRequestInput {
   readonly wishedAt?: Date | null;
   readonly accountIds: readonly string[];
   readonly photos?: readonly UploadedPhoto[];
+  /** Jeton du formulaire : un double clic ne crée qu'une demande, donc qu'un post. */
+  readonly submission?: string | null;
 }
 
 /** Délai minimal d'une date souhaitée : la demande est traitée dans l'heure (IDE-06), puis validée. */
 export const REQUEST_MIN_LEAD_MINUTES = 60;
+
+/** Limite atteinte : le contact d'un client d'agence lit l'état de son espace, jamais la facturation de l'agence. */
+function quotaRefusal(role: WorkspaceRole, allowance: Allowance): RefusedError {
+  if (role !== 'owner' && allowance.memberReason === PAUSED_BY_AGENCY) return new RefusedError('redaction_en_pause', PAUSED_BY_AGENCY);
+  return new RefusedError('redaction_quota', allowance.reason ?? allowance.limitReason);
+}
 
 export async function createPostRequest(
   db: Database,
@@ -240,25 +262,54 @@ export async function createPostRequest(
     if (!result.ok) throw new RefusedError(result.code, `Photo n°${index + 1} refusée.`);
     return { mime: result.mime, bytes: result.bytes };
   });
+  const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
 
   return asUser(db, userId, async (trx) => {
-    if (!canPropose(await requireRole(trx, userId, workspaceId))) throw new ForbiddenError('requestPost');
+    const role = await requireRole(trx, userId, workspaceId);
+    if (!canPropose(role)) throw new ForbiddenError('requestPost');
+    // A3-13 : dire la limite avant d'accepter une demande qui ne pourrait pas être rédigée.
+    if (allowance.posts.remaining === 0) throw quotaRefusal(role, allowance);
     await requireAccounts(trx, workspaceId, accountIds);
-    const request = await trx
-      .insertInto('post_requests')
-      .values({ workspace_id: workspaceId, raw_text: rawText, title: cleanText(input.title, 300), details, links, wished_at: input.wishedAt ?? null, created_by: userId, created_at: now })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    await trx.insertInto('request_accounts').values(accountIds.map((accountId) => ({ request_id: request.id, account_id: accountId, workspace_id: workspaceId }))).execute();
-    for (const [index, photo] of checked.entries()) {
-      const assetId = randomUUID();
-      const storageKey = `${workspaceId}/demandes/${request.id}/${assetId}.${EXTENSIONS[photo.mime]}`;
-      await media.write(storageKey, photo.bytes);
-      await trx.insertInto('media_assets').values({ id: assetId, workspace_id: workspaceId, kind: 'upload', storage_key: storageKey, mime: photo.mime, bytes: photo.bytes.length }).execute();
-      await trx.insertInto('request_photos').values({ request_id: request.id, asset_id: assetId, workspace_id: workspaceId, position: index + 1 }).execute();
-    }
-    await audit(trx, { workspaceId, actorUserId: userId, action: 'demande.creee', entity: 'post_request', entityId: request.id, details: { accounts: accountIds.length, photos: checked.length }, at: now });
-    return request.id;
+    const payload = { rawText, details, accountIds: [...accountIds].sort(), links, wishedAt: input.wishedAt?.toISOString() ?? null, photos: checked.map((photo) => photo.bytes.length) };
+    return once(trx, { id: userId }, `demande:${workspaceId}`, input.submission, payload, now, async () => {
+      const request = await trx
+        .insertInto('post_requests')
+        .values({ workspace_id: workspaceId, raw_text: rawText, title: cleanText(input.title, 300), details, links, wished_at: input.wishedAt ?? null, created_by: userId, created_at: now })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await trx.insertInto('request_accounts').values(accountIds.map((accountId) => ({ request_id: request.id, account_id: accountId, workspace_id: workspaceId }))).execute();
+      for (const [index, photo] of checked.entries()) {
+        const assetId = randomUUID();
+        const storageKey = `${workspaceId}/demandes/${request.id}/${assetId}.${EXTENSIONS[photo.mime]}`;
+        await media.write(storageKey, photo.bytes);
+        await trx.insertInto('media_assets').values({ id: assetId, workspace_id: workspaceId, kind: 'upload', storage_key: storageKey, mime: photo.mime, bytes: photo.bytes.length }).execute();
+        await trx.insertInto('request_photos').values({ request_id: request.id, asset_id: assetId, workspace_id: workspaceId, position: index + 1 }).execute();
+      }
+      await audit(trx, { workspaceId, actorUserId: userId, action: 'demande.creee', entity: 'post_request', entityId: request.id, details: { accounts: accountIds.length, photos: checked.length }, at: now });
+      return request.id;
+    });
+  });
+}
+
+/**
+ * « Réessayer » sur une demande qui n'a pas abouti : elle repart telle quelle, sans re-saisie,
+ * avec tous ses essais. Réservé à son auteur et à la gestion du contenu.
+ */
+export async function retryPostRequest(db: Database, userId: string, workspaceId: string, requestId: string, now: Date): Promise<void> {
+  const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
+  await asUser(db, userId, async (trx) => {
+    const role = await requireRole(trx, userId, workspaceId);
+    const request = await trx.selectFrom('post_requests').select(['status', 'created_by']).where('id', '=', requestId).where('workspace_id', '=', workspaceId).executeTakeFirst();
+    if (request === undefined) throw new NotFoundError('Demande');
+    if (!canManageContent(role) && !(canPropose(role) && request.created_by === userId)) throw new ForbiddenError('retryRequest');
+    if (request.status !== 'impossible') throw new RefusedError('demande_en_cours', 'Cette demande est déjà en cours ou traitée.');
+    if (allowance.posts.remaining === 0) throw quotaRefusal(role, allowance);
+    await trx
+      .updateTable('post_requests')
+      .set({ status: 'new', attempts: 0, retry_at: null, last_error: null, processed_at: null, followup: 'Nouvel essai demandé : la rédaction reprend.' })
+      .where('id', '=', requestId)
+      .execute();
+    await audit(trx, { workspaceId, actorUserId: userId, action: 'demande.relancee', entity: 'post_request', entityId: requestId, details: {}, at: now });
   });
 }
 

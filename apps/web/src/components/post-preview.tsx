@@ -42,6 +42,7 @@ export function PostPreview({
   accountKind,
   body: rawBody,
   media,
+  firstComment = null,
   mediaBase = '/media',
   expanded = false,
 }: {
@@ -49,6 +50,8 @@ export function PostPreview({
   accountKind: 'profile' | 'page';
   body: string;
   media: readonly PostMedia[];
+  /** PUB-07 : publié sous le post, il se relit avec lui avant de valider. */
+  firstComment?: string | null;
   /** Adresse des images : `/media` avec une session, le lien de validation sinon (VAL-06). */
   mediaBase?: string;
   expanded?: boolean;
@@ -103,6 +106,12 @@ export function PostPreview({
             </figure>
           ))}
         </div>
+      )}
+      {firstComment !== null && firstComment !== '' && (
+        <aside className="li-comment" aria-label="Premier commentaire">
+          <strong>Premier commentaire, publié sous le post</strong>
+          <p>{withMarkers(firstComment, 'c')}</p>
+        </aside>
       )}
     </article>
   );

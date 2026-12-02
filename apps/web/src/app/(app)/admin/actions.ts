@@ -8,13 +8,17 @@ import {
   openSupportSession,
   reactivateOrganization,
   relaunchGeneration,
+  resetMfaBySupport,
   retryDemoForward,
   retryPublicationAsSupport,
   saveGalleryEntry,
+  saveLegalIdentity,
   saveSiteTestimonial,
   setGalleryEntryActive,
   suspendOrganization,
   updateDemoRequest,
+  updatePackOffer,
+  updatePlanOffer,
   updatePlatformSettings,
 } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
@@ -38,6 +42,15 @@ async function run(back: string, action: (adminId: string, now: Date) => Promise
   }
   revalidatePath(back.split('?')[0] as string);
   redirect(`${back}${back.includes('?') ? '&' : '?'}message=${encodeURIComponent(message)}`);
+}
+
+/** A4-05 : téléphone et codes de secours perdus, identité vérifiée par le support. */
+export async function resetMfaAction(orgId: string, userId: string, form: FormData): Promise<void> {
+  if (!UUID.test(orgId) || !UUID.test(userId)) redirect('/admin');
+  await run(`/admin/organisations/${orgId}`, async (adminId, now) => {
+    await resetMfaBySupport(database(), adminId, orgId, userId, String(form.get('motif') ?? ''), now);
+    return 'mfa-reinitialisee';
+  });
 }
 
 /** ADM-04 */
@@ -139,8 +152,8 @@ export async function reactivateOrganizationAction(orgId: string): Promise<void>
 export async function retryPublicationAction(postId: string): Promise<void> {
   await run('/admin/supervision', async (adminId, now) => {
     if (!UUID.test(postId)) throw new RefusedError('publication_plus_en_erreur', 'Post inconnu.');
-    await retryPublicationAsSupport(database(), adminId, postId, now);
-    return 'publication-relancee';
+    const { postponedTo } = await retryPublicationAsSupport(database(), adminId, postId, now);
+    return postponedTo === null ? 'publication-relancee' : 'publication-reportee';
   });
 }
 
@@ -166,6 +179,31 @@ export async function retryDemoForwardAction(id: string): Promise<void> {
     if (!UUID.test(id)) throw new RefusedError('demande_demo_inconnue', 'Demande introuvable.');
     await retryDemoForward(database(), adminId, demoNotifier(), id);
     return 'demo-transmise';
+  });
+}
+
+/** Mise en vente : prix et identifiants Stripe d'une formule. */
+export async function savePlanOfferAction(key: string, form: FormData): Promise<void> {
+  const text = (name: string) => String(form.get(name) ?? '');
+  await run('/admin/offre', async (adminId, now) => {
+    await updatePlanOffer(database(), adminId, key, { priceMonthly: text('prix_mensuel'), priceYearly: text('prix_annuel'), stripeMonthly: text('stripe_mensuel'), stripeYearly: text('stripe_annuel') }, now);
+    return 'tarif-enregistre';
+  });
+}
+
+export async function savePackOfferAction(key: string, form: FormData): Promise<void> {
+  await run('/admin/offre', async (adminId) => {
+    await updatePackOffer(database(), adminId, key, { price: String(form.get('prix') ?? ''), stripePrice: String(form.get('stripe') ?? '') });
+    return 'tarif-enregistre';
+  });
+}
+
+/** Identité de l'éditeur, reprise par toutes les pages légales. */
+export async function saveLegalIdentityAction(form: FormData): Promise<void> {
+  await run('/admin/offre', async (adminId, now) => {
+    const input = Object.fromEntries([...form.entries()].filter(([k]) => !k.startsWith('$')).map(([k, v]) => [k, String(v)]));
+    await saveLegalIdentity(database(), adminId, input, now);
+    return 'identite-enregistree';
   });
 }
 

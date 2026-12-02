@@ -12,6 +12,8 @@ import {
   addSource,
   deleteOfferItem,
   deleteSource,
+  getEditorialLine,
+  keepEditorialProposal,
   proposeEditorialLineFor,
   saveEditorialLine,
   saveOfferItem,
@@ -65,9 +67,15 @@ export async function proposeLineAction(workspaceId: string, form: FormData): Pr
     const links = form.getAll('post-lien');
     const posts = form.getAll('post-texte').map((value, index) => ({ text: String(value), url: String(links[index] ?? '') }));
     const proposal = await proposeEditorialLineFor(database(), model(), userId, workspaceId, { website: text(form, 'site'), posts }, new Date(), { usdToEur: usdToEur() });
-    const id = randomUUID();
-    await mediaStore().write(editorialProposalKey(workspaceId, id), new TextEncoder().encode(JSON.stringify(proposal)));
-    destination = `/ligne/${workspaceId}?proposition=${id}#ligne`;
+    // Une première ligne se relit dans l'écran du démarrage : résumé, corrections gardées.
+    if ((await getEditorialLine(database(), userId, workspaceId)).line.version === 0) {
+      await keepEditorialProposal(database(), userId, workspaceId, proposal);
+      destination = `/demarrage/${workspaceId}/ligne`;
+    } else {
+      const id = randomUUID();
+      await mediaStore().write(editorialProposalKey(workspaceId, id), new TextEncoder().encode(JSON.stringify(proposal)));
+      destination = `/ligne/${workspaceId}?proposition=${id}#ligne`;
+    }
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     const code = error instanceof ForbiddenError ? 'interdit' : error instanceof RefusedError ? error.code : error instanceof ModelError ? 'ia-indisponible' : null;

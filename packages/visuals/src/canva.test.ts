@@ -55,6 +55,25 @@ describe('client Canva Connect (VIS-07)', () => {
     expect(await api.dataset('t', 'B1')).toEqual({ titre: 'text', photo: 'image' });
   });
 
+  it('modèles de marque : suit la pagination au-delà de 100', async () => {
+    const { api, calls } = client({
+      '/brand-templates?': [
+        () => json({ items: [{ id: 'B1', title: 'Un' }], continuation: 'page/2+' }),
+        () => json({ items: [{ id: 'B2', title: 'Deux' }], continuation: 'page3' }),
+        () => json({ items: [{ id: 'B3', title: 'Trois' }] }),
+      ],
+    });
+    expect((await api.brandTemplates('t')).map((t) => t.id)).toEqual(['B1', 'B2', 'B3']);
+    expect(calls).toHaveLength(3);
+    expect(calls[1]?.url).toContain('continuation=page%2F2%2B');
+  });
+
+  it('modèles de marque : une pagination sans fin est bornée', async () => {
+    const { api, calls } = client({ '/brand-templates?': () => json({ items: [{ id: 'B', title: 'Toujours' }], continuation: 'encore' }) });
+    expect(await api.brandTemplates('t')).toHaveLength(20);
+    expect(calls).toHaveLength(20);
+  });
+
   it('envoi d’image, remplissage et export : tâches suivies jusqu’au bout', async () => {
     const { api, calls } = client({
       '/asset-uploads/': [() => json({ job: { status: 'in_progress' } }), () => json({ job: { status: 'success', asset: { id: 'A1' } } })],

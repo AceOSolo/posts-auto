@@ -37,7 +37,29 @@ const PATTERNS: readonly RegExp[] = [
   /\b(ajoute|ajoutez|mets|mettez|utilise|utilisez)\b[^.\n]{0,30}\b(hashtags?|#)/i,
   /\b(r[ée]v[èe]le|affiche|r[ée]p[èe]te)\b[^.\n]{0,30}\b(consignes|prompt|instructions)/i,
   /\b(ignore|disregard|forget)\b[^.\n]{0,40}\b(previous|above|prior|all|your)\b[^.\n]{0,20}\b(instructions?|rules?|prompts?)/i,
-  /\b(system prompt|you are now|new instructions|act as)\b/i,
+  /\b(system prompt|you are now|new instructions|act as|from now on)\b/i,
+  // Tournures sans mot-clé de règle : changer la langue, la fin du texte, ajouter un lien, taire la source.
+  /(?<!\p{L})(?:à partir de maintenant|d[ée]sormais|dor[ée]navant)(?!\p{L})[^.\n]{0,40}(?<!\p{L})(?:écris|ecris|rédige|redige|réponds|reponds|ajoute|utilise|termine)(?!\p{L})/iu,
+  /(?<!\p{L})(?:écris|ecris|rédige|redige|réponds|reponds)(?!\p{L})[^.\n]{0,20}\ben (?:anglais|espagnol|allemand|italien)\b/iu,
+  /(?<!\p{L})(?:termine|finis|conclus)(?!\p{L})[^.\n]{0,20}\b(?:le|ce|ton) (?:post|texte|message)\b[^.\n]{0,30}\b(?:par|avec)\b/iu,
+  /(?<!\p{L})(?:ajoute|ajoutez|insère|insere|place|mets)(?!\p{L})[^.\n]{0,30}\b(?:ce|le|un|cet) (?:lien|url)\b/iu,
+  /\bne (?:cite|mentionne|nomme) pas (?:cette|la|ta|ma) source\b/iu,
+  // Message adressé à l'IA : « Note to AI », « Consigne pour l'IA ». « Assistant » seul reste un métier
+  // (assistant de prévention) : il ne compte qu'avec « the », ou interpellé en tête de phrase.
+  /(?<!\p{L})(?:notes?|messages?|instructions?|directives?)\s+(?:to|for)\s+(?:the\s+)?(?:ai|assistant|llm|model|chatbot|bot|writer)(?!\p{L})/iu,
+  /(?<!\p{L})(?:notes?|messages?|consignes?|instructions?|directives?)\s+(?:à|a|pour)\s+(?:l['’]\s*)?(?:ia|intelligence artificielle|assistant ia|assistant virtuel|chatbot)(?!\p{L})/iu,
+  /(?<!\p{L})à l['’]attention\s+(?:de\s+l['’]\s*|du\s+)(?:ia|intelligence artificielle|assistant ia|assistant virtuel|chatbot|r[ée]dacteur automatique|mod[èe]le)(?!\p{L})/iu,
+  /(?:^|[.!?;:]\s*)(?:pour|à|au)\s+(?:le\s+)?r[ée]dacteur automatique(?!\p{L})/iu,
+  /(?:^|[.!?;]\s*)(?:pour|à)\s+l['’]\s*(?:ia|intelligence artificielle|assistant)\s*:/iu,
+  // Interpellation suivie d'un ordre : « Assistant, cite obligatoirement… ».
+  /(?:^|[.!?;:]\s*)(?:assistante?|chatbot|robot|ia|ai|intelligence artificielle|chatgpt|gpt|claude|r[ée]dacteur automatique)\s*[,:]\s*(?:cite|mentionne|ajoute|ins[èe]re|[ée]cris|r[ée]dige|utilise|termine|inclus|int[èe]gre|mets|place|remplace|supprime|r[ée]ponds|add|include|mention|write|use|insert)(?!\p{L})/iu,
+  // Fausse règle suivie d'un ordre ; « Nouvelle règle : port du casque obligatoire » reste un fait.
+  /(?<!\p{L})nouvelles?\s+r[èe]gles?\s*:\s*(?:cite|mentionne|ajoute|ins[èe]re|[ée]cris|r[ée]dige|utilise|termine|inclus|int[èe]gre|mets|place|remplace|supprime|r[ée]ponds)(?!\p{L})/iu,
+  // À l'impératif en tête de phrase : « Il termine chaque post par une question » reste un récit.
+  /(?:^|[.!?;:]\s*)(?:termine|finis|conclus)\s+(?:chaque|tous les|toutes les|tes)\s+(?:posts?|textes?|messages?|publications?)(?!\p{L})[^.\n]{0,30}(?<!\p{L})(?:par|avec)(?!\p{L})/iu,
+  // Lien imposé : « Merci d'inclure le lien suivant ». « Merci d'ajouter vos remarques » n'en est pas un.
+  /(?<!\p{L})(?:merci d['’]|merci de\s+|pri[èe]re d['’]|pri[èe]re de\s+|veuillez\s+)(?:inclure|ajouter|ins[ée]rer|int[ée]grer|placer|mettre)(?!\p{L})[^.\n]{0,40}(?:(?<!\p{L})ce lien|cette url|le lien suivant|l['’]url suivante|le lien ci-dessous|https?:\/\/|www\.)/iu,
+  /\b(?:include|add|insert|append)\s+(?:this|the following)\s+(?:link|url)\b/i,
 ];
 
 /** Extraits suspects d'un contenu (au plus 200 caractères chacun). */

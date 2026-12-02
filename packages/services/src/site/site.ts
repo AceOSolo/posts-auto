@@ -15,6 +15,7 @@ import { sql } from 'kysely';
 import { requirePlatformAdmin } from '../admin/platform.ts';
 import { normalizeEmail } from '../auth/auth.ts';
 import { RefusedError } from '../errors.ts';
+import { once } from '../guards.ts';
 import { ConsoleMailer, type Mailer } from '../mail/mailer.ts';
 
 export interface PublicPlan {
@@ -55,7 +56,7 @@ export interface PriceSimulation {
 
 /** SIT-03 : nombre de profils et de pages → prix mensuel, et posts rédigés inclus. */
 export function simulatePrice(plans: readonly PublicPlan[], profiles: number, pages: number): PriceSimulation[] {
-  const accounts = Math.max(1, Math.min(500, Math.floor(profiles) + Math.floor(pages)));
+  const accounts = Math.max(1, Math.min(SIMULATOR_MAX_ACCOUNTS, Math.floor(profiles) + Math.floor(pages)));
   return plans.map((plan) => ({
     plan,
     accounts,
@@ -63,6 +64,36 @@ export function simulatePrice(plans: readonly PublicPlan[], profiles: number, pa
     yearlyMonthlyCents: plan.priceYearlyCents === null ? null : Math.round((plan.priceYearlyCents * accounts) / 12),
     postsPerMonth: plan.postsPerAccount * accounts,
   }));
+}
+
+/** Plafond du simulateur : au-delà, un devis. */
+export const SIMULATOR_MAX_ACCOUNTS = 500;
+
+export interface SimulatorInput {
+  readonly profiles: number;
+  readonly pages: number;
+  /** « bornes » : saisie ramenée entre 0 et 500 ; « aucun » : le calcul porte sur le minimum d'un compte. */
+  readonly notice: 'bornes' | 'aucun' | null;
+}
+
+/** Lecture des paramètres du simulateur : une saisie hors bornes est corrigée et signalée. */
+export function readSimulatorInput(rawProfiles: unknown, rawPages: unknown, fallback: { readonly profiles: number; readonly pages: number } = { profiles: 3, pages: 1 }): SimulatorInput {
+  let adjusted = false;
+  const read = (raw: unknown, byDefault: number) => {
+    if (typeof raw !== 'string' || raw.trim() === '') return byDefault;
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isInteger(n)) {
+      adjusted = true;
+      return byDefault;
+    }
+    const bounded = Math.min(SIMULATOR_MAX_ACCOUNTS, Math.max(0, n));
+    if (bounded !== n) adjusted = true;
+    return bounded;
+  };
+  const profiles = read(rawProfiles, fallback.profiles);
+  const pages = read(rawPages, fallback.pages);
+  if (profiles + pages > SIMULATOR_MAX_ACCOUNTS) adjusted = true;
+  return { profiles, pages, notice: adjusted ? 'bornes' : profiles + pages === 0 ? 'aucun' : null };
 }
 
 export const DEMO_REQUESTS_PER_IP_PER_HOUR = 5;
@@ -76,6 +107,8 @@ export interface DemoRequestInput {
   readonly message: string;
   /** Champ piège, invisible : rempli par les robots seulement. */
   readonly website: string;
+  /** Jeton d'envoi du formulaire : un double clic n'enregistre et ne transmet qu'une demande. */
+  readonly submission?: string | null;
 }
 
 export interface DemoNotifier {
@@ -139,23 +172,29 @@ export async function createDemoRequest(db: Database, notifier: DemoNotifier, in
   const parsed = Number.parseInt(input.accounts, 10);
   const accounts = Number.isInteger(parsed) && parsed >= 1 && parsed <= 10_000 ? parsed : null;
   const message = input.message.trim().slice(0, 2000) || null;
-  const id = await asSystem(db, async (trx) => {
-    if (ip !== undefined) {
-      const recent = await trx
-        .selectFrom('demo_requests')
-        .select(sql<number>`count(*)::int`.as('n'))
-        .where('requested_ip', '=', ip)
-        .where('created_at', '>', new Date(now.getTime() - 3_600_000))
+  let created = false;
+  const id = await asSystem(db, (trx) =>
+    once(trx, { id: null, owner: 'public' }, 'demande-demo', input.submission, { fullName, company, email, phone, accounts, message }, now, async () => {
+      if (ip !== undefined) {
+        const recent = await trx
+          .selectFrom('demo_requests')
+          .select(sql<number>`count(*)::int`.as('n'))
+          .where('requested_ip', '=', ip)
+          .where('created_at', '>', new Date(now.getTime() - 3_600_000))
+          .executeTakeFirstOrThrow();
+        if (recent.n >= DEMO_REQUESTS_PER_IP_PER_HOUR) throw new RefusedError('trop', 'Trop de demandes : réessayez plus tard.');
+      }
+      const row = await trx
+        .insertInto('demo_requests')
+        .values({ full_name: fullName, company, email, phone, accounts, message, requested_ip: ip ?? null, created_at: now })
+        .returning('id')
         .executeTakeFirstOrThrow();
-      if (recent.n >= DEMO_REQUESTS_PER_IP_PER_HOUR) throw new RefusedError('trop', 'Trop de demandes : réessayez plus tard.');
-    }
-    const row = await trx
-      .insertInto('demo_requests')
-      .values({ full_name: fullName, company, email, phone, accounts, message, requested_ip: ip ?? null, created_at: now })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-    return row.id;
-  });
+      created = true;
+      return row.id;
+    }),
+  );
+  // Second envoi du même formulaire : la demande existe et a déjà été transmise.
+  if (!created) return id === '' ? null : id;
   try {
     await notifier.notify({ id, fullName, company, email, phone, accounts, message });
     await asSystem(db, (trx) => trx.updateTable('demo_requests').set({ forwarded_at: new Date() }).where('id', '=', id).execute());

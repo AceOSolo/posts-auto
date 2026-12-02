@@ -126,13 +126,48 @@
   width: 100%;
 }
 
-.footer {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+/* Fiche du compte : le résumé, puis le formulaire replié. */
+.facts {
+  display: grid;
+  grid-template-columns: minmax(0, 11rem) minmax(0, 1fr);
   gap: 8px 16px;
+  margin: 0 0 16px;
+}
+
+.facts dt {
+  color: var(--muted);
   font-size: 0.92rem;
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.editProfile > summary {
+  width: fit-content;
+  list-style: none;
+  cursor: pointer;
+}
+
+.editProfile > summary::-webkit-details-marker {
+  display: none;
+}
+
+.editProfile[open] > summary {
+  margin-bottom: 14px;
+}
+
+@media (max-width: 480px) {
+  .facts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  .facts dd {
+    margin-bottom: 8px;
+  }
 }
 
 .options {

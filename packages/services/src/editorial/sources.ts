@@ -3,9 +3,10 @@
  * posts, en citant le lien. Gérées par l'équipe de rédaction ; visibles par tous les membres.
  * La relève elle-même est faite par la tâche « veille », avec la protection du réseau interne.
  */
-import { type Database, type Tx, asUser } from '@posts-auto/db';
+import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
+import { requirePlanFeature } from '../billing/entitlements.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 
 export interface ContentSource {
@@ -74,9 +75,16 @@ export function checkSourceUrl(raw: string): string {
   return url.toString();
 }
 
+/** Membre de l'espace d'abord (rien n'est dit de la formule à un tiers), puis droit de la formule. */
+async function requireSourcesIncluded(db: Database, userId: string, workspaceId: string, now: Date): Promise<void> {
+  await asUser(db, userId, (trx) => requireRole(trx, userId, workspaceId));
+  await asSystem(db, (trx) => requirePlanFeature(trx, userId, workspaceId, 'sources', now));
+}
+
 export async function addSource(db: Database, userId: string, workspaceId: string, input: { url: string; label: string }, now: Date): Promise<string> {
   const url = checkSourceUrl(input.url);
   const label = cleanText(input.label, 200) ?? new URL(url).hostname;
+  await requireSourcesIncluded(db, userId, workspaceId, now);
   return asUser(db, userId, async (trx) => {
     if (!canManageContent(await requireRole(trx, userId, workspaceId))) throw new ForbiddenError('editSources');
     const existing = await trx.selectFrom('content_sources').select('id').where('workspace_id', '=', workspaceId).where('url', '=', url).executeTakeFirst();
@@ -88,6 +96,7 @@ export async function addSource(db: Database, userId: string, workspaceId: strin
 }
 
 export async function setSourceEnabled(db: Database, userId: string, workspaceId: string, sourceId: string, enabled: boolean, now: Date): Promise<void> {
+  if (enabled) await requireSourcesIncluded(db, userId, workspaceId, now);
   await asUser(db, userId, async (trx) => {
     if (!canManageContent(await requireRole(trx, userId, workspaceId))) throw new ForbiddenError('editSources');
     const row = await trx.updateTable('content_sources').set({ enabled }).where('id', '=', sourceId).where('workspace_id', '=', workspaceId).returning('id').executeTakeFirst();

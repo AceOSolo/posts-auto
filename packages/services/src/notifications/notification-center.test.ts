@@ -35,7 +35,7 @@ describe('notifications dans l’application', () => {
   it('liste les siennes seulement, dans l’application, avec un texte et un lien', async () => {
     const { items, unread } = await listNotifications(db, me);
     expect(unread).toBe(2);
-    expect(items.map((n) => n.title).sort()).toEqual(['Un post de JP attend votre validation (départ dans 3 h)', 'Votre post a été publié sur LinkedIn'].sort());
+    expect(items.map((n) => n.title).sort()).toEqual(['Un post de JP attend votre validation, avant son créneau', 'Votre post a été publié sur LinkedIn'].sort());
     expect(items.find((n) => n.title.startsWith('Un post de JP'))?.href).toBe('/posts/p1');
   });
 

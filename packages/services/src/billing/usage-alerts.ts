@@ -1,7 +1,8 @@
 /**
  * FAC-04 : alerte à 80 % puis à 100 % du quota de la période, une seule fois par seuil,
  * pour les espaces abonnés. Destinataires : administrateurs de l'espace et propriétaires de
- * l'organisation. L'appelant (tâche de fond) enregistre les notifications.
+ * l'organisation ; chez une agence, ses propriétaires seuls, car l'abonnement ne regarde pas
+ * ses clients. L'appelant (tâche de fond) enregistre les notifications.
  */
 import { type Database, asSystem } from '@posts-auto/db';
 import { allowanceForWorkspace } from './allowance.ts';
@@ -23,7 +24,8 @@ export async function dueUsageAlerts(db: Database, now: Date): Promise<UsageAler
     const workspaces = await trx
       .selectFrom('workspaces as w')
       .innerJoin('subscriptions as s', 's.org_id', 'w.org_id')
-      .select(['w.id', 'w.name', 'w.org_id'])
+      .innerJoin('organizations as o', 'o.id', 'w.org_id')
+      .select(['w.id', 'w.name', 'w.org_id', 'o.kind'])
       .where('s.status', 'in', ['active', 'past_due'])
       .execute();
     const alerts: UsageAlert[] = [];
@@ -45,7 +47,7 @@ export async function dueUsageAlerts(db: Database, now: Date): Promise<UsageAler
           .returning('kind')
           .execute();
         if (!inserted.some((r) => r.kind === kind)) continue;
-        const admins = await trx.selectFrom('workspace_members').select('user_id').where('workspace_id', '=', w.id).where('role', '=', 'admin').execute();
+        const admins = w.kind === 'agence' ? [] : await trx.selectFrom('workspace_members').select('user_id').where('workspace_id', '=', w.id).where('role', '=', 'admin').execute();
         const owners = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', w.org_id).where('role', '=', 'owner').execute();
         alerts.push({
           workspaceId: w.id,

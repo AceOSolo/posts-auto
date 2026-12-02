@@ -1,3 +1,4 @@
+import { timeLabel } from '@posts-auto/core';
 import {
   AVATAR_CONSENT_TEXT,
   IMAGE_RATIOS,
@@ -15,10 +16,13 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../../components/flash.tsx';
 import { PageHeader } from '../../../../../../components/page-header.tsx';
+import { SubmitButton } from '../../../../../../components/submit-button.tsx';
 import { database } from '../../../../../../server/context.ts';
+import { messageFor } from '../../../../../../server/messages.ts';
 import { requireUserId } from '../../../../../../server/session.ts';
 import { addExampleAction, addSuggestedSlotAction, declareAvatarAction, deleteExampleAction, revokeAvatarAction, savePreferencesAction, saveProfileAction } from '../../../fiche-actions.ts';
 import { SLOT_ROWS } from '../../../fiche-constants.ts';
+import cardStyles from '../../comptes.module.css';
 
 export const metadata: Metadata = { title: 'Fiche du compte' };
 export const dynamic = 'force-dynamic';
@@ -59,6 +63,17 @@ export default async function AccountProfilePage({
   const lockAll = !rights.canEditAll;
   const moments = await postingTimesAdvice(db, userId, accountId, new Date(), profile.usualSlots);
   const unit = moments.metric === 'taux' ? 'interactions pour 1 000 impressions' : 'interactions par post';
+  const canEditProfile = rights.canEditAll || rights.canEditOwn;
+  const perWeek = (count: number) => `${count} post${count > 1 ? 's' : ''} par semaine`;
+  const facts: readonly (readonly [string, string])[] = [
+    ['Voix', profile.voice === 'je' ? '« Je »' : profile.voice === 'nous' ? '« Nous »' : 'Non précisée'],
+    ['Sensibilité', SENSITIVITY[profile.sensitivity] ?? profile.sensitivity],
+    ['Rythme', `${perWeek(profile.postsPerWeek)}${profile.optionalPerWeek > 0 ? `, plus ${profile.optionalPerWeek} en option` : ''}`],
+    ['Visuels avec photo', IMAGE_RATIOS.find((ratio) => ratio.value === profile.aiImageRatio)?.label ?? 'Non précisé'],
+    ['Créneaux habituels', profile.usualSlots.length === 0 ? 'Aucun' : profile.usualSlots.map((slot) => `${WEEKDAYS[slot.weekday]} à ${timeLabel(slot.time)}`).join(', ')],
+    ['Ton', profile.tenor || 'Non précisé'],
+    ['Sujets à éviter', profile.avoid || 'Aucun'],
+  ];
 
   return (
     <>
@@ -76,6 +91,17 @@ export default async function AccountProfilePage({
 
       <section aria-labelledby="fiche-titre" id="fiche">
         <h2 id="fiche-titre">Fiche du compte</h2>
+        <dl className={cardStyles.facts}>
+          {facts.map(([label, value]) => (
+            <div key={label} style={{ display: 'contents' }}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {canEditProfile && (
+        <details className={cardStyles.editProfile} open={messageFor(message)?.tone === 'error'}>
+        <summary className="button primary">Modifier la fiche</summary>
         <form action={saveProfileAction.bind(null, workspaceId, accountId)} className="stack">
           <fieldset disabled={lockAll}>
             <legend>Voix et rythme</legend>
@@ -98,7 +124,7 @@ export default async function AccountProfilePage({
               <input id="rythme" name="rythme" type="number" min={0} max={14} defaultValue={profile.postsPerWeek} />
               <label htmlFor="options">Posts en option par semaine</label>
               <input id="options" name="options" type="number" min={0} max={14} defaultValue={profile.optionalPerWeek} />
-              <label htmlFor="part-photos">Visuels avec photo (VIS-04)</label>
+              <label htmlFor="part-photos">Visuels avec photo</label>
               <select id="part-photos" name="part-photos" defaultValue={String(profile.aiImageRatio)} aria-describedby="part-photos-aide">
                 {IMAGE_RATIOS.map((ratio) => (
                   <option key={ratio.value} value={String(ratio.value)}>
@@ -145,18 +171,20 @@ export default async function AccountProfilePage({
               <textarea id="a-eviter" name="a-eviter" rows={3} defaultValue={profile.avoid ?? ''} />
             </div>
           </fieldset>
-          {(rights.canEditAll || rights.canEditOwn) && (
-            <button type="submit" className="primary">
-              Enregistrer la fiche
-            </button>
-          )}
+          <SubmitButton className="primary" pendingLabel="Enregistrement…">
+            Enregistrer la fiche
+          </SubmitButton>
           {!rights.canEditAll && rights.canEditOwn && <p className="hint">En tant que titulaire, vous réglez le ton et les sujets à éviter.</p>}
         </form>
+        </details>
+        )}
       </section>
 
       <section aria-labelledby="moments-titre" id="moments">
         <h2 id="moments-titre">Meilleurs moments pour publier</h2>
-        {moments.groups.length === 0 ? (
+        {moments.statsUnavailable ? (
+          <p className="muted">Les statistiques LinkedIn de ce profil ne sont pas disponibles pour le moment.</p>
+        ) : moments.groups.length === 0 ? (
           <p className="muted">
             Pas encore assez de posts mesurés pour conseiller un moment : {moments.measured} sur {moments.needed} (statistiques LinkedIn relevées une semaine après la publication, sur les six
             derniers mois).
@@ -175,7 +203,7 @@ export default async function AccountProfilePage({
               <form action={addSuggestedSlotAction.bind(null, workspaceId, accountId)} className="inline-fields">
                 <input type="hidden" name="jour" value={moments.best.weekday} />
                 <input type="hidden" name="heure" value={moments.best.suggestedTime} />
-                <button type="submit">{`Ajouter le créneau du ${WEEKDAY_NAMES[moments.best.weekday]} à ${moments.best.suggestedTime.replace(':', ' h ')}`}</button>
+                <button type="submit">{`Ajouter le créneau du ${WEEKDAY_NAMES[moments.best.weekday]} à ${timeLabel(moments.best.suggestedTime)}`}</button>
               </form>
             )}
             <details>
