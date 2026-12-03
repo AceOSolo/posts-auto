@@ -96,6 +96,9 @@ await asSystem(db, async (trx) => {
   await trx
     .insertInto('workspace_members')
     .values([
+      // Comme à l'inscription : le propriétaire est administrateur de son premier espace. Sans
+      // cela, les autres membres ne voient pas son nom et ses comptes passent pour « sans titulaire ».
+      { workspace_id: ws.id, user_id: users['jp'] as string, role: 'admin' },
       { workspace_id: ws.id, user_id: users['alexis'] as string, role: 'admin' },
       { workspace_id: ws.id, user_id: users['claire'] as string, role: 'contributor' },
       { workspace_id: ws.id, user_id: users['direction'] as string, role: 'viewer' },
@@ -243,7 +246,7 @@ await asSystem(db, async (trx) => {
     return row.id;
   };
 
-  await post(
+  const jpPost = await post(
     jpProfile,
     slot(1, '12:00'),
     'Le document unique, ce n’est pas un classeur qui dort dans un tiroir.\n\nCette semaine, trois clients m’ont posé la même question : « à quelle fréquence faut-il le mettre à jour ? » La réponse courte : au moins une fois par an, et à chaque changement important (nouvel équipement, nouveau poste, accident).\n\nEt vous, quand avez-vous relu le vôtre pour la dernière fois ?',
@@ -261,7 +264,7 @@ await asSystem(db, async (trx) => {
     ],
   });
   await post(jpProfile, slot(4, '12:00'), 'Prévention : ce que la nouvelle réglementation change pour les PME (version validée).', { status: 'valide' });
-  await post(pageSecutop, slot(-1, '12:00'), 'Bienvenue à nos deux nouveaux formateurs ! (post déjà publié)', { status: 'publie' });
+  const publishedPost = await post(pageSecutop, slot(-1, '12:00'), 'Bienvenue à nos deux nouveaux formateurs ! (post déjà publié)', { status: 'publie' });
   // Meilleurs moments pour publier : posts publiés des semaines passées, avec leurs statistiques
   // à J+7. Ceux du mardi midi marchent nettement mieux que ceux du mercredi matin.
   // Jour de la semaine à Paris, comme `slot` : en UTC, il serait faux juste après minuit.
@@ -279,13 +282,36 @@ await asSystem(db, async (trx) => {
     const id = await post(pageSecutop, slot(pastDay(weeksAgo, weekday), time), body, { status: 'publie' });
     await trx.insertInto('post_stats').values({ post_id: id, workspace_id: ws.id, day_offset: 7, ...stats }).execute();
   }
-  await post(claireProfile, slot(0, '08:30'), 'Trois réflexes pour bien démarrer la semaine en sécurité.', {
+  const failedPost = await post(claireProfile, slot(0, '08:30'), 'Trois réflexes pour bien démarrer la semaine en sécurité.', {
     status: 'erreur',
     error: 'LinkedIn est momentanément indisponible : nouvel essai plus tard.',
   });
-  await post(pageSecutop, slot(1, '15:00'), 'Nos prochaines sessions de formation incendie sont ouvertes. (post replanifié faute de validation)', {
+  const movedPost = await post(pageSecutop, slot(1, '15:00'), 'Nos prochaines sessions de formation incendie sont ouvertes. (post replanifié faute de validation)', {
     reschedule: slot(-1, '15:00'),
   });
+
+  // Centre de notifications (NOT-01) : quelques nouvelles et quelques déjà lues.
+  const hoursAgo = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
+  const inApp = (user: string, kind: string, payload: Record<string, unknown>, at: Date, read: boolean) => ({
+    user_id: users[user] as string,
+    workspace_id: ws.id,
+    kind,
+    payload,
+    channel: 'in_app',
+    created_at: at,
+    read_at: read ? at : null,
+  });
+  await trx
+    .insertInto('notifications')
+    .values([
+      inApp('alexis', 'publication_erreur', { postId: failedPost, accountName: 'Claire Durand' }, hoursAgo(1), false),
+      inApp('alexis', 'post_replanifie', { postId: movedPost, accountName: 'Secutop' }, hoursAgo(20), false),
+      inApp('alexis', 'posts_prets', { count: 3 }, hoursAgo(50), true),
+      inApp('alexis', 'post_publie', { postId: publishedPost }, hoursAgo(26), true),
+      inApp('jp', 'rappel_validation', { postId: jpPost, accountName: 'Jean-Pierre Martin', scheduledAt: slot(1, '12:00').toISOString(), timeZone: 'Europe/Paris' }, hoursAgo(2), false),
+      inApp('jp', 'recap_hebdo', { count: 1, week: monday }, hoursAgo(72), true),
+    ])
+    .execute();
 
   // Incrément 1c : médiathèque (VIS-08). L'IA y choisit une vraie photo quand son nom, son
   // dossier ou ses mots-clés reprennent le sujet du post ; les modèles de départ sont copiés

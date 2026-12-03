@@ -185,6 +185,22 @@
   align-items: center;
 }
 
+/* Le triangle natif disparaît avec `display: flex` : il est redessiné. */
+.autoOption > summary::before,
+.options > summary::before {
+  content: '▶';
+  content: '▶' / '';
+  flex: none;
+  margin-right: 0.5em;
+  font-size: 0.7em;
+  transition: transform 0.15s ease;
+}
+
+.autoOption[open] > summary::before,
+.options[open] > summary::before {
+  transform: rotate(90deg);
+}
+
 .optionsBody {
   display: flex;
   flex-direction: column;

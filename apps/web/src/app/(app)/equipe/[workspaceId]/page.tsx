@@ -24,7 +24,10 @@ function shiftWeek(monday: string, weeks: number): string {
 }
 
 function slot(at: Date, timeZone: string): string {
-  return frenchDateTime({ timeZone, weekday: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(at);
+  // « jeu. 3 à 8 h 30 » : sans le « à », Intl colle le jour et l'heure (« jeu. 3 08:30 »).
+  const day = frenchDateTime({ timeZone, weekday: 'short', day: 'numeric' }).format(at);
+  const time = frenchDateTime({ timeZone, hour: '2-digit', minute: '2-digit' }).format(at);
+  return `${day} à ${time}`;
 }
 
 /** VAL-07 : tous les posts de la semaine, par compte et par statut, pour la com'. */

@@ -21,7 +21,10 @@ try {
     if (!outcome.ok) throw new Error(`Connexion refusée pour ${email}`);
     sessions[key] = outcome.session.sessionToken;
   }
-  const workspace = await asSystem(db, (trx) => trx.selectFrom('workspaces').select('id').where('name', 'like', '%Secutop%').orderBy('created_at').executeTakeFirstOrThrow());
+  // L'espace de la démonstration, même si la base locale contient d'autres organisations « Secutop ».
+  const workspace = await asSystem(db, (trx) =>
+    trx.selectFrom('workspaces as w').innerJoin('organizations as o', 'o.id', 'w.org_id').select('w.id').where('o.name', '=', 'Démo Secutop').orderBy('w.created_at').executeTakeFirstOrThrow(),
+  );
   const page = await asSystem(db, (trx) => trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspace.id).where('display_name', '=', 'Secutop').executeTakeFirstOrThrow());
   writeFileSync(new URL('./.sessions.json', import.meta.url), JSON.stringify({ ...sessions, workspaceId: workspace.id, pageAccountId: page.id }, null, 2));
   console.log('Sessions prêtes pour les tests dans le navigateur.');

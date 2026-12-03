@@ -128,6 +128,9 @@ li:nth-child(3n) > .tessere { background: var(--vert); transform: rotate(3deg); 
 .faq-list { max-width: 50rem; display: grid; gap: 10px; }
 .faq-list details { background: var(--surface); border: 2px solid var(--border-strong); border-radius: 16px; padding: 4px 18px; }
 .faq-list summary { cursor: pointer; font-weight: 700; min-height: 44px; display: flex; align-items: center; padding: 8px 0; }
+/* Le triangle natif disparaît avec `display: flex` : il est redessiné. */
+.faq-list summary::before { content: '▶'; content: '▶' / ''; flex: none; margin-right: 0.6em; font-size: 0.7em; transition: transform 0.15s ease; }
+.faq-list details[open] > summary::before { transform: rotate(90deg); }
 .faq-list p { margin: 0 0 14px; color: var(--muted); }
 
 /* Pages de contenu */

@@ -502,6 +502,16 @@ details.report summary { cursor: pointer; color: var(--muted); }
 /* GEN-08 : retouches par l'IA. */
 details.assist { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; margin-top: 12px; }
 details.assist summary { cursor: pointer; font-weight: 600; min-height: 32px; display: flex; align-items: center; }
+
+/* Volets dont le résumé est en flex : le triangle natif disparaît, il est redessiné ici. */
+section.visual summary::before,
+details.photos summary::before,
+.decide summary::before,
+details.assist summary::before { content: '▶'; content: '▶' / ''; flex: none; margin-right: 0.5em; font-size: 0.7em; transition: transform 0.15s ease; }
+section.visual details[open] > summary::before,
+details.photos[open] > summary::before,
+.decide details[open] > summary::before,
+details.assist[open] > summary::before { transform: rotate(90deg); }
 ol.hooks { padding-left: 20px; }
 ol.hooks li { margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
 ol.hooks form { display: contents; }
