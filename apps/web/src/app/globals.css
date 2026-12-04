@@ -155,6 +155,8 @@ a:hover { color: var(--primary-hover); }
 .app-content > main, .app-notices { width: 100%; max-width: var(--content-width); margin-inline: auto; padding: 0; }
 /* Même bord gauche sur toutes les pages ; seul le planning utilise toute la largeur. */
 .app-shell:not(:has(table.planning)) .app-content > main > *, .app-notices > * { max-width: var(--text-width); }
+/* Pages en deux colonnes (accueil, ligne éditoriale) : la largeur du contenu, pas celle du texte. */
+.app-shell:not(:has(table.planning)) .app-content > main > .wide { max-width: 1120px; }
 .app-content > main > h1:first-child, .page-head h1 { margin-top: 0; }
 .app-content > main > details:not([class]) { margin: 10px 0; }
 .app-content > main > details:not([class]) > summary { padding: 6px 0; font-weight: 600; cursor: pointer; }
@@ -503,15 +505,25 @@ details.report summary { cursor: pointer; color: var(--muted); }
 details.assist { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; margin-top: 12px; }
 details.assist summary { cursor: pointer; font-weight: 600; min-height: 32px; display: flex; align-items: center; }
 
-/* Volets dont le résumé est en flex : le triangle natif disparaît, il est redessiné ici. */
-section.visual summary::before,
-details.photos summary::before,
-.decide summary::before,
-details.assist summary::before { content: '▶'; content: '▶' / ''; flex: none; margin-right: 0.5em; font-size: 0.7em; transition: transform 0.15s ease; }
-section.visual details[open] > summary::before,
-details.photos[open] > summary::before,
-.decide details[open] > summary::before,
-details.assist[open] > summary::before { transform: rotate(90deg); }
+/* Volets de l'appli : un chevron dessiné remplace le triangle du navigateur.
+   Spécificité nulle (:where) : chaque page garde la main sur la taille et la couleur.
+   Exclus : les menus à icône, le site public et les résumés habillés en bouton. */
+:where(.app-content) :where(details:not(.page-menu, .li-more, .reminders)) > summary:where(:not([class])) {
+  display: flex; align-items: center; gap: 10px; min-height: 40px; list-style: none; cursor: pointer; font-weight: 600;
+  transition: color 0.15s;
+}
+:where(.app-content) :where(details:not(.page-menu, .li-more, .reminders)) > summary:where(:not([class]))::-webkit-details-marker { display: none; }
+:where(.app-content) :where(details:not(.page-menu, .li-more, .reminders)) > summary:where(:not([class]))::before {
+  content: ''; flex: none; width: 6px; height: 6px; margin: 0 2px 0 3px;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg); transition: transform 0.15s ease;
+}
+:where(.app-content) :where(details[open]:not(.page-menu, .li-more, .reminders)) > summary:where(:not([class]))::before { transform: translateY(-2px) rotate(45deg); }
+:where(.app-content) :where(details:not(.page-menu, .li-more, .reminders)) > summary:where(:not([class])):hover { color: var(--link); }
+:where(.app-content) :where(details:not(.page-menu, .li-more, .reminders)) > summary:where(:not([class])):focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) {
+  :where(.app-content) details > summary::before { transition: none; }
+}
 ol.hooks { padding-left: 20px; }
 ol.hooks li { margin: 8px 0; display: flex; flex-direction: column; gap: 6px; }
 ol.hooks form { display: contents; }

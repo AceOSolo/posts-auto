@@ -102,7 +102,7 @@ test.describe('agence : chacun son périmètre', () => {
   test('W2-07 : un client à un seul espace garde un écran sans filtre', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL as string, sessions().jp);
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Mes posts' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^À valider/ })).toBeVisible();
     await expect(page.getByLabel('Client affiché')).toHaveCount(0);
   });
 

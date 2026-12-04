@@ -42,3 +42,28 @@
 .row form {
   margin: 0;
 }
+
+/* Volets « Modifier… » : collés au texte fermés, aérés une fois ouverts. */
+.text details {
+  margin-top: 4px;
+}
+
+.text details + details {
+  margin-top: 0;
+}
+
+.text details[open] {
+  margin-bottom: 8px;
+}
+
+.text details > p {
+  margin-top: 4px;
+}
+
+.text details form {
+  max-width: 28rem;
+}
+
+.text details button {
+  align-self: flex-start;
+}

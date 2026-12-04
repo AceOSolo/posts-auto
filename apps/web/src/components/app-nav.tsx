@@ -9,7 +9,7 @@ import { type NavContext, type NavRole, type NavSection, type NavTab, type Remin
 const WORKSPACE_COOKIE = 'rostra_espace';
 
 const ICONS: Record<SectionId, ReactNode> = {
-  valider: <path d="M20 6 9 17l-5-5" />,
+  accueil: <path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1Z" />,
   creer: <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />,
   equipe: <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8" />,
   parametres: <path d="M4 7h10M18 7h2M4 17h2M10 17h10M16 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM8 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z" />,
@@ -64,7 +64,7 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
   const sections = buildSections({ workspaceId, role: roleIn(workspaceId), owned, platformAdmin, billingHidden: billingHidden(workspaceId) });
   const { section: current, tab: currentTab } = locate(sections, pathname);
   const badges: Partial<Record<SectionId, { readonly count: number; readonly label: string }>> = {
-    valider: { count: toValidate, label: `${toValidate} post${toValidate > 1 ? 's' : ''} à valider` },
+    accueil: { count: toValidate, label: `${toValidate} post${toValidate > 1 ? 's' : ''} à valider` },
     compte: { count: unread, label: `${unread} notification${unread > 1 ? 's' : ''} non lue${unread > 1 ? 's' : ''}` },
   };
 
@@ -97,11 +97,11 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
 
   return (
     <header className="app-side">
-      <Link href="/" className="brand" aria-label="Rostra, mes posts">
+      <Link href="/" className="brand" aria-label="Rostra, accueil">
         {brand}
       </Link>
 
-      {/* Valider et Mon compte ne dépendent pas d'un espace : le sélecteur n'y changerait rien. */}
+      {/* Accueil et Mon compte ne dépendent pas d'un espace : le sélecteur n'y changerait rien. */}
       {workspaces.length > 1 && workspaceId !== null && inPath !== null && (
         <div className="workspace-switch">
           <label htmlFor="espace-courant" className="visually-hidden">

@@ -3,7 +3,7 @@
  * Aucune dépendance à React : la correspondance entre une adresse et sa rubrique se lit ici.
  */
 
-export type SectionId = 'valider' | 'creer' | 'equipe' | 'parametres' | 'compte';
+export type SectionId = 'accueil' | 'creer' | 'equipe' | 'parametres' | 'compte';
 
 export interface NavTab {
   readonly label: string;
@@ -59,11 +59,11 @@ const isDrafting = (segments: readonly string[]) => segments[0] === 'planning' &
 
 /** Les rubriques ; celles qui dépendent d'un espace disparaissent quand il n'y en a pas. */
 export function buildSections({ workspaceId, role, owned, platformAdmin, billingHidden = false }: NavContext): NavSection[] {
-  const valider: NavSection = {
-    id: 'valider',
-    label: 'Valider',
+  const accueil: NavSection = {
+    id: 'accueil',
+    label: 'Accueil',
     href: '/',
-    tabs: [{ label: 'Mes posts', href: '/', matches: (s) => s.length === 0 || s[0] === 'posts' }],
+    tabs: [{ label: 'Accueil', href: '/', matches: (s) => s.length === 0 || s[0] === 'posts' }],
   };
   const compte: NavSection = {
     id: 'compte',
@@ -75,13 +75,13 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
       ...(platformAdmin ? [{ label: 'Back-office', href: '/admin', matches: under('admin') }] : []),
     ],
   };
-  if (workspaceId === null) return [valider, compte];
+  if (workspaceId === null) return [accueil, compte];
 
   const id = workspaceId;
   const canManage = role === 'owner' || role === 'admin';
   const canEdit = canManage || role === 'editor';
   return [
-    valider,
+    accueil,
     {
       id: 'creer',
       label: 'Créer',

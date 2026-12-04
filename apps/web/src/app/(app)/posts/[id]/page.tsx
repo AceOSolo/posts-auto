@@ -193,7 +193,7 @@ export default async function PostPage({
   return (
     <>
       <p className="back-link">
-        <Link href="/">← Mes posts</Link>
+        <Link href="/">← Accueil</Link>
       </p>
       <PageHeader
         title={

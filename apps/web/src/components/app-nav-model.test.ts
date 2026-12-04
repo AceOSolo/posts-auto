@@ -7,7 +7,7 @@ const tabs = (sections: ReturnType<typeof buildSections>, id: string) => section
 
 describe('menu en cinq rubriques', () => {
   it('garde cinq rubriques', () => {
-    expect(buildSections(context).map((s) => s.label)).toEqual(['Valider', 'Créer', 'Équipe', 'Paramètres', 'Mon compte']);
+    expect(buildSections(context).map((s) => s.label)).toEqual(['Accueil', 'Créer', 'Équipe', 'Paramètres', 'Mon compte']);
   });
 
   it('W2-15 : le contact d’un client d’agence n’a pas l’onglet Abonnement', () => {

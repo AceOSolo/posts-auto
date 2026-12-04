@@ -107,7 +107,7 @@ try {
   const jp = await sessionFor('jp@demo.example.test');
   const home = await get('/', jp);
   const homeHtml = await home.text();
-  check('« Mes posts » de JP', home.status === 200 && homeHtml.includes('Mes posts') && homeHtml.includes('document unique'));
+  check('accueil de JP', home.status === 200 && homeHtml.includes('À valider') && homeHtml.includes('document unique'));
   check('phrase de départ affichée (VAL-04)', /Partira .* si validé/.test(homeHtml));
   check('marqueur à compléter signalé', homeHtml.includes('passage à compléter'));
 
@@ -150,7 +150,7 @@ try {
 
   const claire = await sessionFor('claire@demo.example.test');
   const claireHome = await (await get('/', claire)).text();
-  check('photos dans « Mes posts » de Claire', claireHome.includes('/media/'));
+  check('photos sur l’accueil de Claire', claireHome.includes('/media/'));
   const assetId = /\/media\/([0-9a-f-]{36})/.exec(claireHome)?.[1];
   const image = await get(`/media/${assetId}`, claire);
   check('image servie à une personne de l’espace', image.status === 200 && image.headers.get('content-type') === 'image/png');
@@ -635,7 +635,7 @@ try {
       `HTTP ${sample.status} → ${sample.headers.get('location') ?? ''}`,
     );
     const newHome = (await (await get('/', newSession)).text()).replace(/<!-- -->/g, '');
-    check('indicateur « prêt à publier » sur « Mes posts » (ONB-08)', newHome.includes('démarrage, 1 étape sur 5') && newHome.includes('Continuer le démarrage'));
+    check('prochaine étape du démarrage sur l’accueil (ONB-08)', newHome.includes('1 étape faite sur 5') && newHome.includes('Continuer le démarrage'));
     check('pas d’indicateur pour l’espace déjà en place', !(await (await get('/', alexis)).text()).includes('Continuer le démarrage'));
     check('rappel d’essai gratuit : 14 jours, 0 post sur 10, 0 compte sur 3 (ONB-06)', newHome.includes('Essai gratuit : 14 jours restants') && newHome.includes('0 post sur 10, 0 compte LinkedIn sur 3.'));
     check('pas de bandeau d’essai pour Secutop', !(await (await get('/', alexis)).text()).includes('Essai gratuit'));

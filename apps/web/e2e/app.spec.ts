@@ -6,9 +6,9 @@ test.describe('application (VAL, PLA, VIS, SUI)', () => {
     await signIn(context, baseURL as string, sessions().jp);
   });
 
-  test('« Mes posts » : posts à valider, phrase de départ ; accessible, tient sur l’écran', async ({ page }) => {
+  test('Accueil : posts à valider, phrase de départ ; accessible, tient sur l’écran', async ({ page }) => {
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Mes posts' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /^À valider/ })).toBeVisible();
     await expect(page.getByText(/Partira .* si validé/).first()).toBeVisible();
     await expectNoHorizontalScroll(page);
     await expectAccessible(page);

@@ -6,7 +6,7 @@ export default function NotFound() {
       <h1>Page introuvable</h1>
       <p>Cette page n’existe pas, ou vous n’y avez pas accès.</p>
       <p>
-        <Link href="/">Retour à mes posts</Link>
+        <Link href="/">Retour à l’accueil</Link>
       </p>
     </main>
   );
