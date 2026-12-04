@@ -265,7 +265,7 @@ Deux entrées distinctes, comme aujourd'hui : l'**idée** est un sujet à placer
 | VAL-08 | Un post validé peut être retiré (repassé « à valider ») ou corrigé tant qu'il n'est pas parti ; au-delà, seule la modification sur LinkedIn est possible (S : édition via l'API si disponible) | M |
 | VAL-09 | Historique du post : versions du texte, décisions (qui, quand, délégation), replanifications, reprises | M |
 | VAL-10 | Tout est tracé dans le journal d'audit de l'espace | M |
-| VAL-11 | « Publier sans me demander » : option désactivée par défaut, activée par le titulaire seul pour son propre compte, avec accord tracé. Restent à valider : marqueurs, contenus issus d'un article, d'une idée ou d'une demande (M6), reprises, posts retouchés par une personne, visuels en attente ou illisibles. À la désactivation, les posts validés automatiquement et pas encore partis repassent « à valider » | S |
+| VAL-11 | **Retiré le 04/12/2026** (décision D2) : la politique IA de LinkedIn pour les développeurs interdit de publier un contenu généré par IA sans intervention de la personne ; chaque post est validé par une personne avant de partir, et c'est un argument de vente. Les accords déjà donnés sont retirés (migration 063). Anciennement : « Publier sans me demander », activé par le titulaire pour son propre compte | — |
 
 ### 5.10 Publication (PUB)
 

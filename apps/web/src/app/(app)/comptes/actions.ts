@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { asUser } from '@posts-auto/db';
 import { connectionScopes } from '@posts-auto/linkedin';
-import { ForbiddenError, NotFoundError, RefusedError, SUBMIT_TOKEN_FIELD, confirmPageConnection, connectionApproval, connectionHolder, connectionLimit, decideConnectionRequest, disconnectAccount, inviteToConnect, isManagedByAgency, notifyConnectionLimit, profileConnectionLimit, requestConnectionApproval, requireCanConnectPages, requireCanConnectProfile, setAutoValidate, setPublishMode, submissionToken } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, SUBMIT_TOKEN_FIELD, confirmPageConnection, connectionApproval, connectionHolder, connectionLimit, decideConnectionRequest, disconnectAccount, inviteToConnect, isManagedByAgency, notifyConnectionLimit, profileConnectionLimit, requestConnectionApproval, requireCanConnectPages, requireCanConnectProfile, setPublishMode, submissionToken } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { cookies, headers } from 'next/headers';
 import { notFound, redirect } from 'next/navigation';
@@ -193,25 +193,6 @@ export async function disconnectAction(workspaceId: string, accountId: string): 
   let message = 'compte-deconnecte';
   try {
     await disconnectAccount(database(), userId, accountId, new Date());
-  } catch (error) {
-    if (error instanceof NotFoundError) notFound();
-    if (error instanceof ForbiddenError) message = 'interdit';
-    else throw error;
-  }
-  redirect(`/comptes/${workspaceId}?message=${message}`);
-}
-
-/** VAL-11 : « Publier sans me demander », activé par le titulaire avec son accord explicite. */
-export async function autoValidateAction(workspaceId: string, accountId: string, formData: FormData): Promise<void> {
-  if (!UUID.test(workspaceId) || !UUID.test(accountId)) notFound();
-  const userId = await requireUserId();
-  const enabled = formData.get('actif') === 'oui';
-  if (enabled && formData.get('accord') !== 'oui') redirect(`/comptes/${workspaceId}?message=accord-validation-auto`);
-  const forwarded = (await headers()).get('x-forwarded-for')?.split(',')[0]?.trim();
-  const ip = forwarded && /^[\d.:a-f]+$/i.test(forwarded) ? forwarded : undefined;
-  let message = enabled ? 'validation-auto-activee' : 'validation-auto-desactivee';
-  try {
-    await setAutoValidate(database(), userId, accountId, enabled, new Date(), ip);
   } catch (error) {
     if (error instanceof NotFoundError) notFound();
     if (error instanceof ForbiddenError) message = 'interdit';

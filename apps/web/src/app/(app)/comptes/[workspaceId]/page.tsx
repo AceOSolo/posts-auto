@@ -11,7 +11,7 @@ import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
 import { askReconnectAction, delegatesAction, pauseAction } from '../../espace/actions.ts';
 import { STEP_COOKIE, parseStepCookie } from '../../demarrage/step-cookie.ts';
-import { askAgencyForPageAction, autoValidateAction, decideConnectionAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
+import { askAgencyForPageAction, decideConnectionAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
 import { InviteHolderForm } from '../invite-holder-form.tsx';
 import { AccountAvatar } from './account-avatar.tsx';
 import styles from './comptes.module.css';
@@ -43,9 +43,6 @@ function accountState(account: AccountSummary, billedHere: boolean): { text: str
   }
   if (account.publishMode === 'webhook') {
     return { text: `Publication par un ancien scénario (${account.webhookHost ?? 'webhook'}). La publication automatique peut le remplacer.`, tone: 'stateInfo' };
-  }
-  if (account.autoValidate) {
-    return { text: 'Pilote automatique : les posts partent sans validation. Seuls ceux qui méritent une relecture restent à valider.', tone: 'stateOk' };
   }
   if (!account.hasUsualSlots) return { text: 'Compte connecté. Ses posts partent aux premiers créneaux libres de la semaine ; vous pouvez choisir les vôtres.', tone: 'stateInfo' };
   return { text: 'Tout est en place : vos posts validés partent automatiquement au bon créneau.', tone: 'stateOk' };
@@ -257,32 +254,6 @@ export default async function AccountsPage({
                     </p>
                     {(mainAction !== 'fiche' || (slotsMissing && onboardingOpen)) && <Link href={`/comptes/${workspaceId}/fiche/${account.id}`}>Personnaliser la voix et le rythme</Link>}
                     {canReconnect && !needsReconnect && <Link href={`/comptes/${workspaceId}/connecter`}>Reconnecter mon profil</Link>}
-                    {/* VAL-11 : le titulaire seul peut publier sans validation, sur son propre compte. */}
-                    {account.isMine &&
-                      account.publishMode === 'auto' &&
-                      !needsReconnect &&
-                      account.status !== 'paused' &&
-                      (account.autoValidate ? (
-                        <form action={autoValidateAction.bind(null, workspaceId, account.id)}>
-                          <input type="hidden" name="actif" value="non" />
-                          <SubmitButton className={styles.autoOff}>Revoir mes posts avant publication</SubmitButton>
-                        </form>
-                      ) : (
-                        <details className={styles.autoOption}>
-                          <summary>Publier sans me demander</summary>
-                          <form action={autoValidateAction.bind(null, workspaceId, account.id)} className={styles.autoForm}>
-                            <input type="hidden" name="actif" value="oui" />
-                            <p>
-                              Vos posts partiront en votre nom, sans relecture. Restent à valider : les passages à compléter, les sujets tirés d’un article, d’une idée ou d’une demande, et
-                              les posts que vous avez retouchés.
-                            </p>
-                            <label className="check">
-                              <input type="checkbox" name="accord" value="oui" required /> J’accepte que mes posts soient publiés sans ma validation. Je reste responsable de leur contenu.
-                            </label>
-                            <SubmitButton className="primary">Activer</SubmitButton>
-                          </form>
-                        </details>
-                      ))}
                     {/* PUB-09 : en pause, le post validé est envoyé par e-mail au titulaire au créneau. */}
                     {account.canDisconnect && mainAction !== 'reprendre-auto' && publishModeForm}
                     {/* ROL-01 : qui peut valider à la place du titulaire. */}

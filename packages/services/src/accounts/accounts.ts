@@ -374,10 +374,13 @@ export const AUTO_VALIDATE_TEXT_VERSION = 'publier-sans-me-demander-v1-2026-11';
 const AUTO_VALIDATE_OFF_REASON = 'Publication sans validation désactivée par le titulaire : nouvelle validation nécessaire';
 
 /**
- * VAL-11 : « Publier sans me demander ». Seul le titulaire décide, pour son propre compte. À la
- * désactivation, les posts validés automatiquement et pas encore partis repassent « à valider ».
+ * VAL-11 : « Publier sans me demander », retiré le 04/12/2026 (décision D2) : la politique IA de
+ * LinkedIn interdit de publier un contenu généré par IA sans intervention de la personne. Il ne
+ * s'active plus ; la désactivation reste possible et remet « à valider » les posts validés
+ * automatiquement et pas encore partis.
  */
 export async function setAutoValidate(db: Database, userId: string, accountId: string, enabled: boolean, now: Date, ip?: string): Promise<void> {
+  if (enabled) throw new RefusedError('publication_auto_retiree', 'La publication sans validation n’est plus proposée : chaque post est validé par une personne avant de partir.');
   const account = await asUser(db, userId, async (trx) => {
     const row = await trx.selectFrom('social_accounts').select(['workspace_id', 'holder_user_id']).where('id', '=', accountId).executeTakeFirst();
     if (row === undefined) throw new NotFoundError('Compte');

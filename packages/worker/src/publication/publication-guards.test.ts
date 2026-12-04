@@ -153,7 +153,9 @@ describe('une relance ne survit pas à une déconnexion (V1-01)', () => {
 
   it('variante : « publier sans me demander » retiré pendant une relance', async () => {
     const s = await scene();
-    await setAutoValidate(db, s.holderId, s.accountId, true, minutes(-10));
+    // Accord donné avant le retrait de l'option (D2) : il ne s'active plus par le service.
+    await asSystem(db, (trx) => trx.insertInto('account_consents').values({ workspace_id: s.workspaceId, account_id: s.accountId, user_id: s.holderId, kind: 'auto_validate', text_version: 'test', granted_at: minutes(-10) }).execute());
+    await expect(setAutoValidate(db, s.holderId, s.accountId, true, minutes(-9))).rejects.toMatchObject({ code: 'publication_auto_retiree' });
     const postId = await validated(s);
     await asSystem(db, (trx) =>
       trx.insertInto('post_status_history').values({ workspace_id: s.workspaceId, post_id: postId, from_status: 'a_valider', to_status: 'valide', actor_kind: 'system', reason: 'Validé automatiquement : le titulaire a activé « publier sans me demander »', at: minutes(-5) }).execute(),

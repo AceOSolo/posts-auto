@@ -19,8 +19,7 @@ export default function TermsOfUsePage() {
       </p>
       <h2>3. Validation et responsabilité des contenus</h2>
       <p>
-        Chaque post est soumis à la validation de son titulaire ou d’une personne qu’il a désignée. Le titulaire peut aussi activer, pour son propre compte, la publication sans validation : il donne alors son accord pour que ses posts partent automatiquement, à l’exception de ceux qui
-        demandent une relecture, et il peut retirer cet accord à tout moment.
+        Chaque post est soumis à la validation de son titulaire ou d’une personne qu’il a désignée : aucun post ne part sans cette validation.
       </p>
       <p>
         Les textes proposés par l’IA peuvent contenir des erreurs : le titulaire et la personne qui valide restent responsables du contenu publié sous leur nom ou celui de leur organisation. Les marqueurs « À COMPLÉTER » et « À VÉRIFIER » doivent être traités avant publication. Voir{' '}

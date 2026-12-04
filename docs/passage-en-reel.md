@@ -17,7 +17,7 @@ Les délais sont des estimations, sauf mention « officiel ». LinkedIn ne publi
 | # | Décision | Choix appliqué en attendant | À trancher avant |
 | --- | --- | --- | --- |
 | D1 | **Statistiques des profils.** LinkedIn limite à 48 h la conservation des données d'activité des membres. Trois options : les afficher à la demande sans les conserver, obtenir un accord écrit pour une durée plus longue, ou y renoncer | Permission `r_member_postAnalytics` **non demandée**. Les écrans disent « pas disponibles pour le moment ». Aucun chiffre de profil n'est gardé plus de 48 h. Les statistiques des pages fonctionnent dès l'accès accordé | Étape 8. Ajouter une permission plus tard oblige chaque client à se reconnecter |
-| D2 | **« Publier sans me demander » (VAL-11).** La politique IA de LinkedIn demande de limiter la publication automatique sans implication de l'utilisateur. Cette option peut faire refuser le palier Standard | Non modifié par ce lot | Étape 8 |
+| D2 | **« Publier sans me demander » (VAL-11).** La politique IA de LinkedIn demande de limiter la publication automatique sans implication de l'utilisateur | **Tranché le 04/12/2026 : retiré** (migration 063, accords retirés ; option supprimée de l'écran, de la page de connexion et des CGU) | — |
 | D3 | **Vendre aux profils avant le palier Standard ?** Reconnexion tous les 60 jours et pas de statistiques, ce qui contredit en partie le principe « zéro effort » | Aucune vente ouverte | Étape 11 |
 | D4 | **Exports de statistiques de membres** (CSV, PDF) : à relire au regard de la règle LinkedIn « No Transfer/Exporting Member Data » | Sans chiffre de profil en production, ces exports ne contiennent que des données de pages | Étape 22 |
 
