@@ -48,13 +48,13 @@ npm run start -w @posts-auto/worker  # tâches de fond : publication, rédaction
 En développement :
 - `LINKEDIN_MODE=fake` simule LinkedIn (connexion et publication) ;
 - `AI_MODE=fake` simule l'IA, avec des textes de démonstration marqués comme tels. Ce réglage est obligatoire pour simuler : sans lui ni clé Anthropic, la rédaction reste à l'arrêt ;
-- `IMAGE_MODE=fake` simule le générateur d'images ; sans ce réglage, aucune image n'est générée et les visuels prennent une photo de la médiathèque ou sont des visuels texte.
+- `IMAGE_MODE=fake` simule le générateur d'images ; en réel, `IMAGE_MODE` liste les fournisseurs dans l'ordre de secours (`higgsfield,openai,bfl`). Sans ce réglage, aucune image n'est générée et les visuels prennent une photo de la médiathèque ou sont des visuels texte.
 
 Les tâches de fond exigent `TOKEN_ENCRYPTION_KEYS` et `TOKEN_ENCRYPTION_KEY_ID` (voir `.env.example`).
 
 Connexion : saisir `jp@demo.example.test` (titulaire), `alexis@…` (communication, déléguée sur la page), `claire@…` (formatrice) ou `direction@…` (lecture seule). Le lien de connexion s'affiche dans la console du serveur.
 
-Variables d'environnement (voir `.env.example`) : `DATABASE_URL`, `APP_URL`, `MEDIA_ROOT`, `TOKEN_ENCRYPTION_KEYS`, `TOKEN_ENCRYPTION_KEY_ID`, `AI_MODE`, `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_USD_TO_EUR`, `SUPPORT_EMAIL`, `IMAGE_MODE`, `HIGGSFIELD_API_KEY_ID`, `HIGGSFIELD_API_KEY_SECRET`, `HIGGSFIELD_MODEL`, `HIGGSFIELD_COST_USD`.
+Variables d'environnement (voir `.env.example`) : `DATABASE_URL`, `APP_URL`, `MEDIA_ROOT`, `TOKEN_ENCRYPTION_KEYS`, `TOKEN_ENCRYPTION_KEY_ID`, `AI_MODE`, `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_USD_TO_EUR`, `SUPPORT_EMAIL`, `IMAGE_MODE`, `HIGGSFIELD_API_KEY_ID`, `HIGGSFIELD_API_KEY_SECRET`, `HIGGSFIELD_MODEL`, `HIGGSFIELD_COST_USD`, `OPENAI_API_KEY`, `OPENAI_IMAGE_MODEL`, `OPENAI_IMAGE_QUALITY`, `OPENAI_IMAGE_COST_USD`, `BFL_API_KEY`, `BFL_MODEL`, `BFL_BASE_URL`.
 
 ## Commandes
 

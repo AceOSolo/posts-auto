@@ -104,7 +104,7 @@ export default function HowWritingWorksPage() {
         </li>
         <li>Seul ce qui est utile à la rédaction lui est transmis : sources, ligne éditoriale, fiche du compte. Jamais vos jetons LinkedIn.</li>
         <li>
-          Les images générées le sont par un service spécialisé (Higgsfield), à partir d’une courte description de la scène : ni le texte du
+          Les images générées le sont par un service spécialisé (Higgsfield, OpenAI ou Black Forest Labs), à partir d’une courte description de la scène : ni le texte du
           post, ni vos photos ne lui sont envoyés.
         </li>
         <li>Les statistiques LinkedIn des profils personnels ne servent à la rédaction qu’avec l’accord du titulaire.</li>

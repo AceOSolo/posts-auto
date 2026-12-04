@@ -1,27 +1,26 @@
 /**
  * Connecteur Higgsfield (VIS-05, section 8.3) : images fixes seulement.
  *
- * Écrit d'après la documentation publique de l'API (docs.higgsfield.ai, consultée le
- * 13/11/2026) ; à vérifier avec une vraie clé avant la mise en service :
+ * D'après la documentation de l'API (docs.higgsfield.ai, consultée le 04/12/2026) :
  * - soumission : POST {base}/{modèle}, en-tête « Authorization: Key {id}:{secret} »,
  *   corps JSON propre au modèle (prompt, aspect_ratio…), en-tête Idempotency-Key ;
  * - réponse : { status: "queued", request_id, status_url, cancel_url } ;
  * - suivi : GET status_url jusqu'à « completed » (images[].url), ou « failed », « nsfw »
- *   (refusé par la modération), « canceled » ; les fichiers restent 7 jours.
+ *   (refusé par la modération), « canceled » ; les fichiers restent 7 jours ;
+ * - erreurs : 401 clé refusée, 403 solde insuffisant (solde prépayé en dollars).
  *
  * L'image est téléchargée aussitôt et convertie en JPEG si son format n'est pas accepté
- * par LinkedIn (PNG, JPEG, GIF). Le modèle par défaut est SOUL Standard, dont les
- * paramètres sont documentés ; un autre modèle ne reçoit que prompt et aspect_ratio.
+ * par LinkedIn. Le modèle par défaut est SOUL V2 (0,006 $ l'image en 1080p, estimation de
+ * l'API le 04/12/2026, contre 0,188 $ pour SOUL Standard) ; les modèles SOUL reçoivent leurs
+ * paramètres documentés, un autre modèle ne reçoit que prompt et aspect_ratio.
  */
 import { randomUUID } from 'node:crypto';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { type GeneratedImage, type ImageGenerator, type ImageRequest, imagePrompt } from './image-generator.ts';
+import { type GeneratedImage, type ImageGenerator, type ImageRequest, ImageGenerationError, imagePrompt, normalizeImage } from './image-generator.ts';
 
 export const HIGGSFIELD_BASE_URL = 'https://api.higgsfield.ai';
-export const HIGGSFIELD_DEFAULT_MODEL = 'higgsfield-ai/soul/standard';
+export const HIGGSFIELD_DEFAULT_MODEL = 'higgsfield-ai/soul/v2/standard';
 /** Proportions acceptées par SOUL. */
 export const HIGGSFIELD_ASPECTS = ['1:1', '4:3', '3:4', '16:9', '9:16', '3:2', '2:3'] as const;
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 export interface HiggsfieldOptions {
   readonly keyId: string;
@@ -37,22 +36,12 @@ export interface HiggsfieldOptions {
   readonly sleep?: (ms: number) => Promise<void>;
 }
 
-/** Erreur du générateur ; `retryable` : un nouvel essai plus tard peut réussir. */
-export class ImageGenerationError extends Error {
-  override readonly name = 'ImageGenerationError';
-  readonly retryable: boolean;
-  constructor(message: string, retryable: boolean) {
-    super(message);
-    this.retryable = retryable;
-  }
-}
-
 /** Proportion acceptée la plus proche de la zone photo du modèle. */
-export function nearestAspect(width: number, height: number): (typeof HIGGSFIELD_ASPECTS)[number] {
+export function nearestAspect<T extends string>(width: number, height: number, aspects: readonly T[] = HIGGSFIELD_ASPECTS as unknown as readonly T[]): T {
   const target = Math.log(width / height);
-  let best: (typeof HIGGSFIELD_ASPECTS)[number] = '1:1';
+  let best = aspects[0] as T;
   let distance = Number.POSITIVE_INFINITY;
-  for (const aspect of HIGGSFIELD_ASPECTS) {
+  for (const aspect of aspects) {
     const [w, h] = aspect.split(':').map(Number) as [number, number];
     const d = Math.abs(Math.log(w / h) - target);
     if (d < distance) {
@@ -64,30 +53,11 @@ export function nearestAspect(width: number, height: number): (typeof HIGGSFIELD
 }
 
 function httpError(status: number, detail: string): ImageGenerationError {
-  if (status === 401 || status === 403) return new ImageGenerationError(`clé Higgsfield refusée (HTTP ${status})`, false);
-  if (status === 402) return new ImageGenerationError('crédits Higgsfield épuisés (HTTP 402)', false);
-  if (status === 400 || status === 422) return new ImageGenerationError(`demande refusée par Higgsfield (HTTP ${status}) : ${detail.slice(0, 200)}`, false);
+  if (status === 401) return new ImageGenerationError('clé Higgsfield refusée (HTTP 401)', false, 'auth');
+  // 403 : solde du compte API insuffisant (docs.higgsfield.ai, « Errors », vérifié le 04/12/2026).
+  if (status === 402 || status === 403) return new ImageGenerationError(`solde Higgsfield insuffisant (HTTP ${status})`, false, 'balance');
+  if (status === 400 || status === 404 || status === 422) return new ImageGenerationError(`demande refusée par Higgsfield (HTTP ${status}) : ${detail.slice(0, 200)}`, false, 'request');
   return new ImageGenerationError(`Higgsfield indisponible (HTTP ${status})`, true);
-}
-
-type Mime = 'image/png' | 'image/jpeg';
-
-function signature(bytes: Uint8Array): Mime | 'image/gif' | null {
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif';
-  return null;
-}
-
-/** PNG et JPEG gardés tels quels ; tout autre format (WebP…) converti en JPEG. */
-async function normalize(bytes: Uint8Array): Promise<{ bytes: Uint8Array; mime: Mime }> {
-  const kind = signature(bytes);
-  if (kind === 'image/png' || kind === 'image/jpeg') return { bytes, mime: kind };
-  const image = await loadImage(Buffer.from(bytes)).catch(() => null);
-  if (image === null) throw new ImageGenerationError('image reçue illisible', true);
-  const canvas = createCanvas(image.width, image.height);
-  canvas.getContext('2d').drawImage(image, 0, 0);
-  return { bytes: new Uint8Array(await canvas.encode('jpeg', 90)), mime: 'image/jpeg' };
 }
 
 export class HiggsfieldImageGenerator implements ImageGenerator {
@@ -152,7 +122,7 @@ export class HiggsfieldImageGenerator implements ImageGenerator {
         case 'failed':
           throw new ImageGenerationError(`génération échouée${typeof state.error === 'string' ? ` : ${state.error.slice(0, 200)}` : ''}`, true);
         case 'nsfw':
-          throw new ImageGenerationError('image refusée par la modération de Higgsfield', false);
+          throw new ImageGenerationError('image refusée par la modération de Higgsfield', false, 'moderation');
         case 'canceled':
           throw new ImageGenerationError('génération annulée', true);
         default:
@@ -163,9 +133,7 @@ export class HiggsfieldImageGenerator implements ImageGenerator {
 
     const download = await this.#fetch(imageUrl, { signal: AbortSignal.timeout(60_000) }).catch(() => null);
     if (download === null || !download.ok) throw new ImageGenerationError('téléchargement de l’image impossible', true);
-    const raw = new Uint8Array(await download.arrayBuffer());
-    if (raw.length === 0 || raw.length > MAX_IMAGE_BYTES) throw new ImageGenerationError('image reçue vide ou trop lourde', false);
-    const image = await normalize(raw);
+    const image = await normalizeImage(new Uint8Array(await download.arrayBuffer()));
     return { ...image, provider: this.provider, model: this.model, prompt, costUsd: this.#options.costUsd ?? 0 };
   }
 }

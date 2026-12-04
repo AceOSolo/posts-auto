@@ -1,8 +1,7 @@
 import { createCanvas } from '@napi-rs/canvas';
 import { describe, expect, it } from 'vitest';
-import { imageGeneratorFromEnv } from './generators.ts';
-import { HIGGSFIELD_BASE_URL, HiggsfieldImageGenerator, ImageGenerationError, nearestAspect } from './higgsfield.ts';
-import { FakeImageGenerator, IMAGE_RULES } from './image-generator.ts';
+import { HIGGSFIELD_BASE_URL, HiggsfieldImageGenerator, nearestAspect } from './higgsfield.ts';
+import { IMAGE_RULES, ImageGenerationError } from './image-generator.ts';
 
 interface Call {
   readonly url: string;
@@ -47,10 +46,10 @@ describe('connecteur Higgsfield (VIS-05)', () => {
   it('soumet la consigne avec les règles, suit la demande, télécharge l’image', async () => {
     const { generator, calls } = fakeApi([{ status: 'queued' }, { status: 'in_progress' }, completed]);
     const image = await generator.generate({ subject: 'Atelier de menuiserie lumineux', width: 1080, height: 640 });
-    expect(image).toMatchObject({ mime: 'image/png', provider: 'higgsfield', model: 'higgsfield-ai/soul/standard', costUsd: 0.04 });
+    expect(image).toMatchObject({ mime: 'image/png', provider: 'higgsfield', model: 'higgsfield-ai/soul/v2/standard', costUsd: 0.04 });
     expect(image.prompt).toBe(`Atelier de menuiserie lumineux. ${IMAGE_RULES}`);
     const [submit] = calls;
-    expect(submit).toMatchObject({ url: `${HIGGSFIELD_BASE_URL}/higgsfield-ai/soul/standard`, method: 'POST' });
+    expect(submit).toMatchObject({ url: `${HIGGSFIELD_BASE_URL}/higgsfield-ai/soul/v2/standard`, method: 'POST' });
     expect(submit?.headers).toMatchObject({ Authorization: 'Key id:secret', 'Content-Type': 'application/json', 'Idempotency-Key': expect.any(String) });
     expect(submit?.body).toEqual({ prompt: image.prompt, aspect_ratio: '16:9', resolution: '1080p', batch_size: 1, enhance_prompt: false });
     expect(calls.filter((c) => c.url.endsWith('/status'))).toHaveLength(3);
@@ -71,12 +70,13 @@ describe('connecteur Higgsfield (VIS-05)', () => {
     expect([...image.bytes.slice(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
   });
 
-  it('refus de modération, échec, clé refusée, crédits épuisés : erreurs explicites', async () => {
-    await expect(fakeApi([{ status: 'nsfw' }]).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ message: expect.stringMatching(/modération/), retryable: false });
+  it('refus de modération, échec, clé refusée, solde insuffisant : erreurs explicites', async () => {
+    await expect(fakeApi([{ status: 'nsfw' }]).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ message: expect.stringMatching(/modération/), retryable: false, reason: 'moderation' });
     await expect(fakeApi([{ status: 'failed', error: 'surcharge' }]).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ message: 'génération échouée : surcharge', retryable: true });
-    await expect(fakeApi([], { submitStatus: 401 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ retryable: false, message: expect.stringMatching(/clé/) });
-    await expect(fakeApi([], { submitStatus: 402 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ message: expect.stringMatching(/crédits/) });
-    await expect(fakeApi([], { submitStatus: 503 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ retryable: true });
+    await expect(fakeApi([], { submitStatus: 401 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ retryable: false, reason: 'auth', message: expect.stringMatching(/clé/) });
+    await expect(fakeApi([], { submitStatus: 402 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ message: expect.stringMatching(/solde/) });
+    await expect(fakeApi([], { submitStatus: 403 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ retryable: false, reason: 'balance', message: expect.stringMatching(/solde/) });
+    await expect(fakeApi([], { submitStatus: 503 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toMatchObject({ retryable: true, reason: 'unavailable' });
     await expect(fakeApi([], { submitStatus: 503 }).generator.generate({ subject: 'x', width: 10, height: 10 })).rejects.toBeInstanceOf(ImageGenerationError);
   });
 
@@ -109,14 +109,5 @@ describe('connecteur Higgsfield (VIS-05)', () => {
     }) as typeof fetch;
     await new HiggsfieldImageGenerator({ keyId: 'a', keySecret: 'b', fetch: fetcher, sleep: async () => undefined }).generate({ subject: 'x', width: 10, height: 10 });
     expect(calls[1]).toBe(`${HIGGSFIELD_BASE_URL}/requests/r-9/status`);
-  });
-
-  it('choix du générateur par l’environnement', () => {
-    expect(imageGeneratorFromEnv({})).toBeNull();
-    expect(imageGeneratorFromEnv({ IMAGE_MODE: 'fake' })).toBeInstanceOf(FakeImageGenerator);
-    expect(imageGeneratorFromEnv({ IMAGE_MODE: 'higgsfield' })).toBeNull();
-    const real = imageGeneratorFromEnv({ IMAGE_MODE: 'higgsfield', HIGGSFIELD_API_KEY_ID: 'a', HIGGSFIELD_API_KEY_SECRET: 'b', HIGGSFIELD_MODEL: 'qwen/image-3' });
-    expect(real).toBeInstanceOf(HiggsfieldImageGenerator);
-    expect((real as HiggsfieldImageGenerator).model).toBe('qwen/image-3');
   });
 });

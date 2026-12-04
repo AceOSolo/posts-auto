@@ -5,7 +5,49 @@
  * Règles imposées à chaque demande : scène sans personne identifiable, sans texte, sans logo
  * ni marque réelle. Une image générée est toujours marquée comme telle (VIS-12).
  */
-import { createCanvas } from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
+
+/**
+ * Cause d'un échec, pour la chaîne de générateurs : un refus de modération tient au sujet ;
+ * les autres causes tiennent au fournisseur (clé, solde, panne, demande qu'il n'accepte pas).
+ */
+export type ImageFailureCause = 'auth' | 'balance' | 'moderation' | 'request' | 'unavailable';
+
+/** Erreur d'un générateur ; `retryable` : un nouvel essai plus tard peut réussir. */
+export class ImageGenerationError extends Error {
+  override readonly name = 'ImageGenerationError';
+  readonly retryable: boolean;
+  readonly reason: ImageFailureCause;
+  constructor(message: string, retryable: boolean, reason: ImageFailureCause = 'unavailable') {
+    super(message);
+    this.retryable = retryable;
+    this.reason = reason;
+  }
+}
+
+/** Taille maximale d'une image reçue d'un fournisseur. */
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+type Mime = 'image/png' | 'image/jpeg';
+
+function signature(bytes: Uint8Array): Mime | 'image/gif' | null {
+  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return 'image/gif';
+  return null;
+}
+
+/** Formats acceptés par LinkedIn : PNG et JPEG gardés tels quels, tout autre format (WebP…) converti en JPEG. */
+export async function normalizeImage(bytes: Uint8Array): Promise<{ bytes: Uint8Array; mime: Mime }> {
+  if (bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) throw new ImageGenerationError('image reçue vide ou trop lourde', false, 'request');
+  const kind = signature(bytes);
+  if (kind === 'image/png' || kind === 'image/jpeg') return { bytes, mime: kind };
+  const image = await loadImage(Buffer.from(bytes)).catch(() => null);
+  if (image === null) throw new ImageGenerationError('image reçue illisible', true);
+  const canvas = createCanvas(image.width, image.height);
+  canvas.getContext('2d').drawImage(image, 0, 0);
+  return { bytes: new Uint8Array(await canvas.encode('jpeg', 90)), mime: 'image/jpeg' };
+}
 
 export interface ImageRequest {
   /** Sujet de la scène, décrit sans nom propre de personne ni de marque. */

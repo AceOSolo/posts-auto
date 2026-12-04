@@ -56,8 +56,41 @@ export async function checkHiggsfieldKey(getJson: GetJson, keyId: string, keySec
   return 'clé acceptée';
 }
 
-export function higgsfieldCostIssue(raw: string | undefined): string | null {
-  return Number.parseFloat(raw ?? '') > 0 ? null : 'HIGGSFIELD_COST_USD absent : chaque image serait comptée à 0 dans le suivi des marges';
+/** Coût d'une image non renseigné : chaque image serait comptée à 0 dans le suivi des marges. */
+export function imageCostIssue(key: string, raw: string | undefined): string | null {
+  return Number.parseFloat(raw ?? '') > 0 ? null : `${key} absent : chaque image serait comptée à 0 dans le suivi des marges`;
+}
+
+export const higgsfieldCostIssue = (raw: string | undefined) => imageCostIssue('HIGGSFIELD_COST_USD', raw);
+
+/**
+ * Clé OpenAI : la liste des modèles ne génère rien. Le modèle d'images réglé doit y figurer
+ * (absent : arrêté, ou organisation pas encore vérifiée pour les modèles d'images).
+ */
+export async function checkOpenAiImages(getJson: GetJson, apiKey: string, model: string): Promise<string> {
+  const { status, body } = await getJson('https://api.openai.com/v1/models', { Authorization: `Bearer ${apiKey}`, accept: 'application/json' });
+  if (status === 401 || status === 403) throw new Error(`clé refusée (HTTP ${status})`);
+  if (status !== 200) throw new Error(`service indisponible (HTTP ${status})`);
+  const found = ((body['data'] as { id?: unknown; shutdown_date?: unknown }[] | undefined) ?? []).find((m) => m.id === model);
+  if (found === undefined) throw new Error(`modèle ${model} absent du compte : arrêté, ou organisation à vérifier chez OpenAI`);
+  const shutdown = found.shutdown_date;
+  if (typeof shutdown === 'number' || typeof shutdown === 'string') {
+    const date = new Date(typeof shutdown === 'number' ? shutdown * 1000 : shutdown);
+    if (!Number.isNaN(date.getTime())) return `clé acceptée, ${model} (arrêt annoncé le ${date.toISOString().slice(0, 10)} : changer de modèle avant)`;
+  }
+  return `clé acceptée, ${model}`;
+}
+
+/** Black Forest Labs : solde du compte (1 crédit = 0,01 $) ; vide, aucune image ne part. */
+export async function checkBflCredits(getJson: GetJson, apiKey: string, baseUrl: string): Promise<string> {
+  const { status, body } = await getJson(`${baseUrl.replace(/\/$/, '')}/v1/credits`, { 'x-key': apiKey, accept: 'application/json' });
+  if (status === 401 || status === 403) throw new Error(`clé refusée (HTTP ${status})`);
+  if (status !== 200) throw new Error(`service indisponible (HTTP ${status})`);
+  const credits = Number(body['credits']);
+  if (!Number.isFinite(credits)) throw new Error('solde illisible');
+  const usd = `${credits} crédits, soit ${(credits * 0.01).toFixed(2)} $`;
+  if (credits <= 0) throw new Error(`solde vide (${usd}) : le recharger`);
+  return `solde : ${usd}`;
 }
 
 /**

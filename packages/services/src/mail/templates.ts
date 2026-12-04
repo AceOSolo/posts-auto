@@ -4,6 +4,7 @@
  * Chaque e-mail de notification dit comment régler ses notifications (VAL-05 : désinscription).
  */
 import { frenchDateTime } from '@posts-auto/core';
+import { imageIncidentLines, imageIncidentTitle } from '../notifications/image-incident-text.ts';
 
 export interface RenderedMail {
   readonly subject: string;
@@ -363,6 +364,8 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
         { label: 'Ouvrir la supervision', url: `${ctx.appUrl}/admin/supervision` },
         null,
       );
+    case 'images_fournisseur':
+      return compose(ctx, `Rostra : ${imageIncidentTitle(payload)}`, imageIncidentLines(payload), { label: 'Ouvrir la supervision', url: `${ctx.appUrl}/admin/supervision` }, null);
     case 'generation_terminee': {
       const created = Number(payload['created']);
       const runsUrl = `${ctx.appUrl}/planning/${encodeURIComponent(workspaceId)}/redactions`;

@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { type GetJson, checkBrevoSender, checkHiggsfieldKey, checkStripePortal, checkStripeTax, higgsfieldCostIssue, missingScopeCount, stripeKeyIssue } from './verify-checks.ts';
+import {
+  type GetJson,
+  checkBflCredits,
+  checkBrevoSender,
+  checkHiggsfieldKey,
+  checkOpenAiImages,
+  checkStripePortal,
+  checkStripeTax,
+  higgsfieldCostIssue,
+  imageCostIssue,
+  missingScopeCount,
+  stripeKeyIssue,
+} from './verify-checks.ts';
 
 const server = (routes: Record<string, { status?: number; body?: Record<string, unknown> }>): GetJson =>
   async (url) => {
@@ -65,6 +77,29 @@ describe('Higgsfield', () => {
     expect(higgsfieldCostIssue(undefined)).toMatch(/HIGGSFIELD_COST_USD/);
     expect(higgsfieldCostIssue('0')).toMatch(/HIGGSFIELD_COST_USD/);
     expect(higgsfieldCostIssue('0.04')).toBeNull();
+    expect(imageCostIssue('OPENAI_IMAGE_COST_USD', '')).toMatch(/OPENAI_IMAGE_COST_USD/);
+  });
+});
+
+describe('OpenAI (images)', () => {
+  const models = (data: unknown[]) => server({ '/v1/models': { body: { data } } });
+
+  it('clé acceptée et modèle disponible, avec sa date d’arrêt si elle est annoncée', async () => {
+    await expect(checkOpenAiImages(models([{ id: 'gpt-image-2.6-flare' }]), 'sk', 'gpt-image-2.6-flare')).resolves.toBe('clé acceptée, gpt-image-2.6-flare');
+    await expect(checkOpenAiImages(models([{ id: 'gpt-image-2', shutdown_date: '2027-02-10' }]), 'sk', 'gpt-image-2')).resolves.toMatch(/arrêt annoncé le 2027-02-10/);
+  });
+
+  it('clé refusée, modèle absent', async () => {
+    await expect(checkOpenAiImages(server({ '/v1/models': { status: 401 } }), 'sk', 'm')).rejects.toThrow(/refusée/);
+    await expect(checkOpenAiImages(models([{ id: 'gpt-4o' }]), 'sk', 'gpt-image-2.6-flare')).rejects.toThrow(/absent du compte/);
+  });
+});
+
+describe('Black Forest Labs', () => {
+  it('lit le solde ; vide ou clé refusée : à corriger', async () => {
+    await expect(checkBflCredits(server({ '/v1/credits': { body: { credits: 1250 } } }), 'k', 'https://api.eu.bfl.ai/')).resolves.toBe('solde : 1250 crédits, soit 12.50 $');
+    await expect(checkBflCredits(server({ '/v1/credits': { body: { credits: 0 } } }), 'k', 'https://api.eu.bfl.ai')).rejects.toThrow(/solde vide/);
+    await expect(checkBflCredits(server({ '/v1/credits': { status: 403 } }), 'k', 'https://api.eu.bfl.ai')).rejects.toThrow(/refusée/);
   });
 });
 

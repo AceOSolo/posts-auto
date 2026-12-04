@@ -6,6 +6,7 @@
 import { type Database, asUser } from '@posts-auto/db';
 import { RefusedError } from '../errors.ts';
 import { abandonReasonText, deadlineLabel } from '../mail/templates.ts';
+import { imageIncidentTitle } from './image-incident-text.ts';
 
 /**
  * Types de notification qui peuvent partir par e-mail, dans l'ordre d'affichage des réglages.
@@ -109,6 +110,8 @@ export function describeNotification(kind: string, payload: Record<string, unkno
     }
     case 'ia_suspendue':
       return { title: payload['reason'] === 'auth' ? 'Clé du fournisseur d’IA refusée : tâches en attente' : 'Plafond de dépenses de l’IA atteint : tâches en attente', href: '/admin/supervision' };
+    case 'images_fournisseur':
+      return { title: imageIncidentTitle(payload), href: '/admin/supervision' };
     case 'reprise_manuelle':
       return {
         title: payload['panne'] === true ? `La modification d’un post de ${account} n’a pas pu être faite : corrigez-le vous-même` : `Un post de ${account} doit être repris à la main (3 reprises déjà faites)`,

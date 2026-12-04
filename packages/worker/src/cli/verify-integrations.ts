@@ -13,7 +13,8 @@ import { PAGE_SCOPES, PROFILE_SCOPES, connectionScopes } from '@posts-auto/linke
 import { STRIPE_API_VERSION, checkProductionConfig, stripePriceProblem } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { TokenCipher } from '../secrets/token-cipher.ts';
-import { checkBrevoSender, checkHiggsfieldKey, checkStripePortal, checkStripeTax, higgsfieldCostIssue, missingScopeCount, stripeKeyIssue } from './verify-checks.ts';
+import { BFL_BASE_URL, HIGGSFIELD_DEFAULT_MODEL, OPENAI_DEFAULT_IMAGE_MODEL, imageProvidersFromEnv, missingImageKeys } from '@posts-auto/visuals';
+import { checkBflCredits, checkBrevoSender, checkHiggsfieldKey, checkOpenAiImages, checkStripePortal, checkStripeTax, imageCostIssue, missingScopeCount, stripeKeyIssue } from './verify-checks.ts';
 
 type Outcome = { readonly status: 'ok' | 'ko' | 'skip'; readonly label: string; readonly detail?: string };
 const env = process.env;
@@ -83,13 +84,30 @@ try {
       return `${model.name} (${model.id})`;
     });
 
-  if (env['IMAGE_MODE'] === 'higgsfield') {
-    if (env['HIGGSFIELD_API_KEY_ID'] && env['HIGGSFIELD_API_KEY_SECRET']) await check('Higgsfield : clé', () => checkHiggsfieldKey(getJson, env['HIGGSFIELD_API_KEY_ID'] as string, env['HIGGSFIELD_API_KEY_SECRET'] as string));
-    else ko('Higgsfield', 'HIGGSFIELD_API_KEY_ID et HIGGSFIELD_API_KEY_SECRET obligatoires');
-    const costIssue = higgsfieldCostIssue(env['HIGGSFIELD_COST_USD']);
-    if (costIssue === null) ok('Higgsfield : coût par image', `${env['HIGGSFIELD_COST_USD']} $`);
-    else ko('Higgsfield : coût par image', costIssue);
-  } else skip('Images générées', env['IMAGE_MODE'] === 'fake' ? 'simulées' : 'désactivées');
+  // Images : chaque fournisseur de la chaîne, dans l'ordre de secours.
+  const imageProviders = imageProvidersFromEnv(env).filter((name) => name !== 'fake');
+  for (const name of imageProviders) {
+    const missing = missingImageKeys(name, env);
+    if (missing.length > 0) {
+      ko(`Images ${name}`, `${missing.join(', ')} manquante(s) : fournisseur laissé de côté`);
+      continue;
+    }
+    if (name === 'higgsfield') {
+      await check('Images Higgsfield : clé', () => checkHiggsfieldKey(getJson, env['HIGGSFIELD_API_KEY_ID'] as string, env['HIGGSFIELD_API_KEY_SECRET'] as string));
+      const costIssue = imageCostIssue('HIGGSFIELD_COST_USD', env['HIGGSFIELD_COST_USD']);
+      if (costIssue === null) ok('Images Higgsfield : coût par image', `${env['HIGGSFIELD_COST_USD']} $ (${env['HIGGSFIELD_MODEL'] || HIGGSFIELD_DEFAULT_MODEL})`);
+      else ko('Images Higgsfield : coût par image', costIssue);
+    } else if (name === 'openai') {
+      await check('Images OpenAI : clé et modèle', () => checkOpenAiImages(getJson, env['OPENAI_API_KEY'] as string, env['OPENAI_IMAGE_MODEL'] || OPENAI_DEFAULT_IMAGE_MODEL));
+      const costIssue = imageCostIssue('OPENAI_IMAGE_COST_USD', env['OPENAI_IMAGE_COST_USD']);
+      if (costIssue === null) ok('Images OpenAI : coût par image', `${env['OPENAI_IMAGE_COST_USD']} $`);
+      else ko('Images OpenAI : coût par image', costIssue);
+    } else if (name === 'bfl') {
+      await check('Images Black Forest Labs : clé et solde', () => checkBflCredits(getJson, env['BFL_API_KEY'] as string, env['BFL_BASE_URL'] || BFL_BASE_URL));
+    }
+  }
+  if (imageProviders.length === 0) skip('Images générées', imageProvidersFromEnv(env).includes('fake') ? 'simulées' : 'désactivées');
+  else if (imageProviders.filter((name) => missingImageKeys(name, env).length === 0).length === 1) skip('Images : secours', 'un seul fournisseur configuré, pas de relais s’il tombe');
 
   // --- E-mails ---
   if (!env['BREVO_API_KEY'] || !env['MAIL_FROM']) ko('Brevo', 'BREVO_API_KEY et MAIL_FROM obligatoires : sans eux, aucun e-mail ne part');

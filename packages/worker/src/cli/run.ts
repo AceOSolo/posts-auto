@@ -29,7 +29,8 @@
  * - LINKEDIN_API_VERSION : version AAAAMM de l'API LinkedIn (par défaut 202610) ;
  * - AI_MODE (« anthropic » ou « fake »), ANTHROPIC_API_KEY, AI_MODEL, AI_USD_TO_EUR. Sans IA
  *   configurée, les tâches qui en dépendent attendent sans rien consommer ; le reste tourne ;
- * - IMAGE_MODE : « fake » (images simulées) ; absent, pas d'image générée ;
+ * - IMAGE_MODE : fournisseurs d'images dans l'ordre de secours (« higgsfield,openai,bfl »), ou
+ *   « fake » (images simulées) ; absent, pas d'image générée ;
  * - BILLING_MODE=fake (paiement simulé) ou STRIPE_SECRET_KEY.
  *
  * Journal : une ligne JSON par événement, sur la sortie standard.
@@ -72,6 +73,7 @@ import { startScheduler } from '../runner/scheduler.ts';
 import { runRescheduleTick } from '../scheduling/reschedule-job.ts';
 import { TokenCipher } from '../secrets/token-cipher.ts';
 import { canvaRenderer } from '../visuals/canva-renderer.ts';
+import { alertImageIncident } from '../visuals/image-incidents.ts';
 import { runVisualTick } from '../visuals/visual-job.ts';
 import { runAutoValidationTick } from '../validation/auto-validate.ts';
 
@@ -115,7 +117,14 @@ const model = new GuardedModel(new ThrottledModel(baseModel, { maxConcurrent: po
   onHold: (hold) => log('error', 'ia_suspendue', { raison: hold.reason, jusqua: hold.until.toISOString(), detail: hold.detail, effet: 'rédaction, demandes, reprises et visuels en attente' }),
 });
 const usdToEur = Number.parseFloat(env['AI_USD_TO_EUR'] ?? '0.86');
-const images = imageGeneratorFromEnv(env);
+// Chaîne de générateurs : un fournisseur mis de côté (clé, solde, pannes) est remplacé par le
+// suivant, et l'éditeur est prévenu pour recharger le solde ou corriger la clé.
+const images = imageGeneratorFromEnv(env, {
+  onIncident: (incident) => {
+    log('error', 'images.fournisseur_de_cote', { fournisseur: incident.provider, raison: incident.reason, erreur: incident.message, jusqua: incident.pausedUntil.toISOString() });
+    alertImageIncident(db, incident, new Date()).catch((error: unknown) => log('error', 'images.alerte_impossible', { erreur: error instanceof Error ? error.message : String(error) }));
+  },
+});
 const billing: BillingProvider | null =
   env['BILLING_MODE'] === 'fake' ? new FakeBilling(appUrl) : env['STRIPE_SECRET_KEY'] ? new StripeBilling({ secretKey: env['STRIPE_SECRET_KEY'] }) : null;
 // VIS-07 : Canva du client (CANVA_CLIENT_ID, CANVA_CLIENT_SECRET), ou simulé (CANVA_MODE=fake).

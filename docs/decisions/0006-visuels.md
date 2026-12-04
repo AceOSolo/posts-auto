@@ -52,10 +52,12 @@ Deux risques dominent : un visuel illisible sur téléphone, ou présenté comme
    - La tâche `visuels` du worker la traite toutes les minutes. Elle prend un bail et fait trois essais ; une erreur est gardée pour être affichée. Le nouveau visuel prend la place de l'ancien.
    - Le droit et RÈG-07 sont appliqués au dépôt de la demande. Au moment d'enregistrer, le visuel n'est remplacé que si le post peut encore changer.
    - Une reprise « à modifier » refait le visuel avec les nouveaux mots, en gardant sa photo et son modèle (aucune nouvelle image).
-9. **Générateur d'images derrière une interface.** `ImageGenerator` a trois réalisations :
+9. **Générateur d'images derrière une interface.** `ImageGenerator` a plusieurs réalisations :
    - simulée : développement, tests, démonstration ;
-   - Higgsfield : connecteur écrit d'après la documentation publique de l'API ;
+   - Higgsfield, OpenAI (API Images) et Black Forest Labs (FLUX, hébergement européen) : connecteurs écrits d'après la documentation des API ;
    - aucune : pas de génération, photo de la médiathèque ou visuel texte.
+
+   **Aucun fournisseur n'est indispensable (04/12/2026).** L'éditeur paie les fournisseurs (comptes API prépayés) et revend les images dans les abonnements. `IMAGE_MODE` liste les fournisseurs dans l'ordre de secours (`higgsfield,openai,bfl`) : une chaîne les essaie l'un après l'autre. Un fournisseur dont la clé est refusée ou le solde vide est mis de côté 30 minutes ; une panne, après trois échecs de suite, 10 minutes. Un refus de modération tient au sujet : le suivant est essayé sans pénaliser le fournisseur. Chaque mise de côté prévient les administrateurs de la plateforme (e-mail et application, une fois par jour et par fournisseur). Le coût enregistré est celui du fournisseur qui a produit l'image. Les abonnements grand public (site Higgsfield, connecteurs MCP de Claude, Canva) sont écartés : ils ne permettent pas de servir des clients.
 
    Les règles de la scène (aucune personne identifiable, aucun texte, aucun logo ni marque réelle) sont ajoutées par le code à toute consigne, quelle que soit la description donnée par l'IA. Un refus de modération du fournisseur donne un visuel texte.
 10. **Aperçu en direct sans rien enregistrer.** L'éditeur envoie le brouillon du formulaire au serveur, qui le rend avec des textes d'exemple et le logo de la charte. Rien n'est écrit ; l'accès est réservé aux membres de l'espace. Sans JavaScript, l'aperçu montre le modèle enregistré.

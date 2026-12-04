@@ -74,9 +74,20 @@ describe('garde de mise en production', () => {
   });
 
   it('images Higgsfield sans coût renseigné : alerte, le suivi des marges serait faux', () => {
-    const keys = { IMAGE_MODE: 'higgsfield', HIGGSFIELD_API_KEY_ID: 'id', HIGGSFIELD_API_KEY_SECRET: 'secret' };
+    const keys = { IMAGE_MODE: 'higgsfield,bfl', HIGGSFIELD_API_KEY_ID: 'id', HIGGSFIELD_API_KEY_SECRET: 'secret', BFL_API_KEY: 'k' };
     expect(checkProductionConfig({ ...complete, ...keys }).warnings[0]).toContain('HIGGSFIELD_COST_USD');
-    expect(checkProductionConfig({ ...complete, ...keys, HIGGSFIELD_COST_USD: '0.04' }).warnings).toEqual([]);
+    expect(checkProductionConfig({ ...complete, ...keys, HIGGSFIELD_COST_USD: '0.006' }).warnings).toEqual([]);
+  });
+
+  it('chaîne d’images : un fournisseur sans clé est laissé de côté, un seul fournisseur n’a pas de secours', () => {
+    const higgsfield = { HIGGSFIELD_API_KEY_ID: 'id', HIGGSFIELD_API_KEY_SECRET: 'secret', HIGGSFIELD_COST_USD: '0.006' };
+    const partial = checkProductionConfig({ ...complete, ...higgsfield, IMAGE_MODE: 'higgsfield,openai' });
+    expect(partial.errors).toEqual([]);
+    expect(partial.warnings).toEqual(['OpenAI listé dans IMAGE_MODE sans OPENAI_API_KEY : laissé de côté', 'Un seul fournisseur d’images (Higgsfield) : pas de secours s’il tombe ou si son solde est vide']);
+    expect(checkProductionConfig({ ...complete, IMAGE_MODE: 'openai,bfl' }).errors).toEqual(['OPENAI_API_KEY manquante : aucune image ne peut être générée', 'BFL_API_KEY manquante : aucune image ne peut être générée']);
+    expect(checkProductionConfig({ ...complete, ...higgsfield, IMAGE_MODE: 'higgsfield,fake' }).errors[0]).toContain('IMAGE_MODE=fake');
+    const full = checkProductionConfig({ ...complete, ...higgsfield, IMAGE_MODE: 'higgsfield,openai,bfl', OPENAI_API_KEY: 'sk', BFL_API_KEY: 'k' });
+    expect(full.warnings).toEqual(['OPENAI_IMAGE_COST_USD absent : le coût des images OpenAI serait compté à zéro dans le suivi des marges']);
   });
 
   it('sans Stripe, le pilote démarre avec une alerte ; une clé sans webhook est refusée', () => {

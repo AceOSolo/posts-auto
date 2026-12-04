@@ -43,6 +43,44 @@ function simulatedTextCanBePublished(env: Env): boolean {
   return env['AI_MODE'] === 'fake' && env['LINKEDIN_MODE'] !== 'fake' && filled(env, 'LINKEDIN_CLIENT_ID');
 }
 
+/** Fournisseurs d'images listés dans IMAGE_MODE (même lecture que @posts-auto/visuals, sans charger le rendu). */
+function imageModeNames(env: Env): string[] {
+  return [
+    ...new Set(
+      (env['IMAGE_MODE'] ?? '')
+        .split(',')
+        .map((n) => n.trim().toLowerCase())
+        .filter((n) => n !== ''),
+    ),
+  ];
+}
+
+const IMAGE_PROVIDER_KEYS: Readonly<Record<string, { readonly label: string; readonly keys: readonly string[]; readonly cost: string | null }>> = {
+  higgsfield: { label: 'Higgsfield', keys: ['HIGGSFIELD_API_KEY_ID', 'HIGGSFIELD_API_KEY_SECRET'], cost: 'HIGGSFIELD_COST_USD' },
+  openai: { label: 'OpenAI', keys: ['OPENAI_API_KEY'], cost: 'OPENAI_IMAGE_COST_USD' },
+  // Black Forest Labs donne le coût de chaque image dans sa réponse.
+  bfl: { label: 'Black Forest Labs', keys: ['BFL_API_KEY'], cost: null },
+};
+
+/**
+ * Images : sans fournisseur utilisable, aucune image n'est générée ; un fournisseur sans clé est
+ * laissé de côté ; un seul fournisseur n'a pas de secours ; un coût absent fausse les marges.
+ */
+function checkImageProviders(env: Env, errors: string[], warnings: string[]): void {
+  const listed = imageModeNames(env).filter((n) => n in IMAGE_PROVIDER_KEYS);
+  if (listed.length === 0) return;
+  const usable = listed.filter((n) => (IMAGE_PROVIDER_KEYS[n]?.keys ?? []).every((key) => filled(env, key)));
+  for (const name of listed) {
+    const provider = IMAGE_PROVIDER_KEYS[name] as (typeof IMAGE_PROVIDER_KEYS)[string];
+    const missing = provider.keys.filter((key) => !filled(env, key));
+    if (usable.length === 0) for (const key of missing) errors.push(`${key} manquante : aucune image ne peut être générée`);
+    else if (missing.length > 0) warnings.push(`${provider.label} listé dans IMAGE_MODE sans ${missing.join(' ni ')} : laissé de côté`);
+    else if (provider.cost !== null && !(Number.parseFloat(env[provider.cost] ?? '') > 0))
+      warnings.push(`${provider.cost} absent : le coût des images ${provider.label} serait compté à zéro dans le suivi des marges`);
+  }
+  if (usable.length === 1) warnings.push(`Un seul fournisseur d’images (${IMAGE_PROVIDER_KEYS[usable[0] as string]?.label}) : pas de secours s’il tombe ou si son solde est vide`);
+}
+
 export function checkProductionConfig(env: Env): ProductionConfigReport {
   if (!isPublicDeployment(env)) return { errors: simulatedTextCanBePublished(env) ? [SIMULATED_TEXT_ON_REAL_LINKEDIN] : [], warnings: [] };
   const errors: string[] = [];
@@ -63,7 +101,8 @@ export function checkProductionConfig(env: Env): ProductionConfigReport {
   }
 
   for (const key of SIMULATED_MODES) {
-    if (env[key] === 'fake') errors.push(`${key}=fake interdit en production : ce service serait simulé pour de vrais clients`);
+    const fake = key === 'IMAGE_MODE' ? imageModeNames(env).includes('fake') : env[key] === 'fake';
+    if (fake) errors.push(`${key}=fake interdit en production : ce service serait simulé pour de vrais clients`);
   }
 
   require('TOKEN_ENCRYPTION_KEY_ID', 'les jetons LinkedIn ne peuvent pas être chiffrés');
@@ -78,11 +117,7 @@ export function checkProductionConfig(env: Env): ProductionConfigReport {
   require('BREVO_API_KEY', 'aucun e-mail ne part, liens de connexion compris');
   require('MAIL_FROM', 'aucun e-mail ne part, liens de connexion compris');
 
-  if (env['IMAGE_MODE'] === 'higgsfield') {
-    require('HIGGSFIELD_API_KEY_ID', 'aucune image ne peut être générée');
-    require('HIGGSFIELD_API_KEY_SECRET', 'aucune image ne peut être générée');
-    if (!(Number.parseFloat(env['HIGGSFIELD_COST_USD'] ?? '') > 0)) warnings.push('HIGGSFIELD_COST_USD absent : le coût des images serait compté à zéro dans le suivi des marges');
-  }
+  checkImageProviders(env, errors, warnings);
 
   if (!filled(env, 'STRIPE_SECRET_KEY')) warnings.push('Stripe non configuré : les formules restent indisponibles à la souscription');
   else {
