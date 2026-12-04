@@ -85,6 +85,7 @@ export default async function ApprovalPage({
       <PostPreview
         accountName={preview.accountName}
         accountKind={preview.accountKind}
+        avatarUrl={preview.accountAvatarUrl}
         body={preview.body}
         media={preview.media}
         firstComment={preview.firstComment}

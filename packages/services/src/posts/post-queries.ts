@@ -83,6 +83,8 @@ export interface PostCard {
   readonly accountId: string;
   readonly accountName: string;
   readonly accountKind: 'profile' | 'page';
+  /** Photo du compte, reprise de LinkedIn et renouvelée chaque jour ; null : initiales. */
+  readonly accountAvatarUrl: string | null;
   readonly status: PostStatus;
   readonly scheduledAt: Date;
   readonly timeZone: string;
@@ -159,6 +161,7 @@ function baseQuery(trx: Tx) {
       'p.account_id',
       'a.display_name',
       'a.kind as account_kind',
+      'a.avatar_url',
       'a.holder_user_id',
       'a.status as account_status',
       'a.publish_mode',
@@ -246,6 +249,7 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date, bl
     accountId: row.account_id,
     accountName: row.display_name ?? 'Compte LinkedIn',
     accountKind: row.account_kind as 'profile' | 'page',
+    accountAvatarUrl: row.avatar_url,
     status: row.status,
     scheduledAt: row.scheduled_at,
     timeZone: row.timezone,

@@ -220,7 +220,7 @@ export default async function PostPage({
 
       <div className={styles.layout}>
         <div className={styles.post}>
-          <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} firstComment={post.firstComment} expanded />
+          <PostPreview accountName={post.accountName} accountKind={post.accountKind} avatarUrl={post.accountAvatarUrl} body={post.body} media={post.media} firstComment={post.firstComment} expanded />
           <p className="origin">
             Origine : <strong>{post.origin.label}</strong>
             {post.origin.detail && <> · {post.origin.href ? <Link href={post.origin.href}>{post.origin.detail}</Link> : post.origin.detail}</>}

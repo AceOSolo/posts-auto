@@ -46,6 +46,7 @@ export interface ApprovalPreview {
   readonly postId: string;
   readonly accountName: string;
   readonly accountKind: 'profile' | 'page';
+  readonly accountAvatarUrl: string | null;
   readonly body: string;
   /** Les visuels partent avec le post : ils se relisent avant de valider. */
   readonly media: readonly PostMedia[];
@@ -95,6 +96,7 @@ function readLink(trx: Tx, tokenHash: string) {
       'p.decided_at',
       'a.display_name',
       'a.kind as account_kind',
+      'a.avatar_url',
       'a.status as account_status',
       'a.publish_mode',
       'w.timezone',
@@ -140,6 +142,7 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
     postId: link.post_id,
     accountName: link.display_name ?? 'Compte LinkedIn',
     accountKind: link.account_kind as 'profile' | 'page',
+    accountAvatarUrl: link.avatar_url,
     body: link.body ?? '',
     media,
     firstComment: link.first_comment,

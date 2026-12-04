@@ -93,7 +93,7 @@ function Card({ post, showClient, clientFilter }: { post: PostCard; showClient: 
     <li className={`card ${page.listCard}`}>
       <ClientName post={post} shown={showClient} />
       <p className="departure">{post.departure}</p>
-      <PostPreview accountName={post.accountName} accountKind={post.accountKind} body={post.body} media={post.media} firstComment={post.firstComment} />
+      <PostPreview accountName={post.accountName} accountKind={post.accountKind} avatarUrl={post.accountAvatarUrl} body={post.body} media={post.media} firstComment={post.firstComment} />
       <div className={decision.bar}>
         {post.visualReview !== null || post.visualRequest !== null ? (
           <Link href={`/posts/${post.id}#image-a-revoir`} className={`button primary ${decision.action} ${decision.validate}`}>

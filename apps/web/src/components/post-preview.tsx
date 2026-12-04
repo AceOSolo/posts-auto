@@ -6,6 +6,7 @@
 import { findBlockingMarkers } from '@posts-auto/core';
 import type { PostMedia } from '@posts-auto/services';
 import type { ReactNode } from 'react';
+import { AccountAvatar } from './account-avatar.tsx';
 
 /** Longueur affichée avant « voir plus » sur mobile (environ trois lignes). */
 const FOLD = 210;
@@ -37,9 +38,19 @@ function foldAt(text: string): number {
   return cut;
 }
 
+/** Le globe de LinkedIn : post visible de tous. */
+const PublicIcon = () => (
+  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.4">
+    <circle cx="8" cy="8" r="6.3" />
+    <ellipse cx="8" cy="8" rx="2.6" ry="6.3" />
+    <path d="M1.9 6h12.2M1.9 10h12.2" />
+  </svg>
+);
+
 export function PostPreview({
   accountName,
   accountKind,
+  avatarUrl = null,
   body: rawBody,
   media,
   firstComment = null,
@@ -48,6 +59,8 @@ export function PostPreview({
 }: {
   accountName: string;
   accountKind: 'profile' | 'page';
+  /** Photo reprise de LinkedIn ; sans elle, les initiales. */
+  avatarUrl?: string | null;
   body: string;
   media: readonly PostMedia[];
   /** PUB-07 : publié sous le post, il se relit avec lui avant de valider. */
@@ -59,22 +72,19 @@ export function PostPreview({
   // PUB-08 : une mention s'affiche comme sur LinkedIn, « @Nom de la page ».
   const body = rawBody.replace(/@\[([^\]\n]{1,100})\]\(urn:li:(?:organization|person):[A-Za-z0-9_-]{1,40}\)/g, '@$1');
   const cut = expanded ? body.length : foldAt(body);
-  const initials = accountName
-    .split(/\s+/)
-    .map((word) => word[0] ?? '')
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
 
   return (
     <article className="li-preview" aria-label={`Aperçu LinkedIn du post de ${accountName}`}>
       <header className="li-author">
-        <span className={`li-avatar ${accountKind}`} aria-hidden="true">
-          {initials}
-        </span>
-        <span>
+        <AccountAvatar name={accountName} src={avatarUrl} size={48} className={`li-avatar ${accountKind}`} />
+        <span className="li-who">
           <strong>{accountName}</strong>
-          <small>{accountKind === 'page' ? 'Page' : 'Profil'}</small>
+          <small>
+            Maintenant • <PublicIcon />
+          </small>
+        </span>
+        <span className="li-dots" aria-hidden="true">
+          •••
         </span>
       </header>
       <div className="li-text">
