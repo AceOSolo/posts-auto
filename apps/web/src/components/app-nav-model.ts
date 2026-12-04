@@ -63,6 +63,7 @@ const adminPage =
 
 const ADMIN_PAGES: readonly NavTab[] = [
   { label: 'Organisations', href: '/admin', matches: adminPage(null) },
+  { label: 'Croissance', href: '/admin/croissance', matches: adminPage('croissance') },
   { label: 'Supervision', href: '/admin/supervision', matches: adminPage('supervision') },
   { label: 'Paramètres et IA', href: '/admin/parametres', matches: adminPage('parametres') },
   { label: 'Galerie de départ', href: '/admin/galerie', matches: adminPage('galerie') },
