@@ -100,45 +100,118 @@
 }
 
 .nextActions a:focus-visible,
-.steps a:focus-visible {
+.setup a:focus-visible {
   outline: 2px solid var(--soleil);
   outline-offset: 3px;
 }
 
-.steps {
+/* Configuration du compte : passe avant tout le reste tant qu'elle n'est pas finie. */
+.setup {
   display: flex;
-  flex: 2 1 240px;
   flex-direction: column;
-  gap: 10px;
-  padding: 20px 22px;
-  border-radius: 16px;
-  background: #2a255a;
+  gap: 22px;
+  padding: 28px 30px;
+  border-radius: 22px;
+  background: var(--nuit);
+  color: var(--marbre);
 }
 
-.steps ol {
+.setupHead {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
+}
+
+.setupHead h2 {
+  margin: 0;
+  color: var(--blanc);
+  font-size: 1.85rem;
+  line-height: 1.15;
+}
+
+.setupHead p {
+  margin: 0;
+  color: var(--lavande);
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+
+.setupSteps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 0.95rem;
 }
 
-.steps li {
+.setupSteps li {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
+  padding: 14px 18px;
+  border-radius: 16px;
+  background: #2a255a;
   color: #c9c3e6;
 }
 
-.steps p {
+.stepText {
+  display: flex;
+  flex: 1 1 180px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.stepText strong {
+  color: var(--blanc);
+  font-weight: 600;
+}
+
+.stepText > span {
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
+
+.setupSteps .current {
+  background: var(--marbre);
+  color: var(--nuit-douce);
+}
+
+.setupSteps .current .stepText strong {
+  color: var(--nuit);
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.setupSteps .current :global(.button.primary) {
+  flex: none;
+  border-color: var(--rose);
+  background: var(--rose);
+  color: var(--blanc);
+}
+
+.setupSteps .current a:focus-visible {
+  outline-color: var(--nuit);
+}
+
+.later .stepText strong {
+  color: #c9c3e6;
+}
+
+.stepLink {
+  flex: none;
+  color: var(--soleil);
+  font-weight: 600;
+}
+
+.setupOthers {
   margin: 0;
   color: #c9c3e6;
   font-size: 0.9rem;
 }
 
-.steps a {
+.setupOthers a {
   color: var(--soleil);
 }
 
@@ -166,14 +239,10 @@
   color: var(--nuit);
 }
 
-.current {
-  color: var(--blanc) !important;
-  font-weight: 700;
-}
-
 .current .mark {
-  border-color: var(--soleil);
-  color: var(--soleil);
+  border-color: var(--rose);
+  background: var(--rose);
+  color: var(--blanc);
 }
 
 /* La semaine en quatre chiffres. */
@@ -333,12 +402,23 @@
     font-size: 1.8rem;
   }
 
-  .next {
+  .next,
+  .setup {
     padding: 22px 20px;
   }
 
-  .nextText h2 {
+  .nextText h2,
+  .setupHead h2 {
     font-size: 1.5rem;
+  }
+
+  .setupSteps li {
+    flex-wrap: wrap;
+    padding: 14px;
+  }
+
+  .setupSteps .current :global(.button.primary) {
+    width: 100%;
   }
 
   .stats {

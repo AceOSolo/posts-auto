@@ -111,7 +111,9 @@ export default async function RequestsPage({
               <p className="pre">{request.rawText ?? request.details}</p>
               <p className="muted">
                 {request.accountIds.map((id) => nameOf.get(id) ?? 'Compte').join(', ')}
-                {request.wishedAt && ` · souhaité le ${dateTime.format(request.wishedAt)}`}
+                {/* Une date à moins de 15 minutes de la demande : c'était « dès que possible ». */}
+                {request.wishedAt &&
+                  (request.wishedAt.getTime() - request.createdAt.getTime() < 15 * 60_000 ? ' · dès que possible' : ` · souhaité le ${dateTime.format(request.wishedAt)}`)}
                 {request.photoCount > 0 && ` · ${request.photoCount} photo${request.photoCount > 1 ? 's' : ''}`}
                 {all && request.authorName && ` · demandée par ${request.authorName}`}
               </p>

@@ -47,6 +47,12 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
     if (problem !== null) event.preventDefault();
   };
 
+  /** Saisir une date, ou la recevoir de l'IA, choisit « À une date précise ». */
+  const chooseWhen = (value: 'creneau' | 'vite' | 'date') => {
+    const radio = form.current?.querySelector<HTMLInputElement>(`input[name="quand"][value="${value}"]`);
+    if (radio) radio.checked = true;
+  };
+
   const prefill = () => {
     const element = form.current;
     if (element === null) return;
@@ -66,6 +72,7 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
       }
       if (result.wishedDate !== null) {
         (element.elements.namedItem('date') as HTMLInputElement).value = result.wishedDate;
+        chooseWhen('date');
         done.add('date');
       }
       if (result.wishedTime !== null) {
@@ -145,21 +152,36 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
           </label>
         ))}
       </fieldset>
-      <div className="inline-fields">
-        <div>
-          <label htmlFor="date">
-            Date souhaitée <Prefilled on={filled.has('date')} />
-          </label>
-          <input id="date" name="date" type="date" defaultValue={saved?.date} />
+      <fieldset>
+        <legend>Quand publier ?</legend>
+        <label className="check">
+          <input type="radio" name="quand" value="creneau" defaultChecked={(saved?.quand ?? (saved?.date ? 'date' : 'creneau')) === 'creneau'} /> Au prochain créneau libre
+        </label>
+        <label className="check">
+          <input type="radio" name="quand" value="vite" defaultChecked={saved?.quand === 'vite'} aria-describedby="vite-aide" /> Dès que possible
+        </label>
+        <p id="vite-aide" className="hint">
+          Le post est rédigé dans les minutes qui viennent, et part dès que vous l’avez validé.
+        </p>
+        <label className="check">
+          <input type="radio" name="quand" value="date" defaultChecked={(saved?.quand ?? (saved?.date ? 'date' : 'creneau')) === 'date'} /> À une date précise
+        </label>
+        <div className="inline-fields">
+          <div>
+            <label htmlFor="date">
+              Date <Prefilled on={filled.has('date')} />
+            </label>
+            <input id="date" name="date" type="date" defaultValue={saved?.date} onChange={() => chooseWhen('date')} />
+          </div>
+          <div>
+            <label htmlFor="heure">
+              Heure <Prefilled on={filled.has('heure')} />
+            </label>
+            <input id="heure" name="heure" type="time" step={300} defaultValue={saved?.heure} onChange={() => chooseWhen('date')} />
+          </div>
         </div>
-        <div>
-          <label htmlFor="heure">
-            Heure <Prefilled on={filled.has('heure')} />
-          </label>
-          <input id="heure" name="heure" type="time" step={300} defaultValue={saved?.heure} />
-        </div>
-      </div>
-      <p className="hint">Sans date, le post prend le prochain créneau libre. Si le créneau souhaité est pris, il prend le plus proche après.</p>
+        <p className="hint">Si le créneau voulu est pris, le post prend le plus proche après.</p>
+      </fieldset>
       <label htmlFor="liens">
         Liens (un par ligne) <Prefilled on={filled.has('liens')} />
       </label>

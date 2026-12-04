@@ -212,7 +212,7 @@ Deux entrées distinctes, comme aujourd'hui : l'**idée** est un sujet à placer
 | IDE-03 | Demande de post : description libre (texte ou dictée), comptes, date et heure souhaitées, liens, jusqu'à 9 photos dans l'ordre choisi (flèches ou glisser-déposer), la n°1 étant le visuel principal ; 9 est le maximum d'images d'un post (VIS-09), le « 10 » de la v1.1 est corrigé le 13/11/2026 | M |
 | IDE-04 | Interprétation IA de la demande libre : pré-remplissage des champs (comptes, sujet, infos, liens, date) marqués « pré-rempli » ou « à préciser », avant envoi | M |
 | IDE-05 | Dictée vocale intégrée (reconnaissance du navigateur ou transcription serveur) ; fonctionne sur ordinateur et téléphone | S |
-| IDE-06 | La demande est traitée en moins d'une heure : post rédigé, visuel, créneau (souhaité s'il est libre, sinon le prochain), statut « à valider » ; le demandeur voit le suivi | M |
+| IDE-06 | La demande est traitée en moins d'une heure : post rédigé, visuel, créneau (souhaité s'il est libre, sinon le prochain), statut « à valider » ; le demandeur voit le suivi. Le demandeur peut choisir « dès que possible » (décision du 04/12/2026) : le post prend le premier créneau libre et part dès sa validation (RÈG-06) | M |
 | IDE-07 | Création d'idée ou de demande par e-mail (adresse dédiée par espace) | C |
 
 ### 5.7 Génération par l'IA (GEN)

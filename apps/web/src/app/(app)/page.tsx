@@ -46,6 +46,15 @@ const STEP_CALLS: Record<OnboardingStep['key'], string> = {
   redaction: 'Lancez la première rédaction',
 };
 
+/** À quoi sert chaque étape, dit avant qu'elle soit faite. */
+const STEP_WHY: Record<OnboardingStep['key'], string> = {
+  entreprise: 'Nom, site, secteur et taille : Rostra sait de qui il parle.',
+  comptes: 'Le profil ou la page où vos posts partiront.',
+  ligne: 'Ce que l’IA sait de vous pour écrire. Rien n’est inventé en dehors.',
+  creneaux: 'Quels jours vos posts partent, et qui les valide.',
+  redaction: 'Rostra écrit vos premiers posts. Vous les validez, ils partent seuls.',
+};
+
 const weekday = new Intl.DateTimeFormat('fr-FR', { timeZone: TIME_ZONE, weekday: 'short' });
 const dayMonth = new Intl.DateTimeFormat('fr-FR', { timeZone: TIME_ZONE, day: 'numeric', month: 'long' });
 const dayMonthShort = new Intl.DateTimeFormat('fr-FR', { timeZone: TIME_ZONE, weekday: 'short', day: 'numeric', month: 'short' });
@@ -238,9 +247,11 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const steps = onboarding === null ? [] : (await getOnboarding(db, userId, onboarding.workspaceId, now)).steps;
   const pendingStep = steps.find((step) => !step.done) ?? null;
 
+  // Tant que le compte n'est pas configuré, l'accueil le dit d'abord, étape par étape.
+  const inSetup = onboarding !== null && pendingStep !== null;
   let next: NextStep;
-  if (onboarding !== null && pendingStep !== null) {
-    next = { title: STEP_CALLS[pendingStep.key], text: pendingStep.detail, cta: { label: 'Continuer le démarrage', href: `/demarrage/${onboarding.workspaceId}` } };
+  if (inSetup) {
+    next = { title: STEP_CALLS[pendingStep.key], text: STEP_WHY[pendingStep.key], cta: { label: 'Continuer', href: `/demarrage/${onboarding.workspaceId}?etape=${pendingStep.key}` } };
   } else if (errors.length > 0) {
     const first = errors[0] as PostCard;
     next = {
@@ -307,27 +318,20 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
       </header>
       <Flash code={message} />
 
-      <section aria-labelledby="etape" className={styles.next}>
-        <div className={styles.nextText}>
-          <p className={styles.kicker}>Votre prochaine étape</p>
-          <h2 id="etape">{next.title}</h2>
-          <p>{next.text}</p>
-          {(next.cta !== null || next.secondary !== undefined) && (
-            <div className={styles.nextActions}>
-              {next.cta !== null && (
-                <Link href={next.cta.href} className="button primary">
-                  {next.cta.label}
-                </Link>
-              )}
-              {next.secondary !== undefined && <Link href={next.secondary.href}>{next.secondary.label}</Link>}
-            </div>
-          )}
-        </div>
-        {onboarding !== null && steps.length > 0 && (
-          <div className={styles.steps}>
-            <ol aria-label={`Démarrage de ${onboarding.workspaceName} : ${onboarding.doneCount} étape${onboarding.doneCount > 1 ? 's' : ''} faite${onboarding.doneCount > 1 ? 's' : ''} sur ${onboarding.total}`}>
-              {steps.map((step, index) => (
-                <li key={step.key} className={step.done ? styles.done : step === pendingStep ? styles.current : undefined}>
+      {inSetup ? (
+        <section aria-labelledby="configuration" className={styles.setup}>
+          <div className={styles.setupHead}>
+            <p className={styles.kicker}>
+              Configuration de votre compte{severalClients || onboardings.length > 1 ? ` · ${onboarding.workspaceName}` : ''} · {onboarding.doneCount} étape{onboarding.doneCount > 1 ? 's' : ''} sur {onboarding.total}
+            </p>
+            <h2 id="configuration">Configurez votre compte, Rostra fait le reste</h2>
+            <p>Cinq étapes, une seule fois. Ensuite, vos posts arrivent ici pour validation et partent seuls sur LinkedIn.</p>
+          </div>
+          <ol className={styles.setupSteps}>
+            {steps.map((step, index) => {
+              const current = step === pendingStep;
+              return (
+                <li key={step.key} className={step.done ? styles.done : current ? styles.current : styles.later}>
                   <span className={styles.mark} aria-hidden="true">
                     {step.done ? (
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
@@ -337,28 +341,63 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
                       index + 1
                     )}
                   </span>
-                  {step.title}
-                  {step.done && <span className="visually-hidden"> : fait</span>}
+                  <span className={styles.stepText}>
+                    <strong>
+                      {current ? STEP_CALLS[step.key] : step.title}
+                      {step.done && <span className="visually-hidden"> : fait</span>}
+                      {current && <span className="visually-hidden"> : étape en cours</span>}
+                    </strong>
+                    <span>{step.done ? step.detail : STEP_WHY[step.key]}</span>
+                  </span>
+                  {current ? (
+                    <Link href={`/demarrage/${onboarding.workspaceId}?etape=${step.key}`} className="button primary">
+                      {onboarding.doneCount === 0 ? 'Commencer' : 'Continuer'}
+                    </Link>
+                  ) : step.done ? (
+                    <Link href={`/demarrage/${onboarding.workspaceId}?etape=${step.key}`} className={styles.stepLink} aria-label={`Revoir : ${step.title}`}>
+                      Revoir
+                    </Link>
+                  ) : null}
                 </li>
-              ))}
-            </ol>
-            {onboardings.length > 1 && (
-              <p>
-                Aussi en démarrage :{' '}
-                {onboardings
-                  .filter((o) => o.workspaceId !== onboarding.workspaceId)
-                  .map((o, i) => (
-                    <span key={o.workspaceId}>
-                      {i > 0 && ', '}
-                      <Link href={`/demarrage/${o.workspaceId}`}>{o.workspaceName}</Link>
-                    </span>
-                  ))}
-              </p>
+              );
+            })}
+          </ol>
+          {onboardings.length > 1 && (
+            <p className={styles.setupOthers}>
+              Aussi à configurer :{' '}
+              {onboardings
+                .filter((o) => o.workspaceId !== onboarding.workspaceId)
+                .map((o, i) => (
+                  <span key={o.workspaceId}>
+                    {i > 0 && ', '}
+                    <Link href={`/demarrage/${o.workspaceId}`}>{o.workspaceName}</Link>
+                  </span>
+                ))}
+            </p>
+          )}
+        </section>
+      ) : (
+        <section aria-labelledby="etape" className={styles.next}>
+          <div className={styles.nextText}>
+            <p className={styles.kicker}>Votre prochaine étape</p>
+            <h2 id="etape">{next.title}</h2>
+            <p>{next.text}</p>
+            {(next.cta !== null || next.secondary !== undefined) && (
+              <div className={styles.nextActions}>
+                {next.cta !== null && (
+                  <Link href={next.cta.href} className="button primary">
+                    {next.cta.label}
+                  </Link>
+                )}
+                {next.secondary !== undefined && <Link href={next.secondary.href}>{next.secondary.label}</Link>}
+              </div>
             )}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
+      {/* Pendant la configuration, des compteurs à zéro n'apprennent rien. */}
+      {!inSetup && (
       <section aria-labelledby="semaine">
         <h2 id="semaine">Cette semaine</h2>
         <ul className={styles.stats}>
@@ -384,7 +423,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           </li>
         </ul>
       </section>
+      )}
 
+      {/* Aucun post encore : la configuration suffit, le reste viendra avec la première rédaction. */}
+      {(!inSetup || posts.length > 0 || published.length > 0) && (
       <div className={styles.columns}>
         <div className={styles.main}>
           <section id="a-valider" aria-labelledby="g-a_valider" className={styles.group}>
@@ -477,6 +519,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
           )}
         </aside>
       </div>
+      )}
     </div>
   );
 }

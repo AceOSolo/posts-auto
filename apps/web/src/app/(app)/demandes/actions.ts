@@ -25,10 +25,16 @@ export async function createRequestAction(workspaceId: string, _state: RequestFo
   const now = new Date();
   let message: string;
   try {
-    // Date et heure souhaitées, saisies à l'heure de l'espace.
+    // Quand publier : au prochain créneau libre, dès que possible, ou à la date et l'heure saisies
+    // (à l'heure de l'espace). Sans choix, une date saisie vaut « à une date précise ».
     let wishedAt: Date | null = null;
+    const when = text(form, 'quand');
     const day = text(form, 'date');
-    if (day !== '') {
+    if (when === 'vite') {
+      wishedAt = now;
+    } else if (when === 'date' && day === '') {
+      throw new RefusedError('date_invalide', 'Date ou heure invalide.');
+    } else if (when !== 'creneau' && day !== '') {
       const timeZone = await asUser(database(), userId, async (trx) => (await trx.selectFrom('workspaces').select('timezone').where('id', '=', workspaceId).executeTakeFirst())?.timezone);
       if (timeZone === undefined) throw new NotFoundError('Espace');
       try {
@@ -70,7 +76,7 @@ export async function createRequestAction(workspaceId: string, _state: RequestFo
   if (message !== 'demande-envoyee') {
     return {
       message: messageFor(message)?.text ?? 'La demande n’a pas pu être envoyée : vérifiez-la, puis réessayez.',
-      values: { demande: text(form, 'demande'), comptes: form.getAll('comptes').map(String), date: text(form, 'date'), heure: text(form, 'heure'), liens: text(form, 'liens') },
+      values: { demande: text(form, 'demande'), comptes: form.getAll('comptes').map(String), quand: text(form, 'quand'), date: text(form, 'date'), heure: text(form, 'heure'), liens: text(form, 'liens') },
     };
   }
   revalidatePath(`/demandes/${workspaceId}`);

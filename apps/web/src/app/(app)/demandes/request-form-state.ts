@@ -2,6 +2,8 @@
 export interface RequestFormValues {
   readonly demande: string;
   readonly comptes: readonly string[];
+  /** « creneau », « vite » ou « date » (Quand publier ?). */
+  readonly quand?: string;
   readonly date: string;
   readonly heure: string;
   readonly liens: string;

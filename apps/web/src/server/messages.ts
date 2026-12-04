@@ -241,7 +241,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   demande_vide: { tone: 'error', text: 'Décrivez le post souhaité.' },
   compte_requis: { tone: 'error', text: 'Choisissez au moins un compte.' },
   'demande-non-envoyee': { tone: 'error', text: 'La demande n’a pas pu être envoyée : votre texte est conservé, réessayez dans un instant.' },
-  date_trop_proche: { tone: 'error', text: 'Choisissez une date à au moins une heure d’ici.' },
+  date_passee: { tone: 'error', text: 'Cette date est passée : choisissez-en une à venir, ou « Dès que possible ».' },
   'import-rien': { tone: 'success', text: 'Import terminé : tous ces sujets étaient déjà présents, rien n’a été ajouté.' },
   'visuel-demande': { tone: 'success', text: 'Nouveau visuel demandé : il sera prêt dans une à deux minutes, cette page se met à jour seule.' },
   'visuel-demande-revalidation': { tone: 'success', text: 'Nouveau visuel demandé : le post ne partira pas avec l’image actuelle. Vous serez prévenu pour le valider de nouveau.' },

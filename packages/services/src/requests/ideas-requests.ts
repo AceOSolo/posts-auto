@@ -229,8 +229,12 @@ export interface PostRequestInput {
   readonly submission?: string | null;
 }
 
-/** Délai minimal d'une date souhaitée : la demande est traitée dans l'heure (IDE-06), puis validée. */
-export const REQUEST_MIN_LEAD_MINUTES = 60;
+/**
+ * Une date souhaitée passée est refusée, avec cette marge pour le temps de saisie. Une date
+ * proche, ou « dès que possible », donne un post au premier créneau libre qui part dès sa
+ * validation (IDE-06, RÈG-06).
+ */
+export const REQUEST_PAST_TOLERANCE_MINUTES = 5;
 
 /** Limite atteinte : le contact d'un client d'agence lit l'état de son espace, jamais la facturation de l'agence. */
 function quotaRefusal(role: WorkspaceRole, allowance: Allowance): RefusedError {
@@ -252,8 +256,8 @@ export async function createPostRequest(
   const accountIds = [...new Set(input.accountIds)];
   if (accountIds.length === 0) throw new RefusedError('compte_requis', 'Choisissez au moins un compte.');
   const links = cleanLines(input.links ?? [], 10, 1000).filter((l) => /^https?:\/\//i.test(l));
-  if (input.wishedAt && input.wishedAt.getTime() < now.getTime() + REQUEST_MIN_LEAD_MINUTES * 60_000) {
-    throw new RefusedError('date_trop_proche', 'Choisissez une date à au moins une heure d’ici.');
+  if (input.wishedAt && input.wishedAt.getTime() < now.getTime() - REQUEST_PAST_TOLERANCE_MINUTES * 60_000) {
+    throw new RefusedError('date_passee', 'Cette date est passée : choisissez-en une à venir, ou « Dès que possible ».');
   }
   const photos = input.photos ?? [];
   if (photos.length > MAX_PHOTOS_PER_POST) throw new RefusedError('too_many_images', `Au plus ${MAX_PHOTOS_PER_POST} photos.`);

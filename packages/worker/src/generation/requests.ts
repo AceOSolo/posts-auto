@@ -30,7 +30,7 @@ export const REQUEST_MAX_ATTEMPTS = 5;
 export const REQUEST_RETRY_MINUTES = [2, 10, 30, 120] as const;
 /** Demandes de clients différents traitées de front. */
 export const REQUEST_CONCURRENCY = 3;
-/** Le post laisse au moins une heure au titulaire pour valider. */
+/** Sans date souhaitée, le post laisse au moins une heure au titulaire pour valider. */
 export const REQUEST_LEAD_MINUTES = 60;
 /** Délai minimal d'un créneau choisi (RÈG-04). */
 const MANUAL_LEAD_MINUTES = 15;
@@ -188,9 +188,15 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
       const context = { calendar: settings.calendar, rules: settings.slotRules, occupied };
       const wished = request.wished_at;
       const earliest = addMinutes(now, REQUEST_LEAD_MINUTES);
+      // « Dès que possible » (ou une heure trop proche pour être tenue) : premier créneau libre
+      // à partir de maintenant ; validé après ce créneau, le post part aussitôt (RÈG-06).
+      const asap = wished !== null && wished.getTime() < addMinutes(now, MANUAL_LEAD_MINUTES).getTime();
       let at: Date | null = null;
       let wishedKept = false;
-      if (wished !== null && wished.getTime() >= addMinutes(now, MANUAL_LEAD_MINUTES).getTime() && isSlotFree(wished, accountId, context)) {
+      if (asap) {
+        at = firstFreeSlot(accountId, now, addMinutes(now, SEARCH_DAYS * 24 * 60), context);
+        wishedKept = true;
+      } else if (wished !== null && isSlotFree(wished, accountId, context)) {
         at = wished;
         wishedKept = true;
       } else {

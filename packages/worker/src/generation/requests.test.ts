@@ -89,6 +89,17 @@ describe('demandes de post traitées dans l’heure (IDE-06)', () => {
     expect((await runRequestTick({ db, model: new FakeModel(), clock: () => NOW })).done).not.toContain(id);
   });
 
+  it('dès que possible : le premier créneau libre à partir de maintenant, sans attendre une heure', async () => {
+    const claire = await createAccount(db, workspaceId, { display_name: 'Claire', holder_user_id: holder });
+    const id = await newRequest({ accountIds: [claire], wishedAt: NOW });
+    await runRequestTick({ db, model: new FakeModel(), clock: () => NOW });
+    const created = await postsOf(id);
+    expect(created).toHaveLength(1);
+    expect(created[0]?.scheduled_at.getTime()).toBeGreaterThanOrEqual(NOW.getTime());
+    expect(created[0]?.scheduled_at.getTime()).toBeLessThan(NOW.getTime() + 3_600_000);
+    expect((await requestRow(id)).followup).not.toContain('le créneau souhaité était pris');
+  });
+
   it('fournisseur indisponible : essais espacés, puis un message clair et « Réessayer » sans re-saisie', async () => {
     const id = await newRequest({ accountIds: [jp], rawText: 'Demande qui échouera' });
     const down = new FakeModel(() => {

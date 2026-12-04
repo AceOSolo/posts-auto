@@ -161,12 +161,17 @@ describe('demandes de post (IDE-03, IDE-06)', () => {
     expect((await listPostRequests(db, people.editor, workspaceId)).requests.find((r) => r.id === id)).toMatchObject({ isMine: false, posts: [{ id: postId, accountId: page, status: 'a_valider' }] });
   });
 
-  it('contrôles : texte, comptes, date trop proche, photo invalide, lecteur', async () => {
+  it('une date proche est acceptée : le post part dès que possible', async () => {
+    const id = await createPostRequest(db, media, people.contributor, workspaceId, { rawText: 'À publier tout de suite', accountIds: [jp], wishedAt: NOW }, NOW);
+    expect((await listPostRequests(db, people.contributor, workspaceId)).requests.find((r) => r.id === id)?.wishedAt).toEqual(NOW);
+  });
+
+  it('contrôles : texte, comptes, date passée, photo invalide, lecteur', async () => {
     const base = { rawText: 'Un post', accountIds: [jp] };
     await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, rawText: ' ' }, NOW)).rejects.toMatchObject({ code: 'demande_vide' });
     await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, accountIds: [] }, NOW)).rejects.toMatchObject({ code: 'compte_requis' });
     await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, accountIds: [foreign] }, NOW)).rejects.toMatchObject({ code: 'compte_inconnu' });
-    await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, wishedAt: new Date(NOW.getTime() + 30 * 60_000) }, NOW)).rejects.toMatchObject({ code: 'date_trop_proche' });
+    await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, wishedAt: new Date(NOW.getTime() - 30 * 60_000) }, NOW)).rejects.toMatchObject({ code: 'date_passee' });
     await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, photos: [{ bytes: new Uint8Array([1, 2, 3]) }] }, NOW)).rejects.toMatchObject({ code: 'image_unsupported' });
     await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, photos: Array.from({ length: 10 }, (_, i) => gif(String(i))) }, NOW)).rejects.toMatchObject({ code: 'too_many_images' });
     await expect(createPostRequest(db, media, people.viewer, workspaceId, base, NOW)).rejects.toBeInstanceOf(ForbiddenError);
