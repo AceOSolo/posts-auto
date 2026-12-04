@@ -38,15 +38,6 @@ function foldAt(text: string): number {
   return cut;
 }
 
-/** Le globe de LinkedIn : post visible de tous. */
-const PublicIcon = () => (
-  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" strokeWidth="1.4">
-    <circle cx="8" cy="8" r="6.3" />
-    <ellipse cx="8" cy="8" rx="2.6" ry="6.3" />
-    <path d="M1.9 6h12.2M1.9 10h12.2" />
-  </svg>
-);
-
 export function PostPreview({
   accountName,
   accountKind,
@@ -79,9 +70,6 @@ export function PostPreview({
         <AccountAvatar name={accountName} src={avatarUrl} size={48} className={`li-avatar ${accountKind}`} />
         <span className="li-who">
           <strong>{accountName}</strong>
-          <small>
-            Maintenant • <PublicIcon />
-          </small>
         </span>
         <span className="li-dots" aria-hidden="true">
           •••
