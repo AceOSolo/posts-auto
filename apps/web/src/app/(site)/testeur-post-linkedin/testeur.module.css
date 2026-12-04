@@ -1,0 +1,91 @@
+/* M16 : testeur de post LinkedIn (site public). */
+.tool {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 900px) {
+  .tool {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+.input label {
+  display: block;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.input textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 280px;
+  font: inherit;
+  line-height: 1.5;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  margin-top: 8px;
+  color: var(--nuit-douce);
+}
+.alert {
+  color: var(--rose-fonce);
+  font-weight: 700;
+}
+.link {
+  background: none;
+  border: none;
+  padding: 0;
+  min-height: 44px;
+  color: var(--rose-fonce);
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+
+.output h3 {
+  margin-top: 0;
+}
+.output h3 + * {
+  margin-top: 8px;
+}
+.output h3:not(:first-child) {
+  margin-top: 24px;
+}
+
+.preview {
+  background: #ffffff;
+  border: 1px solid var(--marbre-soutenu);
+  border-radius: 12px;
+  padding: 16px;
+}
+.text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.more {
+  color: var(--nuit-douce);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.placeholder {
+  color: var(--nuit-douce);
+  margin: 0;
+}
+.verdict {
+  color: var(--nuit-douce);
+}
+.ok {
+  color: var(--nuit);
+}
+.tells {
+  padding-left: 20px;
+}
+.tells li + li {
+  margin-top: 8px;
+}

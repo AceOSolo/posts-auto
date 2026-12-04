@@ -113,6 +113,7 @@ const FOOTER: Record<Locale, { signature: string; columns: readonly { id: string
           { href: '/tarifs', label: 'Tarifs' },
           { href: '/comment-fonctionne-la-redaction', label: 'Comment fonctionne la rédaction' },
           { href: '/#faq', label: 'Questions fréquentes' },
+          { href: '/testeur-post-linkedin', label: 'Testeur de post LinkedIn' },
         ],
       },
       {

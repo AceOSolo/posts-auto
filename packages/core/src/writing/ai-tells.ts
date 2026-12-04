@@ -17,8 +17,11 @@ export type AiTellCode = 'stock_phrase' | 'not_x_but_y' | 'em_dashes' | 'emoji_l
 
 export interface AiTell {
   readonly code: AiTellCode;
-  /** Phrase lisible par le rédacteur IA et par l'équipe. */
+  /** Consigne pour le rédacteur IA (réécriture). */
   readonly message: string;
+  /** Pour une personne : ce qui est repéré, puis le conseil (testeur du site, M16). */
+  readonly label: string;
+  readonly tip: string;
   /** Extrait concerné, tel qu'il apparaît (ou la formule repérée). */
   readonly excerpt: string;
 }
@@ -98,36 +101,72 @@ function detect(text: string): AiTell[] {
   const normalized = ` ${normalizeForComparison(text)} `;
   for (const phrase of AI_STOCK_PHRASES) {
     if (normalized.includes(` ${normalizeForComparison(phrase)} `)) {
-      tells.push({ code: 'stock_phrase', message: `Formule toute faite, typique des textes écrits par une IA : « ${phrase} ». Dis la même chose avec des mots concrets, ou supprime-la.`, excerpt: phrase });
+      tells.push({
+        code: 'stock_phrase',
+        message: `Formule toute faite, typique des textes écrits par une IA : « ${phrase} ». Dis la même chose avec des mots concrets, ou supprime-la.`,
+        label: `Formule toute faite : « ${phrase} »`,
+        tip: 'Dites la même chose avec des mots concrets, ou supprimez-la.',
+        excerpt: phrase,
+      });
     }
   }
 
   const opposition = NOT_X_BUT_Y.map((regex) => regex.exec(text)?.[0]).find((match) => match !== undefined);
   if (opposition !== undefined) {
-    tells.push({ code: 'not_x_but_y', message: `Opposition « ce n’est pas X, c’est Y », tournure très reconnaissable des textes écrits par une IA (« ${opposition.trim().slice(0, 100)} »). Affirme directement l’idée.`, excerpt: opposition.trim() });
+    tells.push({
+      code: 'not_x_but_y',
+      message: `Opposition « ce n’est pas X, c’est Y », tournure très reconnaissable des textes écrits par une IA (« ${opposition.trim().slice(0, 100)} »). Affirme directement l’idée.`,
+      label: `Opposition « ce n’est pas X, c’est Y » : « ${opposition.trim().slice(0, 100)} »`,
+      tip: 'Affirmez directement l’idée.',
+      excerpt: opposition.trim(),
+    });
   }
 
   const dashes = text.match(EM_DASH)?.length ?? 0;
   if (dashes >= AI_TELL_LIMITS.emDashes) {
-    tells.push({ code: 'em_dashes', message: `${dashes} tirets cadratins (—) : leur répétition signale un texte écrit par une IA. Remplace-les par une virgule, deux-points ou un point.`, excerpt: '—' });
+    tells.push({
+      code: 'em_dashes',
+      message: `${dashes} tirets cadratins (—) : leur répétition signale un texte écrit par une IA. Remplace-les par une virgule, deux-points ou un point.`,
+      label: `${dashes} tirets cadratins (—)`,
+      tip: 'Remplacez-les par une virgule, deux-points ou un point.',
+      excerpt: '—',
+    });
   }
 
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== '');
   const emojiLines = lines.filter((l) => EMOJI_LINE.test(l));
   if (emojiLines.length >= AI_TELL_LIMITS.emojiLines) {
-    tells.push({ code: 'emoji_list', message: `${emojiLines.length} lignes commencent par un emoji : la liste à emojis est la marque des posts écrits par une IA. Écris des phrases, ou une liste simple.`, excerpt: emojiLines[0]?.slice(0, 80) ?? '' });
+    tells.push({
+      code: 'emoji_list',
+      message: `${emojiLines.length} lignes commencent par un emoji : la liste à emojis est la marque des posts écrits par une IA. Écris des phrases, ou une liste simple.`,
+      label: `Liste à emojis (${emojiLines.length} lignes)`,
+      tip: 'Écrivez des phrases, ou une liste simple.',
+      excerpt: emojiLines[0]?.slice(0, 80) ?? '',
+    });
   }
 
   const questions = shortQuestions(lines);
   if (questions.length >= AI_TELL_LIMITS.shortQuestions) {
-    tells.push({ code: 'rhetorical_questions', message: `Questions-réponses en série (${questions.map((q) => `« ${q} »`).join(', ')}) : procédé typique des textes écrits par une IA. Enchaîne les idées sans te poser de questions.`, excerpt: questions.join(' ') });
+    tells.push({
+      code: 'rhetorical_questions',
+      message: `Questions-réponses en série (${questions.map((q) => `« ${q} »`).join(', ')}) : procédé typique des textes écrits par une IA. Enchaîne les idées sans te poser de questions.`,
+      label: `Questions-réponses en série : ${questions.map((q) => `« ${q} »`).join(', ')}`,
+      tip: 'Enchaînez les idées sans vous poser de questions.',
+      excerpt: questions.join(' '),
+    });
   }
 
   const last = [...lines].reverse().find((l) => !LINK.test(l));
   if (last !== undefined) {
     const key = normalizeForComparison(last);
     if (HOLLOW_CLOSINGS_EXACT.has(key) || HOLLOW_CLOSINGS_START.some((start) => key.startsWith(start))) {
-      tells.push({ code: 'hollow_closing', message: `La dernière ligne est une relance générique (« ${last} »). S’il faut une question, pose-la sur le sujet précis du post.`, excerpt: last });
+      tells.push({
+        code: 'hollow_closing',
+        message: `La dernière ligne est une relance générique (« ${last} »). S’il faut une question, pose-la sur le sujet précis du post.`,
+        label: `Relance générique en dernière ligne : « ${last} »`,
+        tip: 'S’il faut une question, posez-la sur le sujet précis du post.',
+        excerpt: last,
+      });
     }
   }
   return tells;

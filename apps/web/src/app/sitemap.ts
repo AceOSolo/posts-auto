@@ -13,6 +13,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     (identity) => identity.final,
     () => false,
   );
-  const pages = ['', '/tarifs', '/pme-eti', '/agences', '/confiance', '/en', '/comment-fonctionne-la-redaction', ...(final ? legal : [])];
+  const pages = ['', '/tarifs', '/pme-eti', '/agences', '/confiance', '/testeur-post-linkedin', '/en', '/comment-fonctionne-la-redaction', ...(final ? legal : [])];
   return pages.map((path) => ({ url: `${base}${path || '/'}`, changeFrequency: path === '' ? 'weekly' : 'monthly', priority: path === '' ? 1 : 0.5 }));
 }
