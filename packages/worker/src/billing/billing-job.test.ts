@@ -62,7 +62,7 @@ describe('tâche de facturation', () => {
         .execute(),
     );
     const first = await runBillingTick({ db, provider, media, clock: () => NOW });
-    expect(first).toEqual({ quantities: 1, dunning: 0, trialReminders: 0, usageAlerts: 1, purged: [] });
+    expect(first).toEqual({ quantities: 1, dunning: 0, trialReminders: 0, trialNudges: 0, usageAlerts: 1, purged: [] });
     expect(provider.quantities.get('sub_job')).toBe(2);
     const alerts = await notificationsOf('quota_alerte');
     expect(alerts.map((n) => n.channel).sort()).toEqual(['email', 'in_app']);
@@ -72,7 +72,7 @@ describe('tâche de facturation', () => {
     expect(await runBillingTick({ db, provider, media, clock: () => days(3) })).toMatchObject({ dunning: 1, usageAlerts: 0 });
     expect((await notificationsOf('impaye')).map((n) => (n.payload as { step: string }).step)).toEqual(['j3', 'j3']);
     // Sans fournisseur configuré, le reste tourne quand même.
-    expect(await runBillingTick({ db, provider: null, media, clock: () => days(4) })).toEqual({ quantities: 0, dunning: 0, trialReminders: 0, usageAlerts: 0, purged: [] });
+    expect(await runBillingTick({ db, provider: null, media, clock: () => days(4) })).toEqual({ quantities: 0, dunning: 0, trialReminders: 0, trialNudges: 0, usageAlerts: 0, purged: [] });
   });
 
   it('annonce la fin de l’essai à J-3, à J-1 et le jour même, une seule fois chacun', async () => {

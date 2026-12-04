@@ -26,6 +26,7 @@ export const NOTIFICATION_KINDS = {
   generation_terminee: 'Rédaction de la semaine terminée (équipe de rédaction)',
   reprise_manuelle: 'Post à reprendre à la main après 3 reprises (équipe de rédaction)',
   compte_sans_validateur: 'Compte sans personne pour valider ses posts',
+  essai_relance: 'Conseils pendant l’essai gratuit (étape suivante, premier post publié)',
 } as const;
 export type NotificationKind = keyof typeof NOTIFICATION_KINDS;
 

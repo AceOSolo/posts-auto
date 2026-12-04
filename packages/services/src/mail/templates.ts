@@ -462,6 +462,60 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
             footer,
           );
     }
+    case 'essai_relance': {
+      // M9 : une relance par étape, seulement si l'action attendue n'est pas faite.
+      const ws = encodeURIComponent(workspaceId);
+      switch (payload['step']) {
+        case 'demarrage':
+          return compose(
+            ctx,
+            'Plus que quelques minutes avant vos premiers posts',
+            [
+              'Votre espace Rostra est ouvert, mais la ligne éditoriale n’est pas encore enregistrée.',
+              'Indiquez l’adresse de votre site : Rostra en tire une proposition de ligne éditoriale et un post d’exemple, que vous relisez avant de continuer.',
+            ],
+            { label: 'Reprendre le démarrage', url: `${ctx.appUrl}/demarrage/${ws}` },
+            footer,
+          );
+        case 'connexion':
+          return compose(
+            ctx,
+            'Connectez LinkedIn pour que vos posts partent',
+            [
+              'Rostra ne peut rien publier tant qu’aucun compte LinkedIn n’est connecté.',
+              'La connexion prend deux minutes : vous vous identifiez sur LinkedIn, puis vous revenez dans Rostra. Rien ne part sans votre validation.',
+            ],
+            { label: 'Connecter LinkedIn', url: `${ctx.appUrl}/comptes/${ws}/connecter` },
+            footer,
+          );
+        case 'premier_post': {
+          const post = str(payload['postUrl']);
+          return compose(
+            ctx,
+            'Votre premier post est en ligne',
+            [
+              'Votre premier post rédigé avec Rostra est publié sur LinkedIn.',
+              'Les profils de vos collègues touchent en général plus de monde que la page de l’entreprise. Invitez-en un ou deux : chacun reçoit des posts écrits pour lui, à valider en un clic.',
+            ],
+            [...(post ? [{ label: 'Voir le post', url: post }] : []), { label: 'Inviter un collègue', url: `${ctx.appUrl}/equipe/${ws}` }],
+            footer,
+          );
+        }
+        case 'equipe':
+          return compose(
+            ctx,
+            'Et si vos collègues publiaient aussi ?',
+            [
+              'Votre compte publie avec Rostra depuis une semaine. Vous êtes pour l’instant seul dans l’espace.',
+              'Chaque collègue invité reçoit des posts écrits pour lui, dans sa voix, qu’il valide en un clic depuis l’e-mail. Il connecte lui-même son profil LinkedIn.',
+            ],
+            { label: 'Inviter un collègue', url: `${ctx.appUrl}/equipe/${ws}` },
+            footer,
+          );
+        default:
+          return null;
+      }
+    }
     case 'fin_essai': {
       // Trois jours avant, la veille, puis le jour de la fin de l'essai.
       const subscribe = { label: 'Choisir ma formule', url: `${ctx.appUrl}/abonnement/${encodeURIComponent(workspaceId)}` };

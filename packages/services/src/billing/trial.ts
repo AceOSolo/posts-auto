@@ -245,3 +245,72 @@ export async function dueTrialReminders(db: Database, now: Date): Promise<TrialR
     return reminders;
   });
 }
+
+// --- M9 : relances pendant l'essai, déclenchées par ce que fait le client (docs/cadrage/02-ce-qui-manque.md) ---
+
+/**
+ * Chaque relance n'est envoyée qu'une fois par organisation, et seulement si l'action attendue
+ * n'est pas faite au moment de l'envoi : un client qui avance ne reçoit rien. Une relance au plus
+ * par jour ; les trois derniers jours appartiennent aux rappels de fin d'essai.
+ */
+export const TRIAL_NUDGES = ['premier_post', 'demarrage', 'connexion', 'equipe'] as const;
+export type TrialNudgeStep = (typeof TRIAL_NUDGES)[number];
+/** Délai après l'inscription avant chaque relance « en attente d'une action ». */
+export const TRIAL_NUDGE_AFTER_HOURS: Readonly<Record<Exclude<TrialNudgeStep, 'premier_post'>, number>> = { demarrage: 24, connexion: 48, equipe: 7 * 24 };
+const NUDGE_GAP_HOURS = 20;
+const NUDGE_QUIET_DAYS_BEFORE_END = 3;
+
+export interface TrialNudge {
+  readonly orgId: string;
+  readonly workspaceId: string;
+  readonly step: TrialNudgeStep;
+  readonly ownerIds: readonly string[];
+  /** Premier post publié : son lien, s'il est connu. */
+  readonly postUrl: string | null;
+}
+
+/** Relances dues ; l'appelant envoie les messages. */
+export async function dueTrialNudges(db: Database, now: Date): Promise<TrialNudge[]> {
+  return asSystem(db, async (trx) => {
+    const orgs = await trx
+      .selectFrom('organizations as o')
+      .select([
+        'o.id',
+        'o.created_at',
+        'o.trial_ends_at',
+        'o.trial_reminders_sent',
+        sql<boolean>`exists (select 1 from editorial_lines l join workspaces w on w.id = l.workspace_id where w.org_id = o.id and l.created_by is not null)`.as('has_line'),
+        sql<number>`(select count(*)::int from social_accounts a join workspaces w on w.id = a.workspace_id where w.org_id = o.id)`.as('accounts'),
+        sql<number>`(select count(distinct u.user_id)::int from (select m.user_id from workspace_members m join workspaces w on w.id = m.workspace_id where w.org_id = o.id union select om.user_id from org_members om where om.org_id = o.id) u)`.as('members'),
+        sql<string | null>`(select p.external_post_url from posts p join workspaces w on w.id = p.workspace_id where w.org_id = o.id and p.status = 'publie' order by p.published_at limit 1)`.as('first_post_url'),
+        sql<boolean>`exists (select 1 from posts p join workspaces w on w.id = p.workspace_id where w.org_id = o.id and p.status = 'publie')`.as('has_post'),
+      ])
+      .where('o.trial_ends_at', '>', now)
+      .where('o.status', '=', 'active')
+      .where((eb) => eb.not(eb.exists(eb.selectFrom('subscriptions as s').select('s.org_id').whereRef('s.org_id', '=', 'o.id'))))
+      .execute();
+    const nudges: TrialNudge[] = [];
+    for (const org of orgs) {
+      const sent = org.trial_reminders_sent;
+      const stamps = sent.filter((s) => s.startsWith('relance:'));
+      const last = stamps.map((s) => Date.parse(s.split('|')[1] ?? '')).filter((t) => Number.isFinite(t)).sort((a, b) => b - a)[0];
+      if (last !== undefined && now.getTime() - last < NUDGE_GAP_HOURS * 3_600_000) continue;
+      const already = (step: TrialNudgeStep) => stamps.some((s) => s.startsWith(`relance:${step}|`));
+      const hours = (now.getTime() - org.created_at.getTime()) / 3_600_000;
+      const quiet = ((org.trial_ends_at as Date).getTime() - now.getTime()) / 86_400_000 <= NUDGE_QUIET_DAYS_BEFORE_END;
+      let step: TrialNudgeStep | null = null;
+      if (org.has_post && !already('premier_post')) step = 'premier_post';
+      else if (quiet) step = null;
+      else if (!org.has_line && org.accounts === 0 && hours >= TRIAL_NUDGE_AFTER_HOURS.demarrage && !already('demarrage')) step = 'demarrage';
+      else if (org.accounts === 0 && hours >= TRIAL_NUDGE_AFTER_HOURS.connexion && !already('connexion')) step = 'connexion';
+      else if (org.accounts > 0 && org.members <= 1 && hours >= TRIAL_NUDGE_AFTER_HOURS.equipe && !already('equipe')) step = 'equipe';
+      if (step === null) continue;
+      const workspace = await trx.selectFrom('workspaces').select('id').where('org_id', '=', org.id).orderBy('created_at').executeTakeFirst();
+      if (workspace === undefined) continue;
+      await trx.updateTable('organizations').set({ trial_reminders_sent: [...sent, `relance:${step}|${now.toISOString()}`] }).where('id', '=', org.id).execute();
+      const owners = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', org.id).where('role', '=', 'owner').execute();
+      nudges.push({ orgId: org.id, workspaceId: workspace.id, step, ownerIds: owners.map((o) => o.user_id), postUrl: step === 'premier_post' ? org.first_post_url : null });
+    }
+    return nudges;
+  });
+}

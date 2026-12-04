@@ -4,6 +4,7 @@
  * 1. quantité facturée = comptes actifs, transmise à Stripe (ajout au prorata) ;
  * 2. relances d'impayé à J+3 et J+7, suspension à J+14 (propriétaires de l'organisation) ;
  * 3. fin d'essai annoncée trois jours avant, la veille et le jour même (propriétaires) ;
+ *    pendant l'essai, relances selon ce que fait le client (M9 : démarrage, connexion, premier post, équipe) ;
  * 4. alerte à 80 % et à 100 % du quota du mois (administrateurs et propriétaires) ;
  * 5. effacement des données aux durées publiées (résiliation, essai, impayé) et à la demande,
  *    avec préavis, médias compris (rgpd/erasure.ts) ; un client qui paie n'est jamais supprimé ;
@@ -12,7 +13,7 @@
  * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialReminders, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialNudges, dueTrialReminders, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
@@ -27,6 +28,7 @@ export interface BillingJobReport {
   readonly quantities: number;
   readonly dunning: number;
   readonly trialReminders: number;
+  readonly trialNudges: number;
   readonly usageAlerts: number;
   readonly purged: readonly string[];
 }
@@ -54,6 +56,12 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
     });
   }
 
+  // M9 : par e-mail seulement ; le client règle ces conseils comme les autres e-mails (NOT-01).
+  const nudges = await dueTrialNudges(db, now);
+  for (const nudge of nudges) {
+    await asSystem(db, (trx) => notify(trx, nudge.ownerIds, nudge.workspaceId, 'essai_relance', { step: nudge.step, workspaceId: nudge.workspaceId, postUrl: nudge.postUrl }, ['email']));
+  }
+
   const alerts = await dueUsageAlerts(db, now);
   for (const alert of alerts) {
     await asSystem(db, (trx) =>
@@ -73,5 +81,5 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
   const erasure = await runErasureTick(db, now, deps.provider);
   for (const key of erasure.storageKeys) await deps.media.remove(key).catch(() => undefined);
 
-  return { quantities: quantities.updated.length, dunning: dunning.length, trialReminders: trialReminders.length, usageAlerts: alerts.length, purged: erasure.purgedOrganizations };
+  return { quantities: quantities.updated.length, dunning: dunning.length, trialReminders: trialReminders.length, trialNudges: nudges.length, usageAlerts: alerts.length, purged: erasure.purgedOrganizations };
 }
