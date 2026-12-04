@@ -1,4 +1,4 @@
-import { type AccountSummary, connectRefusalMessage, connectionApproval, connectionHolder, connectionLimit, getOnboarding, isManagedByAgency, listConnectionRequests, listDelegates, listWorkspaceAccounts } from '@posts-auto/services';
+import { type AccountSummary, connectRefusalMessage, connectionApproval, connectionLimit, getOnboarding, isManagedByAgency, listConnectionRequests, listWorkspaceAccounts } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
@@ -9,10 +9,9 @@ import { SubmitButton } from '../../../../components/submit-button.tsx';
 import { database, linkedinCommunityApi } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
-import { askReconnectAction, delegatesAction, pauseAction } from '../../espace/actions.ts';
+import { askReconnectAction, pauseAction } from '../../espace/actions.ts';
 import { STEP_COOKIE, parseStepCookie } from '../../demarrage/step-cookie.ts';
-import { askAgencyForPageAction, decideConnectionAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
-import { InviteHolderForm } from '../invite-holder-form.tsx';
+import { decideConnectionAction, disconnectAction, publishModeAction, startPagesConnection } from '../actions.ts';
 import { AccountAvatar } from './account-avatar.tsx';
 import styles from './comptes.module.css';
 
@@ -28,8 +27,8 @@ const STATUS: Record<string, string> = {
 };
 const dateFormat = new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'Europe/Paris' });
 
-/** Ce que l'utilisateur doit retenir sur ce compte, en une phrase. */
-function accountState(account: AccountSummary, billedHere: boolean): { text: string; tone: 'stateOk' | 'stateWarning' | 'stateError' | 'stateInfo' } {
+/** Ce que l'utilisateur doit retenir sur ce compte, en une phrase ; rien quand tout va bien. */
+function accountState(account: AccountSummary, billedHere: boolean): { text: string; tone: 'stateOk' | 'stateWarning' | 'stateError' | 'stateInfo' } | null {
   if (account.connectionExpiresAt === null || account.status === 'expired') {
     return { text: 'Connexion à renouveler : les posts de ce compte ne partiront pas.', tone: 'stateError' };
   }
@@ -44,8 +43,7 @@ function accountState(account: AccountSummary, billedHere: boolean): { text: str
   if (account.publishMode === 'webhook') {
     return { text: `Publication par un ancien scénario (${account.webhookHost ?? 'webhook'}). La publication automatique peut le remplacer.`, tone: 'stateInfo' };
   }
-  if (!account.hasUsualSlots) return { text: 'Compte connecté. Ses posts partent aux premiers créneaux libres de la semaine ; vous pouvez choisir les vôtres.', tone: 'stateInfo' };
-  return { text: 'Tout est en place : vos posts validés partent automatiquement au bon créneau.', tone: 'stateOk' };
+  return null;
 }
 
 /** LNK-03 : comptes de l'espace et état de leur connexion. */
@@ -57,13 +55,11 @@ export default async function AccountsPage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { workspaceId } = await params;
-  const { message } = await searchParams;
+  const { message, deconnecter } = await searchParams;
   if (!UUID.test(workspaceId)) notFound();
   const userId = await requireUserId();
   const { members, canManage } = await membersOrNotFound(userId, workspaceId);
   const accounts = await listWorkspaceAccounts(database(), userId, workspaceId);
-  const delegates = new Map(canManage ? await Promise.all(accounts.map(async (account) => [account.id, new Set(await listDelegates(database(), userId, account.id))] as const)) : []);
-  const hasMine = accounts.some((account) => account.isMine && account.kind === 'profile');
   // Matrice 3.3 : un lecteur ne connecte ni profil ni page ; seuls les gestionnaires connectent les pages.
   const myRole = members.find((member) => member.userId === userId)?.role;
   const canConnectProfile = canManage || (myRole !== undefined && myRole !== 'viewer');
@@ -76,41 +72,23 @@ export default async function AccountsPage({
   const limit = canManage ? await connectionLimit(database(), userId, workspaceId, new Date()) : null;
   // X1-02 : le contact d'un client d'agence ne lit rien sur la facture de l'agence.
   const billedHere = !(await isManagedByAgency(database(), userId, workspaceId));
-  const holder = await connectionHolder(database(), userId, workspaceId);
-  const approval = await connectionApproval(database(), userId, workspaceId);
   const requests = await listConnectionRequests(database(), userId, workspaceId);
   // X2-03 : reprendre un compte arrêté le remet sur la facture de l'agence.
   const pageApproval = await connectionApproval(database(), userId, workspaceId, 'page');
   const canResume = canManage && !pageApproval.required;
-  // X2-05 : chez une agence, l'action principale invite le client, jamais son propre profil.
-  const inviteFirst = canManage && holder.agencyClient;
+  // Un seul bouton, toujours au même endroit : il ouvre la connexion LinkedIn (consentement, puis LinkedIn).
+  const canAdd = limit === null && canConnectProfile;
 
   return (
     <>
       <PageHeader
         title="Comptes LinkedIn"
         action={
-          <div className={styles.headerActions}>
-            {/* LNK-02 : une personne qui administre les pages sur LinkedIn les ajoute en une fois. */}
-            {showPages && limit === null && pageApproval.required && !pageApproval.requested && (
-              <form action={askAgencyForPageAction.bind(null, workspaceId)}>
-                <SubmitButton pendingLabel="Envoi…">Demander à mon agence d’ajouter une page</SubmitButton>
-              </form>
-            )}
-            {showPages && limit === null && pageApproval.required && pageApproval.requested && <p className="hint">Demande envoyée à votre agence.</p>}
-            {showPages && limit === null && !pageApproval.required && (
-              <form action={startPagesConnection.bind(null, workspaceId)}>
-                <button type="submit" {...(hasMine ? { className: 'primary' } : {})}>
-                  Connecter des pages d’entreprise
-                </button>
-              </form>
-            )}
-            {!hasMine && canConnectProfile && !inviteFirst && (
-              <Link href={`/comptes/${workspaceId}/connecter`} className={approval.required ? 'button' : 'button primary'}>
-                {approval.required ? 'Demander à connecter mon profil' : 'Connecter mon profil LinkedIn'}
-              </Link>
-            )}
-          </div>
+          canAdd ? (
+            <Link href={`/comptes/${workspaceId}/connecter`} className="button primary">
+              Ajouter un compte LinkedIn
+            </Link>
+          ) : undefined
         }
       />
       <Flash code={message} />
@@ -143,25 +121,16 @@ export default async function AccountsPage({
           </ul>
         </section>
       )}
-      {inviteFirst && (
-        <details id="inviter-titulaire" className="card" open={accounts.length === 0}>
-          <summary>Inviter le client à connecter son profil</summary>
-          <div className="stack">
-            <p className="hint">Il reçoit un lien et connecte lui-même son profil LinkedIn. Ses posts partent sur son compte, après sa validation.</p>
-            <InviteHolderForm workspaceId={workspaceId} back="comptes" primary />
-            {!hasMine && canConnectProfile && <Link href={`/comptes/${workspaceId}/connecter`}>Connecter plutôt mon propre profil</Link>}
-          </div>
-        </details>
-      )}
       {accounts.length === 0 ? (
         <p className="muted">Aucun compte connecté dans cet espace.</p>
       ) : (
-        <ul className={`cards ${styles.list}`}>
+        <ul className={styles.list} aria-label="Comptes LinkedIn de l’espace">
           {accounts.map((account) => {
             const state = accountState(account, billedHere);
             const canReconnect = account.isMine && account.kind === 'profile';
             const needsReconnect = account.status === 'expired' || account.status === 'expiring' || account.connectionExpiresAt === null;
-            // Une seule action en vue : ce qui débloque le compte, sinon sa personnalisation. Le reste est dans « Options ».
+            const fiche = `/comptes/${workspaceId}/fiche/${account.id}`;
+            // Une seule action en vue, celle qui débloque le compte. Les réglages sont derrière la roue.
             const mainAction =
               canReconnect && needsReconnect
                 ? 'reconnecter'
@@ -171,32 +140,16 @@ export default async function AccountsPage({
                     ? 'demander'
                     : canResume && account.status === 'paused'
                       ? 'reprendre-compte'
-                      : account.canDisconnect && account.publishMode !== 'auto'
-                        ? 'reprendre-auto'
-                        : 'fiche';
-            const pauseForm = (
-              <form action={pauseAction.bind(null, workspaceId, account.id)}>
-                <input type="hidden" name="pause" value={account.status === 'paused' ? 'non' : 'oui'} />
-                <SubmitButton {...(mainAction === 'reprendre-compte' ? { className: 'primary' } : {})}>{account.status === 'paused' ? 'Reprendre ce compte' : billedHere ? 'Arrêter ce compte et sa facturation' : 'Arrêter ce compte'}</SubmitButton>
-                {account.status !== 'paused' && <p className="hint">{billedHere ? 'Rien n’est plus rédigé ni publié, et le compte n’est plus facturé à partir du mois suivant.' : 'Rien n’est plus rédigé ni publié.'}</p>}
-              </form>
-            );
-            const publishModeForm = (
-              <form action={publishModeAction.bind(null, workspaceId, account.id)}>
-                <input type="hidden" name="mode" value={account.publishMode === 'auto' ? 'manual' : 'auto'} />
-                <SubmitButton {...(mainAction === 'reprendre-auto' ? { className: 'primary' } : {})}>{account.publishMode === 'auto' ? 'Publier moi-même' : 'Reprendre la publication automatique'}</SubmitButton>
-                {account.publishMode === 'auto' && <p className="hint">Au créneau, le post validé vous est envoyé par e-mail.{billedHere ? ' Le compte reste facturé.' : ''}</p>}
-              </form>
-            );
-            // Sans créneau, l'action utile est de les choisir : dans le démarrage s'il est en cours, sinon sur la fiche.
-            const slotsMissing = mainAction === 'fiche' && !account.hasUsualSlots && (canManage || account.isMine);
-            const ficheLink = (
-              <Link href={`/comptes/${workspaceId}/fiche/${account.id}`} {...(mainAction === 'fiche' ? { className: slotsMissing ? 'button primary' : 'button' } : {})}>
-                {slotsMissing ? 'Choisir les créneaux' : 'Personnaliser la voix et le rythme'}
-              </Link>
-            );
+                      : !account.hasValidator && canManage
+                        ? 'validateurs'
+                        : account.canDisconnect && account.publishMode !== 'auto'
+                          ? 'reprendre-auto'
+                          : !account.hasUsualSlots && (canManage || account.isMine)
+                            ? 'creneaux'
+                            : null;
+            const confirming = account.canDisconnect && deconnecter === account.id;
             return (
-              <li key={account.id} className={`card ${styles.account}`}>
+              <li key={account.id} id={`compte-${account.id}`} className={`card ${styles.account}`}>
                 <div className={styles.identity}>
                   <AccountAvatar name={account.name} src={account.avatarUrl} kind={account.kind} />
                   <div className={styles.who}>
@@ -214,78 +167,90 @@ export default async function AccountsPage({
                     )}
                   </div>
                 </div>
-                <p className={`${styles.state} ${styles[state.tone]}`}>{state.text}</p>
-                {mainAction === 'reconnecter' && (
-                  <Link href={`/comptes/${workspaceId}/connecter`} className="button primary">
-                    Reconnecter mon profil
-                  </Link>
-                )}
-                {/* Page : une nouvelle connexion renouvelle son accès. */}
-                {mainAction === 'reconnecter-page' && (
-                  <form action={startPagesConnection.bind(null, workspaceId)}>
-                    <SubmitButton className="primary" pendingLabel="Connexion…">
-                      Reconnecter cette page
-                    </SubmitButton>
-                  </form>
-                )}
-                {/* Profil d'un collègue : lui seul peut le reconnecter. */}
-                {mainAction === 'demander' && (
-                  <form action={askReconnectAction.bind(null, workspaceId, account.id)}>
-                    <SubmitButton className="primary">Lui demander de se reconnecter</SubmitButton>
-                  </form>
-                )}
-                {mainAction === 'reprendre-compte' && pauseForm}
-                {canManage && !canResume && account.status === 'paused' && <p className="hint">Votre agence peut reprendre ce compte.</p>}
-                {mainAction === 'reprendre-auto' && publishModeForm}
-                {slotsMissing && onboardingOpen ? (
-                  !returnBarShown && (
-                    <Link href={`/demarrage/${workspaceId}`} className="button primary">
-                      Continuer le démarrage
+                {state === null ? <span aria-hidden="true" className={styles.stateEmpty} /> : <p className={`${styles.state} ${styles[state.tone]}`}>{state.text}</p>}
+                <div className={styles.rowEnd}>
+                  {mainAction === 'reconnecter' && (
+                    <Link href={`/comptes/${workspaceId}/connecter`} className="button primary">
+                      Reconnecter mon profil
                     </Link>
-                  )
-                ) : (
-                  mainAction === 'fiche' && ficheLink
-                )}
-                <details className={styles.options} open={!account.hasValidator && canManage}>
-                  <summary>Options</summary>
-                  <div className={styles.optionsBody}>
-                    <p className="muted">
-                      {account.connectionExpiresAt ? `Connexion valable jusqu’au ${dateFormat.format(account.connectionExpiresAt)}.` : 'Aucune connexion active.'}
-                    </p>
-                    {(mainAction !== 'fiche' || (slotsMissing && onboardingOpen)) && <Link href={`/comptes/${workspaceId}/fiche/${account.id}`}>Personnaliser la voix et le rythme</Link>}
-                    {canReconnect && !needsReconnect && <Link href={`/comptes/${workspaceId}/connecter`}>Reconnecter mon profil</Link>}
-                    {/* PUB-09 : en pause, le post validé est envoyé par e-mail au titulaire au créneau. */}
-                    {account.canDisconnect && mainAction !== 'reprendre-auto' && publishModeForm}
-                    {/* ROL-01 : qui peut valider à la place du titulaire. */}
-                    {canManage && (
-                      <form action={delegatesAction.bind(null, workspaceId, account.id)} className="stack">
-                        <fieldset>
-                          <legend>{account.holderUserId === null ? 'Peuvent valider les posts de ce compte' : 'Peuvent valider à la place du titulaire'}</legend>
-                          {members
-                            .filter((member) => member.userId !== account.holderUserId && member.role !== 'viewer')
-                            .map((member) => (
-                              <label key={member.userId} className="check">
-                                <input type="checkbox" name="delegue" value={member.userId} defaultChecked={delegates.get(account.id)?.has(member.userId) ?? false} />{' '}
-                                {member.fullName ?? member.email}
-                              </label>
-                            ))}
-                        </fieldset>
-                        <SubmitButton>Enregistrer les délégués</SubmitButton>
-                      </form>
-                    )}
-                    {/* LNK-07 : ni rédaction ni publication, plus facturé à partir du mois suivant. */}
-                    {canManage && mainAction !== 'reprendre-compte' && (account.status !== 'paused' || canResume) && pauseForm}
+                  )}
+                  {/* Page : une nouvelle connexion renouvelle son accès. */}
+                  {mainAction === 'reconnecter-page' && (
+                    <form action={startPagesConnection.bind(null, workspaceId)}>
+                      <SubmitButton className="primary" pendingLabel="Connexion…">
+                        Reconnecter cette page
+                      </SubmitButton>
+                    </form>
+                  )}
+                  {/* Profil d'un collègue : lui seul peut le reconnecter. */}
+                  {mainAction === 'demander' && (
+                    <form action={askReconnectAction.bind(null, workspaceId, account.id)}>
+                      <SubmitButton className="primary">Lui demander de se reconnecter</SubmitButton>
+                    </form>
+                  )}
+                  {mainAction === 'reprendre-compte' && (
+                    <form action={pauseAction.bind(null, workspaceId, account.id)}>
+                      <input type="hidden" name="pause" value="non" />
+                      <SubmitButton className="primary">Reprendre ce compte</SubmitButton>
+                    </form>
+                  )}
+                  {mainAction === 'validateurs' && (
+                    <Link href={`${fiche}#publication`} className="button primary">
+                      Choisir qui valide
+                    </Link>
+                  )}
+                  {mainAction === 'reprendre-auto' && (
+                    <form action={publishModeAction.bind(null, workspaceId, account.id)}>
+                      <input type="hidden" name="mode" value="auto" />
+                      <SubmitButton className="primary">Reprendre la publication automatique</SubmitButton>
+                    </form>
+                  )}
+                  {/* Sans créneau : dans le démarrage s'il est en cours, sinon sur la fiche. */}
+                  {mainAction === 'creneaux' &&
+                    (onboardingOpen ? (
+                      !returnBarShown && (
+                        <Link href={`/demarrage/${workspaceId}`} className="button primary">
+                          Continuer le démarrage
+                        </Link>
+                      )
+                    ) : (
+                      <Link href={fiche} className="button primary">
+                        Choisir les créneaux
+                      </Link>
+                    ))}
+                  <div className={styles.tools}>
+                    <Link href={fiche} className={styles.tool} aria-label={`Réglages : ${account.name}`} title="Réglages">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2ZM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z" />
+                      </svg>
+                    </Link>
                     {account.canDisconnect && (
-                      <details>
-                        <summary>Déconnecter ce compte</summary>
-                        <p className="hint">Les posts validés de ce compte repasseront « à valider ». Ses données de connexion seront supprimées.</p>
-                        <form action={disconnectAction.bind(null, workspaceId, account.id)}>
-                          <SubmitButton>Confirmer la déconnexion</SubmitButton>
-                        </form>
-                      </details>
+                      <Link
+                        href={`/comptes/${workspaceId}?deconnecter=${account.id}#compte-${account.id}`}
+                        className={`${styles.tool} ${styles.toolDanger}`}
+                        aria-label={`Déconnecter : ${account.name}`}
+                        title="Déconnecter ce compte"
+                        aria-current={confirming ? 'true' : undefined}
+                      >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="m18.84 12.25 1.72-1.71a5 5 0 0 0-7.07-7.07l-1.72 1.71M5.17 11.75l-1.71 1.71a5 5 0 0 0 7.07 7.07l1.71-1.71M8 2v3M2 8h3M16 19v3M19 16h3" />
+                        </svg>
+                      </Link>
                     )}
                   </div>
-                </details>
+                </div>
+                {/* Déconnexion en deux temps : ce qu'elle coupe est dit avant de confirmer. */}
+                {confirming && (
+                  <div role="alert" className={`notice ${styles.confirm}`}>
+                    <p>
+                      <strong>Déconnecter {account.name} ?</strong> Les posts validés de ce compte repasseront « à valider ». Ses données de connexion seront supprimées.
+                    </p>
+                    <form action={disconnectAction.bind(null, workspaceId, account.id)}>
+                      <SubmitButton className="primary">Confirmer la déconnexion</SubmitButton>
+                    </form>
+                    <Link href={`/comptes/${workspaceId}#compte-${account.id}`}>Annuler</Link>
+                  </div>
+                )}
               </li>
             );
           })}

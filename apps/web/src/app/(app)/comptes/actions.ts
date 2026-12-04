@@ -201,6 +201,11 @@ export async function disconnectAction(workspaceId: string, accountId: string): 
   redirect(`/comptes/${workspaceId}?message=${message}`);
 }
 
+/** Les réglages d'un compte sont sur sa fiche : on y revient après les avoir changés. */
+function returnPage(workspaceId: string, accountId: string, formData: FormData): string {
+  return formData.get('retour') === 'fiche' ? `/comptes/${workspaceId}/fiche/${accountId}` : `/comptes/${workspaceId}`;
+}
+
 /** PUB-09 : mise en pause (le post validé est envoyé par e-mail au créneau) ou publication automatique. */
 export async function publishModeAction(workspaceId: string, accountId: string, formData: FormData): Promise<void> {
   if (!UUID.test(workspaceId) || !UUID.test(accountId)) notFound();
@@ -215,5 +220,5 @@ export async function publishModeAction(workspaceId: string, accountId: string, 
     if (error instanceof ForbiddenError) message = 'interdit';
     else throw error;
   }
-  redirect(`/comptes/${workspaceId}?message=${message}`);
+  redirect(`${returnPage(workspaceId, accountId, formData)}?message=${message}`);
 }

@@ -4,11 +4,13 @@ import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
 import { SubmitButton } from '../../../../../components/submit-button.tsx';
-import { database } from '../../../../../server/context.ts';
+import { database, linkedinCommunityApi } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
-import { askAgencyAction, notifyLimitAction, startConnection } from '../../actions.ts';
+import { membersOrNotFound } from '../../../../../server/workspace-members.ts';
+import { askAgencyAction, askAgencyForPageAction, notifyLimitAction, startConnection, startPagesConnection } from '../../actions.ts';
+import { InviteHolderForm } from '../../invite-holder-form.tsx';
 
-export const metadata: Metadata = { title: 'Connecter mon profil LinkedIn' };
+export const metadata: Metadata = { title: 'Ajouter un compte LinkedIn' };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -99,12 +101,16 @@ export default async function ConnectPage({
   }
 
   const holder = await connectionHolder(database(), userId, workspaceId);
+  const { canManage } = await membersOrNotFound(userId, workspaceId);
+  // LNK-02 : les pages se connectent en une fois, par une personne qui les administre sur LinkedIn.
+  const showPages = canManage && linkedinCommunityApi();
+  const pageApproval = showPages ? await connectionApproval(database(), userId, workspaceId, 'page') : null;
   return (
     <>
       <p>
         <Link href={`/comptes/${workspaceId}`}>← Comptes LinkedIn</Link>
       </p>
-      <h1>Connecter mon profil LinkedIn</h1>
+      <h1>Ajouter un compte LinkedIn</h1>
       <Flash code={message} />
       {/* X2-05 : avant LinkedIn, à qui appartient le compte et pour qui il publiera. */}
       {holder.agencyClient && (
@@ -112,7 +118,7 @@ export default async function ConnectPage({
           <span>
             Vous connectez le profil personnel de <strong>{holder.personName}</strong> à l’espace <strong>{holder.workspaceName}</strong> : ses posts partiront sur ce profil.
           </span>
-          {holder.confirmHolder && <Link href={`/comptes/${workspaceId}#inviter-titulaire`}>Inviter plutôt le client</Link>}
+          {holder.confirmHolder && <Link href="#inviter-titulaire">Inviter plutôt le client</Link>}
         </p>
       )}
       <section className="card">
@@ -151,6 +157,34 @@ export default async function ConnectPage({
           Continuer vers LinkedIn
         </button>
       </form>
+
+      {/* Les autres façons d'ajouter un compte : une page, ou le profil d'une autre personne. */}
+      {showPages && pageApproval !== null && (
+        <section aria-labelledby="pages-titre" className="card stack">
+          <h2 id="pages-titre">Des pages d’entreprise</h2>
+          <p className="hint">Toutes les pages que vous administrez sur LinkedIn, en une fois.</p>
+          {pageApproval.required ? (
+            pageApproval.requested ? (
+              <p className="hint">Demande envoyée à votre agence.</p>
+            ) : (
+              <form action={askAgencyForPageAction.bind(null, workspaceId)}>
+                <SubmitButton pendingLabel="Envoi…">Demander à mon agence d’ajouter une page</SubmitButton>
+              </form>
+            )
+          ) : (
+            <form action={startPagesConnection.bind(null, workspaceId)}>
+              <SubmitButton pendingLabel="Connexion…">Connecter des pages</SubmitButton>
+            </form>
+          )}
+        </section>
+      )}
+      {canManage && (
+        <section id="inviter-titulaire" aria-labelledby="inviter-titre" className="card stack">
+          <h2 id="inviter-titre">{holder.agencyClient ? 'Le profil du client' : 'Le profil d’une autre personne'}</h2>
+          <p className="hint">Elle reçoit un lien et connecte elle-même son profil. Ses posts partent sur son compte, après sa validation.</p>
+          <InviteHolderForm workspaceId={workspaceId} back="comptes" primary={false} who={holder.agencyClient ? 'client' : 'collegue'} />
+        </section>
+      )}
     </>
   );
 }

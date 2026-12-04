@@ -6,9 +6,13 @@ import {
   TIME_BANDS,
   WEEKDAY_NAMES,
   accountAvatar,
+  connectionApproval,
   getAccountProfile,
   getLearnedPreferences,
+  isManagedByAgency,
+  listDelegates,
   listReferencePosts,
+  listWorkspaceAccounts,
   postingTimesAdvice,
 } from '@posts-auto/services';
 import type { Metadata } from 'next';
@@ -20,6 +24,8 @@ import { SubmitButton } from '../../../../../../components/submit-button.tsx';
 import { database } from '../../../../../../server/context.ts';
 import { messageFor } from '../../../../../../server/messages.ts';
 import { requireUserId } from '../../../../../../server/session.ts';
+import { membersOrNotFound } from '../../../../../../server/workspace-members.ts';
+import { AccountSettings } from '../../account-settings.tsx';
 import { addExampleAction, addSuggestedSlotAction, declareAvatarAction, deleteExampleAction, revokeAvatarAction, savePreferencesAction, saveProfileAction } from '../../../fiche-actions.ts';
 import { SLOT_ROWS } from '../../../fiche-constants.ts';
 import cardStyles from '../../comptes.module.css';
@@ -59,6 +65,12 @@ export default async function AccountProfilePage({
   const [{ profile, rights }, examples, preferences, avatar] = data;
   const isHolder = profile.holderUserId === userId;
   if (profile.workspaceId !== workspaceId) notFound();
+  // Réglages de publication, sortis de la liste des comptes (roue de chaque ligne).
+  const { members, canManage } = await membersOrNotFound(userId, workspaceId);
+  const account = (await listWorkspaceAccounts(db, userId, workspaceId)).find((a) => a.id === accountId);
+  const delegates = new Set(canManage ? await listDelegates(db, userId, accountId) : []);
+  const billedHere = !(await isManagedByAgency(db, userId, workspaceId));
+  const canResume = canManage && !(await connectionApproval(db, userId, workspaceId, 'page')).required;
   const canEditExamples = rights.canEditAll || rights.canEditOwn;
   const lockAll = !rights.canEditAll;
   const moments = await postingTimesAdvice(db, userId, accountId, new Date(), profile.usualSlots);
@@ -179,6 +191,8 @@ export default async function AccountProfilePage({
         </details>
         )}
       </section>
+
+      {account !== undefined && <AccountSettings workspaceId={workspaceId} account={account} members={members} delegates={delegates} canManage={canManage} canResume={canResume} billedHere={billedHere} />}
 
       <section aria-labelledby="moments-titre" id="moments">
         <h2 id="moments-titre">Meilleurs moments pour publier</h2>

@@ -110,7 +110,7 @@ export async function delegatesAction(workspaceId: string, accountId: string, fo
     const ids = formData.getAll('delegue').map(String).filter((id) => UUID.test(id));
     await setDelegates(database(), userId, accountId, ids, now);
     return 'delegues-enregistres';
-  }, '', '/comptes');
+  }, accountPage(accountId, formData), '/comptes');
 }
 
 export async function pauseAction(workspaceId: string, accountId: string, formData: FormData): Promise<void> {
@@ -119,7 +119,12 @@ export async function pauseAction(workspaceId: string, accountId: string, formDa
     const status = await setAccountPaused(database(), userId, accountId, formData.get('pause') === 'oui', now);
     if (status === 'paused') return (await isManagedByAgency(database(), userId, workspaceId)) ? 'compte-en-pause-client' : 'compte-en-pause';
     return status === 'connected' ? 'compte-repris' : 'compte-repris-expire';
-  }, '', '/comptes');
+  }, accountPage(accountId, formData), '/comptes');
+}
+
+/** Réglage fait depuis la fiche du compte : on y revient. */
+function accountPage(accountId: string, formData: FormData): string {
+  return formData.get('retour') === 'fiche' && UUID.test(accountId) ? `/fiche/${accountId}` : '';
 }
 
 /** Compte d'un collègue à reconnecter : seul le titulaire peut le faire, on le lui demande. */
