@@ -62,7 +62,7 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
   // L'abonnement d'une agence n'est pas celui de ses clients : l'onglet reste au propriétaire.
   const billingHidden = (id: string | null) => roleIn(id) !== 'owner' && workspaces.find((w) => w.id === id)?.agency === true;
   const sections = buildSections({ workspaceId, role: roleIn(workspaceId), owned, platformAdmin, billingHidden: billingHidden(workspaceId) });
-  const { section: current, tab: currentTab } = locate(sections, pathname);
+  const { section: current, tab: currentTab, page: currentPage } = locate(sections, pathname);
   const badges: Partial<Record<SectionId, { readonly count: number; readonly label: string }>> = {
     accueil: { count: toValidate, label: `${toValidate} post${toValidate > 1 ? 's' : ''} à valider` },
     compte: { count: unread, label: `${unread} notification${unread > 1 ? 's' : ''} non lue${unread > 1 ? 's' : ''}` },
@@ -77,23 +77,29 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
     router.push(nextTab?.href ?? nextSection?.href ?? '/');
   }
 
-  const tabLinks = (section: NavSection, wrap: (tab: NavTab, link: ReactNode) => ReactNode) =>
-    section.tabs.map((tab) =>
-      wrap(
-        tab,
-        <Link key={tab.href} href={tab.href} aria-current={currentTab?.href === tab.href ? 'page' : undefined}>
-          {tab.label}
-          {tab.href === '/notifications' && unread > 0 && <span className="nav-dot">{unread}</span>}
-        </Link>,
-      ),
+  /** Un lien de page : « page » s'il est ouvert, « true » si c'est une de ses pages qui l'est. */
+  const tabLink = (tab: NavTab, isPage = false) => {
+    const current = isPage ? (currentPage === tab ? 'page' : undefined) : currentTab === tab ? (currentPage !== null ? 'true' : 'page') : undefined;
+    return (
+      <Link key={tab.href} href={tab.href} aria-current={current}>
+        {tab.label}
+        {tab.href === '/notifications' && unread > 0 && <span className="nav-dot">{unread}</span>}
+      </Link>
     );
+  };
+  // Une action, pas une page : séparée des onglets et marquée de son icône, partout pareil.
   const logoutForm = (
-    <form action={logoutAction}>
+    <form action={logoutAction} className="nav-logout">
       <button type="submit" className="link">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+        </svg>
         Déconnexion
       </button>
     </form>
   );
+  // Sur téléphone, un onglet qui a ses pages (le back-office) les montre à la place des onglets voisins.
+  const mobileTabs = currentTab?.children !== undefined && currentPage !== null ? currentTab.children : current !== null && current.tabs.length > 1 ? current.tabs : null;
 
   return (
     <header className="app-side">
@@ -140,8 +146,17 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
                 </Link>
                 {active && hasPages && (
                   <ul className="side-sub">
-                    {tabLinks(section, (tab, link) => (
-                      <li key={tab.href}>{link}</li>
+                    {section.tabs.map((tab) => (
+                      <li key={tab.href}>
+                        {tabLink(tab)}
+                        {tab.children !== undefined && currentTab?.href === tab.href && (
+                          <ul className="side-sub side-sub-pages">
+                            {tab.children.map((child) => (
+                              <li key={child.href}>{tabLink(child, true)}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </li>
                     ))}
                     {section.id === 'compte' && <li>{logoutForm}</li>}
                   </ul>
@@ -152,10 +167,10 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
         </ul>
       </nav>
 
-      {current !== null && current.tabs.length > 1 && (
-        <nav ref={tabsRef} aria-label={current.label} className="mobile-tabs">
-          {tabLinks(current, (_tab, link) => link)}
-          {current.id === 'compte' && logoutForm}
+      {current !== null && mobileTabs !== null && (
+        <nav ref={tabsRef} aria-label={currentPage !== null && currentTab !== null ? currentTab.label : current.label} className="mobile-tabs">
+          {mobileTabs.map((tab) => tabLink(tab, currentPage !== null))}
+          {current.id === 'compte' && currentPage === null && logoutForm}
         </nav>
       )}
 

@@ -15,6 +15,16 @@ describe('menu en cinq rubriques', () => {
     expect(tabs(buildSections({ ...context, billingHidden: true }), 'parametres')).not.toContain('Abonnement');
   });
 
+  it('le back-office range ses pages sous Mon compte › Back-office, sans seconde rangée', () => {
+    const sections = buildSections({ ...context, platformAdmin: true });
+    const organisation = locate(sections, '/admin/organisations/abc');
+    expect([organisation.section?.id, organisation.tab?.label, organisation.page?.label]).toEqual(['compte', 'Back-office', 'Organisations']);
+    expect(locate(sections, '/admin').page?.label).toBe('Organisations');
+    expect(locate(sections, '/admin/supervision').page?.label).toBe('Supervision');
+    expect(locate(sections, '/moi').page).toBeNull();
+    expect(tabs(buildSections(context), 'compte')).not.toContain('Back-office');
+  });
+
   it('W2-04 : la page de demande est rangée sous Créer, onglet Planning', () => {
     const { section, tab } = locate(buildSections(context), `/demandes/${WORKSPACE}`);
     expect(section?.id).toBe('creer');

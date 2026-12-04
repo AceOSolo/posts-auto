@@ -10,6 +10,8 @@ export interface NavTab {
   readonly href: string;
   /** Vrai si l'adresse (découpée en segments) appartient à cet onglet. */
   readonly matches: (segments: readonly string[]) => boolean;
+  /** Pages de l'onglet, montrées dessous quand il est ouvert (le back-office). */
+  readonly children?: readonly NavTab[];
 }
 
 export interface NavSection {
@@ -49,6 +51,22 @@ const under =
   (segments: readonly string[]) =>
     roots.includes(segments[0] ?? '');
 
+/** Le back-office de l'éditeur : ses pages se rangent sous l'onglet du même nom, jamais en seconde rangée. */
+const adminPage =
+  (page: string | null) =>
+  (segments: readonly string[]): boolean =>
+    segments[0] === 'admin' && (page === null ? segments.length === 1 || segments[1] === 'organisations' : segments[1] === page);
+
+const ADMIN_PAGES: readonly NavTab[] = [
+  { label: 'Organisations', href: '/admin', matches: adminPage(null) },
+  { label: 'Supervision', href: '/admin/supervision', matches: adminPage('supervision') },
+  { label: 'Paramètres et IA', href: '/admin/parametres', matches: adminPage('parametres') },
+  { label: 'Galerie de départ', href: '/admin/galerie', matches: adminPage('galerie') },
+  { label: 'Annonces', href: '/admin/annonces', matches: adminPage('annonces') },
+  { label: 'Site et démos', href: '/admin/site', matches: adminPage('site') },
+  { label: 'Offre et éditeur', href: '/admin/offre', matches: adminPage('offre') },
+];
+
 const isIntegrations = (segments: readonly string[]) => segments[0] === 'espace' && segments[2] === 'integrations';
 
 /** Événements et banque de sujets : des sources d'idées, même si leur adresse est sous le planning. */
@@ -72,7 +90,7 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
     tabs: [
       { label: 'Données et sécurité', href: '/moi', matches: under('moi', 'securite') },
       { label: 'Notifications', href: '/notifications', matches: under('notifications') },
-      ...(platformAdmin ? [{ label: 'Back-office', href: '/admin', matches: under('admin') }] : []),
+      ...(platformAdmin ? [{ label: 'Back-office', href: '/admin', matches: under('admin'), children: ADMIN_PAGES }] : []),
     ],
   };
   if (workspaceId === null) return [accueil, compte];
@@ -125,14 +143,14 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
   ];
 }
 
-/** La rubrique et l'onglet de l'adresse courante. */
-export function locate(sections: readonly NavSection[], pathname: string): { section: NavSection | null; tab: NavTab | null } {
+/** La rubrique, l'onglet et, s'il en a, la page de l'onglet pour l'adresse courante. */
+export function locate(sections: readonly NavSection[], pathname: string): { section: NavSection | null; tab: NavTab | null; page: NavTab | null } {
   const segments = segmentsOf(pathname);
   for (const section of sections) {
     const tab = section.tabs.find((candidate) => candidate.matches(segments));
-    if (tab !== undefined) return { section, tab };
+    if (tab !== undefined) return { section, tab, page: tab.children?.find((child) => child.matches(segments)) ?? null };
   }
-  return { section: null, tab: null };
+  return { section: null, tab: null, page: null };
 }
 
 /** L'espace désigné par l'adresse, s'il fait partie de ceux de la personne. */
