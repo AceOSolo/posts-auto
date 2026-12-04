@@ -108,7 +108,7 @@ Déclarer **deux contrôles** toutes les minutes depuis l'extérieur (UptimeRobo
 
 | Service | Où | Adresses de retour et webhooks |
 | --- | --- | --- |
-| LinkedIn | Application A, puis Community Management API : suivre [passage-en-reel.md](./passage-en-reel.md) | `https://app.<domaine>/comptes/connecter/retour` |
+| LinkedIn | Application de production : Community Management API, puis « Share on LinkedIn » et « Sign In with OpenID Connect » : suivre [passage-en-reel.md](./passage-en-reel.md) | `https://app.<domaine>/comptes/connecter/retour` |
 | Stripe | Clés live, produits et prix, Stripe Tax, portail client | Webhook `https://app.<domaine>/api/stripe/webhook` (décision 0007) |
 | Brevo | Domaine d'envoi authentifié (SPF, DKIM, DMARC) | — |
 | Brevo, réception (facultatif, IDE-07) | Sous-domaine de réception distinct de l'envoi, par exemple `idees.<domaine>`, avec deux enregistrements MX : priorité 10 `inbound1.sendinblue.com.`, priorité 20 `inbound2.sendinblue.com.`. Définir `INBOUND_EMAIL_DOMAIN`, `INBOUND_EMAIL_SECRET` et `INBOUND_EMAIL_WEBHOOK_SECRET`. | Webhook de type `inbound`, événement `inboundEmailProcessed` : `https://app.<domaine>/api/email-entrant/<INBOUND_EMAIL_WEBHOOK_SECRET>` |

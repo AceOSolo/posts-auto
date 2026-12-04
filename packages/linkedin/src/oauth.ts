@@ -5,8 +5,8 @@
  * - https://learn.microsoft.com/en-us/linkedin/shared/authentication/programmatic-refresh-tokens
  *
  * Attention : l'identifiant d'un membre (« sub », type « pairwise ») est propre à chaque
- * application LinkedIn. Changer d'application change l'URN de tous les profils : d'où la
- * stratégie de garder l'application A et d'y ajouter la Community Management API (8.2).
+ * application LinkedIn. Changer d'application change l'URN de tous les profils : la production
+ * n'utilise qu'une application, jamais celle de test (docs/passage-en-reel.md, étapes 7 et 8).
  */
 import { LinkedInError } from './errors.ts';
 
