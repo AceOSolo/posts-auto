@@ -25,6 +25,12 @@ describe('menu en cinq rubriques', () => {
     expect(tabs(buildSections(context), 'compte')).not.toContain('Back-office');
   });
 
+  it('les notifications restent sous Mon compte, mais s’ouvrent par leur carré, pas par un onglet', () => {
+    const notifications = locate(buildSections(context), '/notifications').tab;
+    expect(notifications?.label).toBe('Notifications');
+    expect(notifications?.listed).toBe(false);
+  });
+
   it('W2-04 : la page de demande est rangée sous Créer, onglet Planning', () => {
     const { section, tab } = locate(buildSections(context), `/demandes/${WORKSPACE}`);
     expect(section?.id).toBe('creer');

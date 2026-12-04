@@ -10,6 +10,8 @@ export interface NavTab {
   readonly href: string;
   /** Vrai si l'adresse (découpée en segments) appartient à cet onglet. */
   readonly matches: (segments: readonly string[]) => boolean;
+  /** false : la page appartient à la rubrique mais s'ouvre par son carré en bas du menu, pas par un onglet. */
+  readonly listed?: boolean;
   /** Pages de l'onglet, montrées dessous quand il est ouvert (le back-office). */
   readonly children?: readonly NavTab[];
 }
@@ -89,7 +91,7 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
     href: '/moi',
     tabs: [
       { label: 'Données et sécurité', href: '/moi', matches: under('moi', 'securite') },
-      { label: 'Notifications', href: '/notifications', matches: under('notifications') },
+      { label: 'Notifications', href: '/notifications', matches: under('notifications'), listed: false },
       ...(platformAdmin ? [{ label: 'Back-office', href: '/admin', matches: under('admin'), children: ADMIN_PAGES }] : []),
     ],
   };

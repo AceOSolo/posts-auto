@@ -193,12 +193,22 @@ a:hover { color: var(--primary-hover); }
 /* Un onglet qui a ses pages (le back-office) : ouvert, il reste lisible, ses pages s'alignent dessous. */
 .side-sub a[aria-current='true'] { color: var(--text); font-weight: 700; }
 .side-nav .side-sub-pages { margin: 2px 0 4px 10px; }
-/* La déconnexion est une action : séparée des pages, avec son icône. */
-.nav-logout { margin: 0; }
-.side-sub .nav-logout { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
-.nav-logout button.link { display: flex; align-items: center; justify-content: flex-start; gap: 8px; text-decoration: none; }
-.nav-logout svg { width: 16px; height: 16px; flex: none; }
 .mobile-tabs { display: none; }
+
+/* En bas à gauche : notifications et déconnexion, deux carrés à icône. */
+.side-tools { flex: none; display: flex; gap: 8px; margin-top: auto; }
+.reminders ~ .side-tools { margin-top: -6px; }
+.side-tools form { margin: 0; }
+.side-tool {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-height: 44px; padding: 0;
+  border: 1px solid var(--border); border-radius: 12px; background: var(--bg); color: var(--text); text-decoration: none; cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.side-tool:hover { border-color: var(--border-strong); background: var(--surface-2); color: var(--text); }
+.side-tool[aria-current='page'] { border-color: var(--text); background: var(--text); color: var(--surface); }
+.side-tool:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.side-tool svg { width: 20px; height: 20px; flex: none; }
+.side-tool .nav-dot { position: absolute; top: -6px; right: -6px; min-width: 18px; height: 18px; font-size: 0.68rem; }
 
 /* « À faire » : les rappels qui peuvent attendre, à la place des bandeaux. */
 .reminders { flex: none; margin-top: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--bg); }
@@ -259,7 +269,7 @@ a:hover { color: var(--primary-hover); }
     border-radius: 8px; color: var(--muted); font-size: 0.94rem; font-weight: 500; text-decoration: none;
   }
   .mobile-tabs a[aria-current='page'] { background: var(--bg); color: var(--text); font-weight: 700; }
-  .mobile-tabs .nav-logout { flex: none; margin-left: 4px; padding-left: 4px; border-left: 1px solid var(--border); }
+  .side-tools, .reminders ~ .side-tools { order: 3; margin: 0; gap: 6px; }
   .side-nav {
     position: fixed; inset: auto 0 0 0; z-index: 20; padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
     background: var(--surface); border-top: 1px solid var(--border);

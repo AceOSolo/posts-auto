@@ -65,8 +65,10 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
   const { section: current, tab: currentTab, page: currentPage } = locate(sections, pathname);
   const badges: Partial<Record<SectionId, { readonly count: number; readonly label: string }>> = {
     accueil: { count: toValidate, label: `${toValidate} post${toValidate > 1 ? 's' : ''} à valider` },
-    compte: { count: unread, label: `${unread} notification${unread > 1 ? 's' : ''} non lue${unread > 1 ? 's' : ''}` },
   };
+  /** Les onglets montrés dans le menu ; les notifications ont leur carré en bas. */
+  const listed = (section: NavSection) => section.tabs.filter((tab) => tab.listed !== false);
+  const onUnlistedPage = currentTab?.listed === false;
 
   function switchWorkspace(nextId: string) {
     setRemembered(nextId);
@@ -83,23 +85,12 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
     return (
       <Link key={tab.href} href={tab.href} aria-current={current}>
         {tab.label}
-        {tab.href === '/notifications' && unread > 0 && <span className="nav-dot">{unread}</span>}
       </Link>
     );
   };
-  // Une action, pas une page : séparée des onglets et marquée de son icône, partout pareil.
-  const logoutForm = (
-    <form action={logoutAction} className="nav-logout">
-      <button type="submit" className="link">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
-        </svg>
-        Déconnexion
-      </button>
-    </form>
-  );
   // Sur téléphone, un onglet qui a ses pages (le back-office) les montre à la place des onglets voisins.
-  const mobileTabs = currentTab?.children !== undefined && currentPage !== null ? currentTab.children : current !== null && current.tabs.length > 1 ? current.tabs : null;
+  const mobileTabs = currentTab?.children !== undefined && currentPage !== null ? currentTab.children : current !== null && !onUnlistedPage && listed(current).length > 1 ? listed(current) : null;
+  const unreadLabel = unread > 0 ? `Notifications : ${unread} non lue${unread > 1 ? 's' : ''}` : 'Notifications';
 
   return (
     <header className="app-side">
@@ -126,8 +117,9 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
       <nav aria-label="Navigation principale" className="side-nav">
         <ul>
           {sections.map((section) => {
-            const active = current?.id === section.id;
-            const hasPages = section.tabs.length > 1;
+            // Sur la page des notifications, c'est leur carré qui est marqué, pas la rubrique.
+            const active = current?.id === section.id && !onUnlistedPage;
+            const hasPages = listed(section).length > 1;
             const badge = badges[section.id];
             const showBadge = badge !== undefined && badge.count > 0;
             return (
@@ -146,7 +138,7 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
                 </Link>
                 {active && hasPages && (
                   <ul className="side-sub">
-                    {section.tabs.map((tab) => (
+                    {listed(section).map((tab) => (
                       <li key={tab.href}>
                         {tabLink(tab)}
                         {tab.children !== undefined && currentTab?.href === tab.href && (
@@ -158,7 +150,6 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
                         )}
                       </li>
                     ))}
-                    {section.id === 'compte' && <li>{logoutForm}</li>}
                   </ul>
                 )}
               </li>
@@ -170,7 +161,6 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
       {current !== null && mobileTabs !== null && (
         <nav ref={tabsRef} aria-label={currentPage !== null && currentTab !== null ? currentTab.label : current.label} className="mobile-tabs">
           {mobileTabs.map((tab) => tabLink(tab, currentPage !== null))}
-          {current.id === 'compte' && currentPage === null && logoutForm}
         </nav>
       )}
 
@@ -194,6 +184,23 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
           </ul>
         </details>
       )}
+
+      {/* En bas à gauche : deux carrés, les notifications et la déconnexion. */}
+      <div className="side-tools">
+        <Link href="/notifications" className="side-tool" aria-current={onUnlistedPage ? 'page' : undefined} aria-label={unreadLabel} title={unreadLabel}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+          </svg>
+          {unread > 0 && <span className="nav-dot">{unread}</span>}
+        </Link>
+        <form action={logoutAction}>
+          <button type="submit" className="side-tool" aria-label="Déconnexion" title="Déconnexion">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+            </svg>
+          </button>
+        </form>
+      </div>
     </header>
   );
 }
