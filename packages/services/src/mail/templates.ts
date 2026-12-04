@@ -433,7 +433,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
         ctx,
         `Rapport LinkedIn de ${month}`,
         [`Le rapport LinkedIn de ${month} est joint à cet e-mail : posts publiés, statistiques, posts les plus engageants et enseignements du mois.`],
-        { label: 'Voir le tableau de bord', url: `${ctx.appUrl}/tableau/${encodeURIComponent(workspaceId)}` },
+        { label: 'Voir les statistiques', url: `${ctx.appUrl}/?client=${encodeURIComponent(workspaceId)}#statistiques` },
         footer,
       );
     }

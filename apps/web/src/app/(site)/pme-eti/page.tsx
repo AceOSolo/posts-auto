@@ -26,7 +26,7 @@ const USAGES: readonly (readonly [string, string])[] = [
 const FAQ: readonly FaqItem[] = [
   { q: 'Nos salariés doivent-ils utiliser leur profil personnel ?', a: 'Seulement s’ils le souhaitent. Chaque titulaire connecte lui-même son profil, valide ses posts et peut retirer son autorisation à tout moment.' },
   { q: 'Peut-on interdire certains sujets ?', a: 'Oui. La ligne éditoriale précise les formules interdites et les preuves autorisées, et chaque compte a ses propres sujets à éviter.' },
-  { q: 'Quelles statistiques sont suivies ?', a: 'Celles de vos pages LinkedIn, dans le tableau de bord et le rapport mensuel. Les statistiques des profils personnels ne sont pas proposées pour le moment.' },
+  { q: 'Quelles statistiques sont suivies ?', a: 'Celles de vos pages LinkedIn, sur votre accueil et dans le rapport mensuel. Les statistiques des profils personnels ne sont pas proposées pour le moment.' },
   { q: 'Faut-il une personne dédiée ?', a: 'Non. Rostra rédige, relance et publie. Chaque titulaire valide ses posts en quelques secondes, et la personne en charge de la communication suit l’ensemble depuis le planning.' },
 ];
 

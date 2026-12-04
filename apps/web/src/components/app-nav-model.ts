@@ -108,7 +108,8 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
       href: `/planning/${id}`,
       tabs: [
         // « Demander un post » est l'action principale du planning : sa page reste sous cet onglet.
-        { label: 'Planning', href: `/planning/${id}`, matches: (s) => s[0] === 'demandes' || (s[0] === 'planning' && !isIdeaSource(s) && !isDrafting(s)) },
+        // Les posts de la semaine par compte s'ouvrent depuis la vue de la semaine : ils restent sous le planning.
+        { label: 'Planning', href: `/planning/${id}`, matches: (s) => s[0] === 'demandes' || s[0] === 'equipe' || (s[0] === 'planning' && !isIdeaSource(s) && !isDrafting(s)) },
         { label: 'Rédaction', href: `/planning/${id}/redactions`, matches: isDrafting },
         { label: 'Idées', href: `/idees/${id}`, matches: (s) => s[0] === 'idees' || isIdeaSource(s) },
         { label: 'Visuels', href: `/visuels/${id}`, matches: under('visuels') },
@@ -117,9 +118,8 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
     {
       id: 'equipe',
       label: 'Équipe',
-      href: `/tableau/${id}`,
+      href: `/comptes/${id}`,
       tabs: [
-        { label: 'Tableau de bord', href: `/tableau/${id}`, matches: under('tableau', 'equipe') },
         { label: 'Comptes LinkedIn', href: `/comptes/${id}`, matches: under('comptes') },
         { label: 'Membres', href: `/espace/${id}`, matches: (s) => s[0] === 'espace' && !isIntegrations(s) },
       ],

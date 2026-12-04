@@ -52,7 +52,7 @@ export default async function TeamPage({
   return (
     <>
       <p className="back-link">
-        <Link href={`/tableau/${workspaceId}`}>← Tableau de bord</Link>
+        <Link href={`/planning/${workspaceId}/semaine?du=${monday}`}>← Planning de la semaine</Link>
       </p>
       <h1>Posts de la semaine</h1>
       <nav className="week-nav" aria-label="Semaines">

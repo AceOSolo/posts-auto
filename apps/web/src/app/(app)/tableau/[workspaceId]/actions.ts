@@ -20,6 +20,6 @@ export async function reportEmailAction(workspaceId: string, enabled: boolean): 
     if (error instanceof ForbiddenError) message = 'interdit';
     else throw error;
   }
-  revalidatePath(`/tableau/${workspaceId}`);
-  redirect(`/tableau/${workspaceId}?message=${message}#statistiques`);
+  revalidatePath('/');
+  redirect(`/?client=${workspaceId}&message=${message}#statistiques`);
 }

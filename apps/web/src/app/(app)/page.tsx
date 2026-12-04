@@ -27,6 +27,7 @@ import { requireUserId } from '../../server/session.ts';
 import styles from './accueil.module.css';
 import { validateAction } from './posts/actions.ts';
 import page from './posts/post-page.module.css';
+import { MonthlyStats } from './statistiques.tsx';
 
 export const metadata: Metadata = { title: 'Accueil' };
 export const dynamic = 'force-dynamic';
@@ -226,6 +227,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const showClient = severalClients && clientFilter === null;
   // « Ajouter un nouveau post » : dans le client affiché s'il y en a un, sinon l'espace courant.
   const requestWorkspace = piloted.find((workspace) => workspace.id === clientFilter) ?? firstWorkspace;
+  // Statistiques du mois : l'espace demandé par l'adresse (même s'il n'a pas encore de post), sinon l'espace courant.
+  const statsWorkspace = workspaces.find((workspace) => workspace.id === client) ?? firstWorkspace ?? workspaces[0];
 
   const toValidate = posts.filter((post) => post.status === 'a_valider');
   const errors = posts.filter((post) => post.status === 'erreur');
@@ -486,6 +489,10 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
             </Link>
           )}
       </div>
+      )}
+
+      {!inSetup && statsWorkspace !== undefined && (
+        <MonthlyStats userId={userId} workspaceId={statsWorkspace.id} workspaceName={workspaces.length > 1 ? statsWorkspace.name : null} now={now} />
       )}
     </div>
   );

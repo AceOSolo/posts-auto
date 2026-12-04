@@ -114,7 +114,7 @@ export async function openSupportSessionAction(grantId: string): Promise<void> {
   try {
     const session = await openSupportSession(database(), adminId, grantId, new Date(), { userAgent: h.get('user-agent') ?? 'support' });
     await setSessionCookie(session.sessionToken, session.expiresAt);
-    target = `/tableau/${session.workspaceId}`;
+    target = `/?client=${session.workspaceId}`;
   } catch (error) {
     if (error instanceof RefusedError) target = `/admin?message=${encodeURIComponent(error.code)}`;
     else throw error;

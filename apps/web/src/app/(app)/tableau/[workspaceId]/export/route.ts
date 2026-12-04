@@ -1,5 +1,5 @@
 /**
- * SUI-06 : export CSV de tous les posts de l'espace. Mêmes droits que le tableau de bord ;
+ * SUI-06 : export CSV de tous les posts de l'espace. Réservé aux membres de l'espace ;
  * rien d'un autre client (RLS). Seules des données produites par l'outil (L7).
  */
 import { NotFoundError, exportPosts } from '@posts-auto/services';

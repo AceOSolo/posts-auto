@@ -91,7 +91,7 @@ export default async function WorkspacesPage({
             {data.workspaces.map((w) => (
               <tr key={w.id}>
                 <th scope="row">
-                  <Link href={`/tableau/${w.id}`}>{w.name}</Link>
+                  <Link href={`/?client=${w.id}`}>{w.name}</Link>
                 </th>
                 <td>{w.accounts}</td>
                 <td>{w.members}</td>
@@ -161,7 +161,11 @@ export default async function WorkspacesPage({
             <summary>{agency ? `Supprimer le client « ${current.name} »` : `Supprimer l’espace « ${current.name} »`}</summary>
             <p>
               Comptes LinkedIn, posts, ligne éditoriale et visuels de cet espace seront effacés. La publication s’arrête tout de suite ; vous avez {WORKSPACE_DELETION_GRACE_DAYS} jours pour annuler.
-              Pensez à exporter ses posts depuis le <Link href={`/tableau/${workspaceId}`}>tableau de bord</Link>.
+              Pensez à{' '}
+              <a href={`/tableau/${workspaceId}/export`} download>
+                exporter ses posts
+              </a>
+              .
             </p>
             {/* Cette suppression reste soumise à la double authentification : on le dit avant la saisie. */}
             {mfaOverdue ? (

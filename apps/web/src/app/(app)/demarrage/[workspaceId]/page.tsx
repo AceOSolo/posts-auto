@@ -462,12 +462,12 @@ function GettingStarted({ onboarding, firstPostId, awaiting }: { onboarding: Onb
       <details className={styles.more}>
         <summary>Où trouver quoi</summary>
         <dl className={styles.menuGuide}>
-          <dt>Valider</dt>
-          <dd>Vos posts à relire et ceux qui vont partir.</dd>
+          <dt>Accueil</dt>
+          <dd>Vos posts à relire, ceux qui vont partir et les statistiques du mois.</dd>
           <dt>Créer</dt>
           <dd>Le planning, la rédaction, vos idées, les demandes et les visuels.</dd>
           <dt>Équipe</dt>
-          <dd>Les membres, les comptes LinkedIn et le tableau de bord.</dd>
+          <dd>Les comptes LinkedIn et les membres.</dd>
           <dt>Paramètres</dt>
           <dd>La ligne éditoriale, l’abonnement et ce démarrage.</dd>
           <dt>Mon compte</dt>

@@ -142,8 +142,8 @@ try {
   const alexis = await sessionFor('alexis@demo.example.test');
   const team = await get(`/equipe/${withMarker.workspace_id}`, alexis);
   check('posts de la semaine de toute l’équipe (VAL-07)', team.status === 200 && (await team.text()).includes('Posts de la semaine'));
-  const dashboardHtml = (await (await get(`/tableau/${withMarker.workspace_id}`, alexis)).text()).replace(/<!-- -->/g, '');
-  check('tableau de bord : semaine, attentes, départs, indicateurs (SUI-01, SUI-02)', dashboardHtml.includes('Cette semaine') && dashboardHtml.includes('En attente de validation') && dashboardHtml.includes('Indicateurs des 8 dernières semaines'));
+  const oldDashboard = await get(`/tableau/${withMarker.workspace_id}`, alexis);
+  check('ancien tableau de bord : renvoie aux statistiques de l’accueil', oldDashboard.status === 307 && (oldDashboard.headers.get('location') ?? '').includes(`client=${withMarker.workspace_id}`), `HTTP ${oldDashboard.status}`);
   const postsCsv = await get(`/tableau/${withMarker.workspace_id}/export`, alexis);
   const postsCsvText = await postsCsv.text();
   check('export CSV de tous les posts (SUI-06)', postsCsv.headers.get('content-type')?.startsWith('text/csv') === true && postsCsvText.includes('"Créneau";"Compte"') && postsCsvText.split('\r\n').length > 3);
@@ -763,14 +763,14 @@ try {
   check('bon code : accès ouvert', /\/$/.test(rightCode.headers.get('location') ?? '') && (await get('/', claireAgain)).status === 200, `HTTP ${rightCode.status} → ${rightCode.headers.get('location')}`);
 
   // SUI-03 à SUI-05 : statistiques, enseignements, rapport mensuel.
-  const statsHtml = (await (await get(`/tableau/${workspaceId}`, alexis)).text()).replace(/<!-- -->/g, '');
-  check('tableau de bord : statistiques LinkedIn et enseignements du mois (SUI-03, SUI-04)', statsHtml.includes('Statistiques LinkedIn du mois') && statsHtml.includes('Enseignements du mois dernier'));
+  const statsHtml = (await (await get(`/?client=${workspaceId}`, alexis)).text()).replace(/<!-- -->/g, '');
+  check('accueil : statistiques LinkedIn et enseignements du mois (SUI-03, SUI-04)', statsHtml.includes('Statistiques LinkedIn du mois') && statsHtml.includes('Enseignements du mois dernier'));
   const reportPdf = await get(`/tableau/${workspaceId}/rapport`, alexis);
   const reportBytes = new Uint8Array(await reportPdf.arrayBuffer());
   check('rapport mensuel en PDF (SUI-05)', reportPdf.headers.get('content-type') === 'application/pdf' && Buffer.from(reportBytes.slice(0, 5)).toString() === '%PDF-', `HTTP ${reportPdf.status}`);
-  const reportByMail = await submitForm(`/tableau/${workspaceId}`, alexis, 'Recevoir le rapport PDF chaque mois par e-mail', {});
+  const reportByMail = await submitForm(`/?client=${workspaceId}`, alexis, 'Recevoir le rapport PDF chaque mois par e-mail', {});
   check('envoi automatique du rapport activé (SUI-05)', (reportByMail.headers.get('location') ?? '').includes('rapport-par-email'), `HTTP ${reportByMail.status}`);
-  await submitForm(`/tableau/${workspaceId}`, alexis, 'Ne plus recevoir le rapport chaque mois', {});
+  await submitForm(`/?client=${workspaceId}`, alexis, 'Ne plus recevoir le rapport chaque mois', {});
   check('rapport d’un autre client → 404', (await get(`/tableau/${workspaceId}/rapport`, await sessionFor('exterieur@demo.example.test').catch(() => ''))).status !== 200);
 
   // VIS-07 : connecteur Canva (serveur lancé avec CANVA_MODE=fake).
@@ -875,12 +875,12 @@ try {
   check('ADM-02 : accès accordé par l’administratrice de l’espace', (granted.headers.get('location') ?? '').includes('support-accorde'), `HTTP ${granted.status}`);
   const opened = await submitForm('/admin', editor, 'Ouvrir une session support', {});
   const supportSession = /(?:__Host-)?session=([^;]+)/.exec(opened.headers.get('set-cookie') ?? '')?.[1] ?? '';
-  const supportHome = supportSession === '' ? '' : await (await get(`/tableau/${workspaceId}`, supportSession)).text();
-  check('ADM-02 : session du support ouverte au nom du client, bandeau affiché', (opened.headers.get('location') ?? '').includes(`/tableau/${workspaceId}`) && supportHome.includes('Session du support'), `HTTP ${opened.status}`);
+  const supportHome = supportSession === '' ? '' : await (await get(`/?client=${workspaceId}`, supportSession)).text();
+  check('ADM-02 : session du support ouverte au nom du client, bandeau affiché', (opened.headers.get('location') ?? '').includes(`client=${workspaceId}`) && supportHome.includes('Session du support'), `HTTP ${opened.status}`);
   const supportTrail = await asSystem(db, (trx) => trx.selectFrom('audit_log').select('action').where('workspace_id', '=', workspaceId).where('action', 'like', 'support.%').execute());
   check('ADM-02 : accord et ouverture inscrits au journal d’audit du client', supportTrail.some((r) => r.action === 'support.acces_accorde') && supportTrail.some((r) => r.action === 'support.session_ouverte'));
   await submitForm(integrationsPath, alexis, 'Retirer l’accès', {});
-  check('ADM-02 : accès retiré, la session du support est fermée', (await get(`/tableau/${workspaceId}`, supportSession)).status === 307);
+  check('ADM-02 : accès retiré, la session du support est fermée', (await get(`/comptes/${workspaceId}`, supportSession)).status === 307);
 
   // REC-01 : une personne d'un autre client ne voit ni le post ni l'image.
   await asSystem(db, (trx) =>

@@ -19,7 +19,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ work
     report = await monthlyReportPdf(database(), userId, workspaceId, month);
   } catch (error) {
     if (error instanceof NotFoundError) return new Response('Introuvable', { status: 404 });
-    if (error instanceof RefusedError) return Response.redirect(`${appUrl()}/tableau/${workspaceId}?message=${encodeURIComponent(error.code)}`, 303);
+    if (error instanceof RefusedError) return Response.redirect(`${appUrl()}/?client=${workspaceId}&message=${encodeURIComponent(error.code)}#statistiques`, 303);
     throw error;
   }
   return new Response(new Uint8Array(report.pdf), {

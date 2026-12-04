@@ -49,7 +49,6 @@ test.describe('pages de gestion (administratrice)', () => {
   });
 
   for (const [name, path] of [
-    ['tableau de bord', 'tableau'],
     ['planning', 'planning'],
     ['comptes', 'comptes'],
     ['ligne éditoriale', 'ligne'],
@@ -93,7 +92,7 @@ test.describe('pages de gestion (administratrice)', () => {
     test.setTimeout(180_000);
     const rubriques: [RegExp, string[]][] = [
       [/Créer/, ['Planning', 'Rédaction', 'Idées', 'Visuels']],
-      [/Équipe/, ['Tableau de bord', 'Comptes LinkedIn', 'Membres']],
+      [/Équipe/, ['Comptes LinkedIn', 'Membres']],
       [/Paramètres/, ['Ligne éditoriale', 'Abonnement', 'Intégrations et support', 'Démarrage']],
       [/Mon compte/, ['Données et sécurité', 'Notifications']],
     ];

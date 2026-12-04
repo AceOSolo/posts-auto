@@ -39,7 +39,7 @@ Le tableau sert de procès-verbal : cocher, dater, noter l'anomalie éventuelle.
 | L5b | Post de 2 900 caractères contenant beaucoup de parenthèses | Publié ; s'il est refusé, le message demande de raccourcir (noter la limite réelle) | ☐ |
 | L6 | Premier commentaire (PUB-07) | Commentaire sous le post, au nom de l'auteur | ☐ |
 | L7 | Mention d'une page (PUB-08) | Mention cliquable sur LinkedIn | ☐ |
-| L8 | Statistiques à J+1 (SUI-03) | Page : chiffres au tableau de bord. Profil : « pas disponibles pour le moment » | ☐ |
+| L8 | Statistiques à J+1 (SUI-03) | Page : chiffres en bas de l'accueil. Profil : « pas disponibles pour le moment » | ☐ |
 | L9 | Révoquer l'accès côté LinkedIn | Compte « expiré » au contrôle quotidien, alerte reçue | ☐ |
 | **Rédaction** | | | |
 | A1 | Rédaction d'une semaine pour 2 comptes (IA réelle) | Posts dans le ton, aucun fait inventé, marqueurs si une information manque | ☐ |

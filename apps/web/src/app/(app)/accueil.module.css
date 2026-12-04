@@ -338,6 +338,52 @@
   margin: 0;
 }
 
+/* En pied d'accueil : les statistiques du mois, les rapports et l'export. */
+.monthly {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 24px;
+  border-top: 1px solid var(--border);
+}
+
+.monthly h2,
+.monthly h3,
+.monthly p,
+.monthly ul {
+  margin: 0;
+}
+
+.monthly h3 {
+  margin-top: 4px;
+  font-size: 1.05rem;
+}
+
+.monthlyName {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.insights {
+  padding-left: 20px;
+}
+
+.insights li + li {
+  margin-top: 6px;
+}
+
+.downloads {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  font-size: 0.95rem;
+}
+
+.downloads form {
+  display: contents;
+}
+
 .group > :global(.cards),
 .group > p {
   margin-top: 12px;

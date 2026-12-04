@@ -58,7 +58,7 @@ test.describe('politique de sécurité du contenu', () => {
     await signIn(context, baseURL as string, sessions().jp);
     const violations = watchViolations(page);
     const { workspaceId } = sessions();
-    for (const path of ['/', `/planning/${workspaceId}`, `/tableau/${workspaceId}`, `/comptes/${workspaceId}`, `/visuels/${workspaceId}`, '/moi']) {
+    for (const path of ['/', `/planning/${workspaceId}`,`/comptes/${workspaceId}`, `/visuels/${workspaceId}`, '/moi']) {
       await page.goto(path);
       await expectHydrated(page);
     }
