@@ -101,3 +101,38 @@ export async function recordHeartbeat(db: Database, name: HeartbeatName, now: Da
       .execute(),
   );
 }
+
+// --- M14 : page de statut publique (docs/cadrage/02-ce-qui-manque.md) ---
+
+export type ComponentState = 'operationnel' | 'perturbe';
+
+export interface StatusComponent {
+  readonly key: 'application' | 'publication' | 'redaction';
+  readonly label: string;
+  readonly state: ComponentState;
+  /** Explication courte, seulement en cas de perturbation. */
+  readonly detail: string | null;
+}
+
+/**
+ * État public de Rostra, par fonction (/statut). Comme /sante, rien de technique n'est exposé :
+ * une perturbation est décrite par ce qu'elle change pour le client.
+ */
+export async function publicStatus(db: Database, now: Date, env: Env): Promise<readonly StatusComponent[]> {
+  const health = await serviceHealth(db, now, env);
+  const down = health.problems.includes('base_injoignable');
+  let aiHeld = false;
+  if (!down) {
+    try {
+      aiHeld = (await withTimeout(asSystem(db, (trx) => trx.selectFrom('ai_service_hold').select('id').where('since', '<=', now).where('until', '>', now).executeTakeFirst()))) !== undefined;
+    } catch {
+      aiHeld = false;
+    }
+  }
+  const component = (key: StatusComponent['key'], label: string, problem: boolean, detail: string): StatusComponent => ({ key, label, state: down || problem ? 'perturbe' : 'operationnel', detail: down ? 'Rostra est momentanément injoignable. Rien n’est perdu : tout reprend au retour du service.' : problem ? detail : null });
+  return [
+    component('application', 'Application et validation des posts', false, ''),
+    component('publication', 'Publication sur LinkedIn', health.problems.includes('publication_arretee') || health.problems.includes('worker_arrete'), 'Les publications sont retardées ; les posts validés partiront dès le retour à la normale.'),
+    component('redaction', 'Rédaction des posts', health.problems.includes('worker_arrete') || aiHeld, 'La rédaction de nouveaux posts est en pause ; elle reprendra seule.'),
+  ];
+}

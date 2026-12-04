@@ -114,6 +114,9 @@ const FOOTER: Record<Locale, { signature: string; columns: readonly { id: string
           { href: '/comment-fonctionne-la-redaction', label: 'Comment fonctionne la rédaction' },
           { href: '/#faq', label: 'Questions fréquentes' },
           { href: '/testeur-post-linkedin', label: 'Testeur de post LinkedIn' },
+          // M14 : centre d'aide et état du service.
+          { href: '/aide', label: 'Centre d’aide' },
+          { href: '/statut', label: 'État du service' },
         ],
       },
       {

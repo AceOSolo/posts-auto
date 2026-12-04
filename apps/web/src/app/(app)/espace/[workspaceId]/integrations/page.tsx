@@ -3,6 +3,7 @@ import { CHAT_EVENTS, CHAT_PROVIDERS, SUPPORT_MAX_HOURS, getTeamChat, listSuppor
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
+import Link from 'next/link';
 import { PageHeader } from '../../../../../components/page-header.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
@@ -45,6 +46,10 @@ export default async function IntegrationsPage({
     <>
       <PageHeader title={teamChat === null ? 'Support' : 'Intégrations et support'} />
       <Flash code={message} />
+      {/* M14 : les réponses d'abord, puis l'accès du support. */}
+      <p>
+        Une question ? Le <Link href="/aide">centre d’aide</Link> répond aux plus fréquentes. L’<Link href="/statut">état du service</Link> indique en direct si une fonction est perturbée.
+      </p>
 
       {/* Aucun canal à créer ici. Un espace déjà relié garde ses annonces et ses réglages. */}
       {teamChat !== null && (
