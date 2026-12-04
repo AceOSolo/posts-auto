@@ -1,5 +1,6 @@
 import { type BillingMode, NotFoundError, type Quota, billingOverview, loadLegalIdentity } from '@posts-auto/services';
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
@@ -152,8 +153,14 @@ export default async function SubscriptionPage({
           {overview.closureDueAt !== null && <p className="hint">Fermeture de l’organisation prévue le {day.format(overview.closureDueAt)} : annuler la résiliation dans le portail la lève aussitôt et conserve vos données.</p>}
           {overview.canManage && paymentReady && (
             <form action={portalAction.bind(null, workspaceId)}>
-              <button type="submit">Moyen de paiement, factures et résiliation</button>
+              <button type="submit">Moyen de paiement et factures</button>
             </form>
+          )}
+          {/* M13 : le motif d'abord, une proposition adaptée, puis le portail. */}
+          {overview.canManage && !sub.cancelAtPeriodEnd && (
+            <p>
+              <Link href={`/abonnement/${workspaceId}/resilier`}>Résilier l’abonnement</Link>
+            </p>
           )}
         </section>
       )}

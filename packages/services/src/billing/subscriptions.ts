@@ -609,3 +609,49 @@ export async function usageExport(db: Database, userId: string, workspaceId: str
     };
   });
 }
+
+// --- M13 : motif de résiliation, avant le portail (docs/cadrage/02-ce-qui-manque.md) ---
+
+export const CANCELLATION_REASONS = ['trop_cher', 'pas_de_resultats', 'textes_a_retoucher', 'plus_le_temps', 'autre_outil', 'arret_activite', 'autre'] as const;
+export type CancellationReason = (typeof CANCELLATION_REASONS)[number];
+
+export const CANCELLATION_REASON_LABELS: Readonly<Record<CancellationReason, string>> = {
+  trop_cher: 'C’est trop cher pour ce que ça m’apporte',
+  pas_de_resultats: 'Je ne vois pas assez de résultats',
+  textes_a_retoucher: 'Les textes demandent trop de retouches',
+  plus_le_temps: 'Je n’ai plus le temps de valider',
+  autre_outil: 'Je passe à un autre outil',
+  arret_activite: 'J’arrête ou je mets en pause mon activité',
+  autre: 'Autre raison',
+};
+
+export function isCancellationReason(value: string): value is CancellationReason {
+  return (CANCELLATION_REASONS as readonly string[]).includes(value);
+}
+
+/**
+ * Le propriétaire donne son motif avant d'ouvrir le portail. Rien ne l'empêche de résilier
+ * ensuite : le motif sert à lui proposer une solution adaptée, et à l'éditeur à comprendre.
+ */
+export async function recordCancellationReason(db: Database, userId: string, workspaceId: string, reason: string, comment: string | null, now: Date): Promise<CancellationReason> {
+  if (!isCancellationReason(reason)) throw new RefusedError('motif_requis', 'Choisissez la raison principale.');
+  const orgId = await requireOwner(db, userId, workspaceId);
+  const text = (comment ?? '').trim().slice(0, 1000);
+  await asSystem(db, (trx) => trx.insertInto('cancellation_feedback').values({ org_id: orgId, user_id: userId, reason, comment: text === '' ? null : text, at: now }).execute());
+  await asUser(db, userId, (trx) => audit(trx, { workspaceId, actorUserId: userId, action: 'abonnement.motif_resiliation', entity: 'organization', entityId: orgId, details: { reason }, at: now }));
+  return reason;
+}
+
+/** Back-office : motifs donnés depuis une date, du plus fréquent au moins fréquent. */
+export async function cancellationReasonCounts(db: Database, since: Date): Promise<readonly { readonly reason: CancellationReason; readonly count: number; readonly comments: readonly string[] }[]> {
+  const rows = await asSystem(db, (trx) => trx.selectFrom('cancellation_feedback').select(['reason', 'comment']).where('at', '>=', since).orderBy('at', 'desc').execute());
+  const byReason = new Map<CancellationReason, { count: number; comments: string[] }>();
+  for (const row of rows) {
+    if (!isCancellationReason(row.reason)) continue;
+    const entry = byReason.get(row.reason) ?? { count: 0, comments: [] };
+    entry.count += 1;
+    if (row.comment !== null && entry.comments.length < 5) entry.comments.push(row.comment);
+    byReason.set(row.reason, entry);
+  }
+  return [...byReason.entries()].map(([reason, e]) => ({ reason, ...e })).sort((a, b) => b.count - a.count);
+}

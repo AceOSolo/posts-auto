@@ -11,6 +11,7 @@ import {
   buyQuotaPack,
   completeSimulatedCheckout,
   openBillingPortal,
+  recordCancellationReason,
   requestOfferContact,
   setOveragePolicy,
   startSubscription,
@@ -65,6 +66,14 @@ export async function subscribeAction(workspaceId: string, form: FormData): Prom
       { success: `${pageOf(workspaceId)}?message=${billingSimulated() ? 'abonnement-paye' : 'paiement-en-cours'}`, cancel: `${pageOf(workspaceId)}?message=paiement-annule` },
       now,
     );
+  });
+}
+
+/** M13 : le motif d'abord, puis une proposition adaptée ; la résiliation reste à un clic ensuite. */
+export async function cancelReasonAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    const reason = await recordCancellationReason(database(), userId, workspaceId, String(form.get('motif') ?? ''), String(form.get('precision') ?? ''), now);
+    return `/abonnement/${workspaceId}/resilier?motif=${reason}`;
   });
 }
 

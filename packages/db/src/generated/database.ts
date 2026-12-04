@@ -184,6 +184,15 @@ export interface BillingEvents {
   type: string;
 }
 
+export interface CancellationFeedback {
+  at: Generated<Timestamp>;
+  comment: string | null;
+  id: Generated<string>;
+  org_id: string;
+  reason: string;
+  user_id: string | null;
+}
+
 export interface CanvaConnections {
   access_token_enc: Buffer;
   connected_at: Generated<Timestamp>;
@@ -1035,6 +1044,7 @@ export interface DB {
   approval_links: ApprovalLinks;
   audit_log: AuditLog;
   billing_events: BillingEvents;
+  cancellation_feedback: CancellationFeedback;
   canva_connections: CanvaConnections;
   chat_messages: ChatMessages;
   content_reports: ContentReports;

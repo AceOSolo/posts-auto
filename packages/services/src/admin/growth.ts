@@ -11,6 +11,7 @@
  */
 import { type Database, asSystem } from '@posts-auto/db';
 import { sql } from 'kysely';
+import { type CancellationReason, cancellationReasonCounts } from '../billing/subscriptions.ts';
 import { requirePlatformAdmin } from './platform.ts';
 
 /** Activation : posts publiés dans les premiers jours. */
@@ -79,6 +80,8 @@ export interface GrowthReport {
   readonly trialsEnded: number;
   readonly trialConversion: number | null;
   readonly health: readonly OrgHealth[];
+  /** M13 : motifs donnés avant une résiliation, sur la même période. */
+  readonly cancellations?: readonly { readonly reason: CancellationReason; readonly count: number; readonly comments: readonly string[] }[];
 }
 
 function reached(org: OrgMilestones): Record<FunnelStep, boolean> {
@@ -212,5 +215,5 @@ export async function loadMilestones(db: Database, since: Date, now: Date): Prom
 export async function growthReport(db: Database, adminId: string, now: Date, weeks = 12): Promise<GrowthReport> {
   await requirePlatformAdmin(db, adminId);
   const since = new Date(now.getTime() - weeks * 7 * 86_400_000);
-  return summarizeGrowth(await loadMilestones(db, since, now), now);
+  return { ...summarizeGrowth(await loadMilestones(db, since, now), now), cancellations: await cancellationReasonCounts(db, since) };
 }

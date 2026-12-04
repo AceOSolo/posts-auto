@@ -1,4 +1,4 @@
-import { ACTIVATION_DAYS, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
+import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireAdmin } from '../../../../server/admin.ts';
@@ -100,6 +100,30 @@ export default async function GrowthPage() {
               </tbody>
             </table>
           </div>
+        )}
+      </section>
+
+      <section aria-labelledby="departs">
+        <h2 id="departs">Pourquoi ils partent</h2>
+        {(report.cancellations ?? []).length === 0 ? (
+          <p className="muted">Aucun motif de résiliation sur la période.</p>
+        ) : (
+          <ul>
+            {(report.cancellations ?? []).map((c) => (
+              <li key={c.reason}>
+                <strong>{c.count}</strong> · {CANCELLATION_REASON_LABELS[c.reason]}
+                {c.comments.length > 0 && (
+                  <ul>
+                    {c.comments.map((comment, i) => (
+                      <li key={i} className="muted">
+                        « {comment} »
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+          </ul>
         )}
       </section>
 
