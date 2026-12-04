@@ -10,7 +10,7 @@ export interface NavTab {
   readonly href: string;
   /** Vrai si l'adresse (découpée en segments) appartient à cet onglet. */
   readonly matches: (segments: readonly string[]) => boolean;
-  /** false : la page appartient à la rubrique mais s'ouvre par son carré en bas du menu, pas par un onglet. */
+  /** false : la page appartient à la rubrique sans avoir d'onglet (notifications, démarrage terminé). */
   readonly listed?: boolean;
   /** Pages de l'onglet, montrées dessous quand il est ouvert (le back-office). */
   readonly children?: readonly NavTab[];
@@ -35,6 +35,8 @@ export interface NavContext {
   readonly platformAdmin: boolean;
   /** Contact d'un client d'agence : l'abonnement est celui de l'agence. */
   readonly billingHidden?: boolean;
+  /** Démarrage pas encore fini dans l'espace en cours : son onglet reste affiché. */
+  readonly setupPending?: boolean;
 }
 
 /** Un rappel non urgent, rangé dans « À faire » plutôt qu'en bandeau. */
@@ -77,29 +79,42 @@ const isIdeaSource = (segments: readonly string[]) => segments[0] === 'planning'
 /** La rédaction, action centrale de Créer, a son onglet à côté du planning. */
 const isDrafting = (segments: readonly string[]) => segments[0] === 'planning' && segments[2] === 'redactions';
 
-/** Les rubriques ; celles qui dépendent d'un espace disparaissent quand il n'y en a pas. */
-export function buildSections({ workspaceId, role, owned, platformAdmin, billingHidden = false }: NavContext): NavSection[] {
+/**
+ * Les rubriques ; celles qui dépendent d'un espace disparaissent quand il n'y en a pas.
+ * Paramètres : comment Rostra écrit pour l'espace. Mon compte : la personne et l'organisation qui paie.
+ */
+export function buildSections({ workspaceId, role, owned, platformAdmin, billingHidden = false, setupPending = false }: NavContext): NavSection[] {
   const accueil: NavSection = {
     id: 'accueil',
     label: 'Accueil',
     href: '/',
     tabs: [{ label: 'Accueil', href: '/', matches: (s) => s.length === 0 || s[0] === 'posts' }],
   };
+  const id = workspaceId;
+  const canManage = role === 'owner' || role === 'admin';
+  const canEdit = canManage || role === 'editor';
   const compte: NavSection = {
     id: 'compte',
     label: 'Mon compte',
     href: '/moi',
     tabs: [
       { label: 'Données et sécurité', href: '/moi', matches: under('moi', 'securite') },
+      ...(id !== null && canManage && !billingHidden ? [{ label: 'Abonnement', href: `/abonnement/${id}`, matches: under('abonnement') }] : []),
+      // L'espace en cours reste le même : la page Clients s'ouvre sur lui, jamais sur le premier client.
+      ...(id === null
+        ? []
+        : owned.map((org) => ({
+            label: org.label,
+            href: `/espaces/${org.workspaceIds.includes(id) ? id : org.workspaceId}`,
+            matches: (s: readonly string[]) => s[0] === 'espaces' && org.workspaceIds.includes(s[1] ?? ''),
+          }))),
+      ...(id !== null && canManage ? [{ label: 'Support', href: `/espace/${id}/integrations`, matches: isIntegrations }] : []),
       { label: 'Notifications', href: '/notifications', matches: under('notifications'), listed: false },
       ...(platformAdmin ? [{ label: 'Back-office', href: '/admin', matches: under('admin'), children: ADMIN_PAGES }] : []),
     ],
   };
-  if (workspaceId === null) return [accueil, compte];
+  if (id === null) return [accueil, compte];
 
-  const id = workspaceId;
-  const canManage = role === 'owner' || role === 'admin';
-  const canEdit = canManage || role === 'editor';
   return [
     accueil,
     {
@@ -130,15 +145,8 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
       href: `/ligne/${id}`,
       tabs: [
         { label: 'Ligne éditoriale', href: `/ligne/${id}`, matches: under('ligne') },
-        ...(canManage && !billingHidden ? [{ label: 'Abonnement', href: `/abonnement/${id}`, matches: under('abonnement') }] : []),
-        ...(canManage ? [{ label: 'Intégrations et support', href: `/espace/${id}/integrations`, matches: isIntegrations }] : []),
-        ...(canEdit ? [{ label: 'Démarrage', href: `/demarrage/${id}`, matches: under('demarrage') }] : []),
-        // L'espace en cours reste le même : la page Clients s'ouvre sur lui, jamais sur le premier client.
-        ...owned.map((org) => ({
-          label: org.label,
-          href: `/espaces/${org.workspaceIds.includes(id) ? id : org.workspaceId}`,
-          matches: (s: readonly string[]) => s[0] === 'espaces' && org.workspaceIds.includes(s[1] ?? ''),
-        })),
+        // Une fois le démarrage fini, l'Accueil n'y renvoie plus et l'onglet disparaît ; la page reste rangée ici.
+        ...(canEdit ? [{ label: 'Démarrage', href: `/demarrage/${id}`, matches: under('demarrage'), ...(setupPending ? {} : { listed: false }) }] : []),
       ],
     },
     compte,

@@ -11,8 +11,30 @@ describe('menu en cinq rubriques', () => {
   });
 
   it('W2-15 : le contact d’un client d’agence n’a pas l’onglet Abonnement', () => {
-    expect(tabs(buildSections(context), 'parametres')).toContain('Abonnement');
-    expect(tabs(buildSections({ ...context, billingHidden: true }), 'parametres')).not.toContain('Abonnement');
+    expect(tabs(buildSections(context), 'compte')).toContain('Abonnement');
+    expect(tabs(buildSections({ ...context, billingHidden: true }), 'compte')).not.toContain('Abonnement');
+  });
+
+  it('Paramètres règle la rédaction ; abonnement, organisation et support passent sous Mon compte', () => {
+    const owned = [{ label: 'Clients', workspaceId: WORKSPACE, workspaceIds: [WORKSPACE] }];
+    const sections = buildSections({ ...context, owned, setupPending: true });
+    expect(tabs(sections, 'parametres')).toEqual(['Ligne éditoriale', 'Démarrage']);
+    expect(tabs(sections, 'compte')).toEqual(['Données et sécurité', 'Abonnement', 'Clients', 'Support', 'Notifications']);
+    expect(locate(sections, `/espaces/${WORKSPACE}`).section?.id).toBe('compte');
+    expect(locate(sections, `/espace/${WORKSPACE}/integrations`).section?.id).toBe('compte');
+    expect(locate(sections, `/espace/${WORKSPACE}`).tab?.label).toBe('Membres');
+  });
+
+  it('sans espace, Mon compte garde ses pages personnelles', () => {
+    expect(tabs(buildSections({ ...context, workspaceId: null }), 'compte')).toEqual(['Données et sécurité', 'Notifications']);
+  });
+
+  it('le démarrage fini perd son onglet, mais sa page reste rangée sous Paramètres', () => {
+    const sections = buildSections(context);
+    const { section, tab } = locate(sections, `/demarrage/${WORKSPACE}`);
+    expect(section?.id).toBe('parametres');
+    expect(tab?.listed).toBe(false);
+    expect(locate(buildSections({ ...context, setupPending: true }), `/demarrage/${WORKSPACE}`).tab?.listed).toBeUndefined();
   });
 
   it('le back-office range ses pages sous Mon compte › Back-office, sans seconde rangée', () => {

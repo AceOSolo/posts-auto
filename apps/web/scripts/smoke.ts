@@ -712,7 +712,7 @@ try {
     if (agencyOutcome?.ok) {
       const agencySession = agencyOutcome.session.sessionToken;
       const clientsPath = `/espaces/${agencyOutcome.workspaceId}`;
-      // L'onglet « Clients » est rangé dans Paramètres : il s'affiche sur les pages de cette rubrique.
+      // L'onglet « Clients » est rangé dans Mon compte : il s'affiche sur les pages de cette rubrique.
       check('agence : onglet « Clients » et liste des espaces', (await (await get(`/abonnement/${agencyOutcome.workspaceId}`, agencySession)).text()).includes(`href="${clientsPath}"`) && (await (await get(clientsPath, agencySession)).text()).includes('Premier client'));
       const newClient = await submitForm(clientsPath, agencySession, 'Créer l’espace du client', { nom: 'Boulangerie Démo' });
       const clientAt = newClient.headers.get('location') ?? '';

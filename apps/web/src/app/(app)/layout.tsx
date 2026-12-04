@@ -1,4 +1,4 @@
-import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, myPendingErasures, ownedOrganizations, paymentAlerts, publicationSuspensions, trialBanners } from '@posts-auto/services';
+import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, myPendingErasures, ownedOrganizations, paymentAlerts, pendingOnboardings, publicationSuspensions, trialBanners } from '@posts-auto/services';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
 import type { ReactNode } from 'react';
@@ -23,6 +23,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const suspensions = await publicationSuspensions(database(), userId, new Date());
   const failedPayments = await paymentAlerts(database(), userId, new Date());
   const owned = await ownedOrganizations(database(), userId);
+  const setupPending = new Set((await pendingOnboardings(database(), userId)).map((onboarding) => onboarding.workspaceId));
   const mfa = await mfaStatus(database(), userId, new Date());
   const platformAdmin = await isPlatformAdmin(database(), userId);
   const announcements = await activeAnnouncements(database(), new Date());
@@ -66,7 +67,7 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
     <div className="app-shell">
       <AppNav
         brand={<Logo title="Rostra" />}
-        workspaces={workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, role: workspace.role, agency: workspace.orgKind === 'agence' }))}
+        workspaces={workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, role: workspace.role, agency: workspace.orgKind === 'agence', setupPending: setupPending.has(workspace.id) }))}
         initialWorkspaceId={workspaces.find((workspace) => workspace.id === rememberedWorkspace)?.id ?? workspaces[0]?.id ?? null}
         owned={owned.map((org) => ({ label: org.kind === 'agence' ? 'Clients' : 'Espaces', workspaceId: org.workspaceId, workspaceIds: org.workspaceIds }))}
         platformAdmin={platformAdmin}

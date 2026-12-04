@@ -18,7 +18,7 @@ const ICONS: Record<SectionId, ReactNode> = {
 
 interface AppNavProps {
   readonly brand: ReactNode;
-  readonly workspaces: readonly { readonly id: string; readonly name: string; readonly role: string | null; readonly agency: boolean }[];
+  readonly workspaces: readonly { readonly id: string; readonly name: string; readonly role: string | null; readonly agency: boolean; readonly setupPending: boolean }[];
   readonly initialWorkspaceId: string | null;
   readonly owned: NavContext['owned'];
   readonly platformAdmin: boolean;
@@ -61,7 +61,15 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
   };
   // L'abonnement d'une agence n'est pas celui de ses clients : l'onglet reste au propriétaire.
   const billingHidden = (id: string | null) => roleIn(id) !== 'owner' && workspaces.find((w) => w.id === id)?.agency === true;
-  const sections = buildSections({ workspaceId, role: roleIn(workspaceId), owned, platformAdmin, billingHidden: billingHidden(workspaceId) });
+  const contextFor = (id: string | null): NavContext => ({
+    workspaceId: id,
+    role: roleIn(id),
+    owned,
+    platformAdmin,
+    billingHidden: billingHidden(id),
+    setupPending: workspaces.find((w) => w.id === id)?.setupPending === true,
+  });
+  const sections = buildSections(contextFor(workspaceId));
   const { section: current, tab: currentTab, page: currentPage } = locate(sections, pathname);
   const badges: Partial<Record<SectionId, { readonly count: number; readonly label: string }>> = {
     accueil: { count: toValidate, label: `${toValidate} post${toValidate > 1 ? 's' : ''} à valider` },
@@ -73,7 +81,7 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
   function switchWorkspace(nextId: string) {
     setRemembered(nextId);
     if (inPath === null || current === null || currentTab === null) return;
-    const nextSections = buildSections({ workspaceId: nextId, role: roleIn(nextId), owned, platformAdmin, billingHidden: billingHidden(nextId) });
+    const nextSections = buildSections(contextFor(nextId));
     const nextSection = nextSections.find((s) => s.id === current.id);
     const nextTab = nextSection?.tabs.find((t) => t.label === currentTab.label);
     router.push(nextTab?.href ?? nextSection?.href ?? '/');
