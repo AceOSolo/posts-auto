@@ -7,7 +7,7 @@
 import type { EditorialRules } from '@posts-auto/core';
 import { asDocument, neutralizeTags } from './injection.ts';
 
-export const PROMPT_VERSION = '2026-12-04.2';
+export const PROMPT_VERSION = '2026-12-04.3';
 
 export const WRITER_SYSTEM = `Tu rédiges des posts LinkedIn en français pour le compte d'une personne ou d'une entreprise, en son nom. Chaque post est relu par la personne concernée, qui le valide, le corrige ou le refuse avant toute publication.
 
@@ -158,6 +158,8 @@ export interface AccountContextInput {
     readonly tenor: string | null;
     readonly sensitivity: string;
     readonly avoid: string | null;
+    /** M18 : langue des posts ; français par défaut. */
+    readonly language?: 'fr' | 'en';
   };
   readonly learnedPreferences: string;
   readonly examples: readonly { readonly label: 'imiter' | 'eviter'; readonly body: string; readonly note: string | null }[];
@@ -213,6 +215,9 @@ export function renderAccountContext(input: AccountContextInput): string {
     line('Teneur et ton propres au compte', account.tenor),
     `Sensibilité : ${SENSITIVITY[account.sensitivity] ?? account.sensitivity}`,
     line('Sujets à éviter', account.avoid),
+    ...(account.language === 'en'
+      ? ['Langue des posts : anglais. Rédige le post en anglais, naturel et idiomatique pour un lecteur professionnel. Les marqueurs restent en français, tels quels : [À COMPLÉTER : …] et [À VÉRIFIER : …].']
+      : []),
     line('Préférences apprises du titulaire', input.learnedPreferences),
     `</contexte>`,
   ];

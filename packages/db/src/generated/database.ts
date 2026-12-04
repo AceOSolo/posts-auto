@@ -72,6 +72,7 @@ export interface AccountProfiles {
   avatar_ref: string | null;
   avoid: string | null;
   created_at: Generated<Timestamp>;
+  language: Generated<string>;
   optional_per_week: Generated<number>;
   posts_per_week: Generated<number>;
   sensitivity: Generated<string>;

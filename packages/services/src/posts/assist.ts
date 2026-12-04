@@ -104,7 +104,7 @@ async function contextFor(trx: Tx, workspaceId: string, accountId: string): Prom
     editorial,
     rules: editorial.rules,
     offer: offer.map((o) => ({ name: o.name, description: o.description, status: o.status, pricing: o.pricing })),
-    account: { name: profile.displayName ?? 'Compte', kind: profile.kind, voice: profile.voice, tenor: profile.tenor, sensitivity: profile.sensitivity, avoid: profile.avoid },
+    account: { name: profile.displayName ?? 'Compte', kind: profile.kind, voice: profile.voice, tenor: profile.tenor, sensitivity: profile.sensitivity, avoid: profile.avoid, language: profile.language },
     learnedPreferences: learned,
     examples: examples.map((e) => ({ label: e.label, body: e.body, note: e.note })),
     recentPosts: [],

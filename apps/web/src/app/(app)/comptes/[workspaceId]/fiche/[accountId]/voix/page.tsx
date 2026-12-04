@@ -1,4 +1,4 @@
-import { NotFoundError, getAccountProfile, getVoiceFingerprint } from '@posts-auto/services';
+import { NotFoundError, POST_LANGUAGES, getAccountProfile, getVoiceFingerprint } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -7,7 +7,7 @@ import { PageHeader } from '../../../../../../../components/page-header.tsx';
 import { SubmitButton } from '../../../../../../../components/submit-button.tsx';
 import { database } from '../../../../../../../server/context.ts';
 import { requireUserId } from '../../../../../../../server/session.ts';
-import { forgetVoiceAction, importArchiveAction, saveFingerprintAction } from '../../../../voix-actions.ts';
+import { forgetVoiceAction, importArchiveAction, saveFingerprintAction, setLanguageAction } from '../../../../voix-actions.ts';
 
 export const metadata: Metadata = { title: 'Voix du compte' };
 export const dynamic = 'force-dynamic';
@@ -16,6 +16,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Messages propres à cette page (M1) ; les autres passent par le message commun. */
 const VOICE_MESSAGES: Readonly<Record<string, { tone: 'success' | 'error'; text: string }>> = {
+  langue_enregistree: { tone: 'success', text: 'Langue enregistrée : elle s’applique dès la prochaine rédaction.' },
+  langue_inconnue: { tone: 'error', text: 'Choisissez le français ou l’anglais.' },
   voix_importee: { tone: 'success', text: 'Anciens posts lus : l’empreinte de voix est prête. Elle servira dès la prochaine rédaction.' },
   voix_modifiee: { tone: 'success', text: 'Empreinte de voix enregistrée.' },
   voix_oubliee: { tone: 'success', text: 'Voix oubliée : les posts importés et l’empreinte sont supprimés.' },
@@ -72,6 +74,26 @@ export default async function AccountVoicePage({
         </p>
       ) : (
         <Flash code={message} />
+      )}
+
+      {/* M18 : langue des posts, pour les profils comme pour les pages. */}
+      {canEdit && (
+        <section aria-labelledby="langue-titre">
+          <h2 id="langue-titre">Langue des posts</h2>
+          <form action={setLanguageAction.bind(null, workspaceId, accountId)} className="inline-fields">
+            <label htmlFor="langue" className="visually-hidden">
+              Langue des posts
+            </label>
+            <select id="langue" name="langue" defaultValue={profile.language}>
+              {Object.entries(POST_LANGUAGES).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+            <SubmitButton>Enregistrer</SubmitButton>
+          </form>
+        </section>
       )}
 
       {profile.kind === 'page' ? (

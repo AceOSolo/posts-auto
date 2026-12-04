@@ -141,7 +141,7 @@ export function accountContext(
     editorial,
     rules,
     offer: offer.map((o) => ({ name: o.name, description: o.description, status: o.status, pricing: o.pricing })),
-    account: { name: p.displayName ?? 'Compte', kind: p.kind, voice: p.voice, tenor: p.tenor, sensitivity: p.sensitivity, avoid: p.avoid },
+    account: { name: p.displayName ?? 'Compte', kind: p.kind, voice: p.voice, tenor: p.tenor, sensitivity: p.sensitivity, avoid: p.avoid, language: p.language },
     learnedPreferences: account.learned,
     examples: account.examples.map((e) => ({ label: e.label, body: e.body, note: e.note })),
     recentPosts: account.recent,

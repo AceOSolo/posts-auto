@@ -237,11 +237,11 @@ export default async function AccountProfilePage({
         )}
       </section>
 
-      {/* M1 : voix apprise sur les anciens posts du titulaire. */}
-      {profile.kind === 'profile' && canEditExamples && (
+      {/* M1 et M18 : voix apprise sur les anciens posts du titulaire, langue des posts. */}
+      {canEditExamples && (
         <p>
           <Link href={`/comptes/${workspaceId}/fiche/${accountId}/voix`} className="button">
-            Apprendre la voix de ses anciens posts
+            {profile.kind === 'profile' ? 'Voix et langue des posts' : 'Langue des posts'}
           </Link>
         </p>
       )}

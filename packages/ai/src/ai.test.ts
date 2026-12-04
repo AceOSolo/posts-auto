@@ -548,3 +548,22 @@ describe('voix du titulaire et tournures (M1, M2)', () => {
     expect((await writePost(reproached, request())).calls).toHaveLength(4);
   });
 });
+
+describe('langue des posts (M18)', () => {
+  const base = {
+    workspaceName: 'Démo',
+    editorial: { positioning: null, offers: null, audiences: null, allowedProofs: null, tone: null, bannedPhrases: [] },
+    rules,
+    offer: [],
+    account: { name: 'Jean', kind: 'profile' as const, voice: null, tenor: null, sensitivity: 'standard', avoid: null },
+    learnedPreferences: '',
+    examples: [],
+    recentPosts: [],
+  };
+
+  it('l’anglais ajoute une consigne ; le français n’ajoute rien', () => {
+    expect(renderAccountContext({ ...base, account: { ...base.account, language: 'en' } })).toContain('Langue des posts : anglais');
+    expect(renderAccountContext({ ...base, account: { ...base.account, language: 'fr' } })).not.toContain('Langue des posts');
+    expect(renderAccountContext(base)).not.toContain('Langue des posts');
+  });
+});

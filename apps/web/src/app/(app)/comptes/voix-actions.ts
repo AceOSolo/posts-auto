@@ -1,6 +1,6 @@
 'use server';
 
-import { ForbiddenError, NotFoundError, RefusedError, forgetVoice, importLinkedInArchive, saveVoiceFingerprint } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, forgetVoice, importLinkedInArchive, saveVoiceFingerprint, setAccountLanguage } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { database, model, usdToEur } from '../../../server/context.ts';
@@ -39,6 +39,14 @@ export async function saveFingerprintAction(workspaceId: string, accountId: stri
   await run(workspaceId, accountId, async (userId, now) => {
     await saveVoiceFingerprint(database(), userId, accountId, String(form.get('empreinte') ?? ''), now);
     return 'voix_modifiee';
+  });
+}
+
+/** M18 : langue des posts du compte. */
+export async function setLanguageAction(workspaceId: string, accountId: string, form: FormData): Promise<void> {
+  await run(workspaceId, accountId, async (userId, now) => {
+    await setAccountLanguage(database(), userId, accountId, String(form.get('langue') ?? ''), now);
+    return 'langue_enregistree';
   });
 }
 

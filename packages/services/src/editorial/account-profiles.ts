@@ -32,7 +32,12 @@ export interface AccountProfile {
   readonly usualSlots: readonly UsualSlot[];
   /** VIS-04 : part des visuels avec photo (0 à 1). */
   readonly aiImageRatio: number;
+  /** M18 : langue des posts du compte. */
+  readonly language: PostLanguage;
 }
+
+export type PostLanguage = 'fr' | 'en';
+export const POST_LANGUAGES: Readonly<Record<PostLanguage, string>> = { fr: 'Français', en: 'Anglais' };
 
 /** VIS-04 : parts proposées pour les visuels avec photo. */
 export const IMAGE_RATIOS: readonly { readonly value: number; readonly label: string }[] = [
@@ -84,6 +89,7 @@ async function loadProfile(trx: Tx, accountId: string): Promise<AccountProfile |
       'p.optional_per_week',
       'p.usual_slots',
       'p.ai_image_ratio',
+      'p.language',
     ])
     .where('a.id', '=', accountId)
     .executeTakeFirst();
@@ -102,6 +108,7 @@ async function loadProfile(trx: Tx, accountId: string): Promise<AccountProfile |
     optionalPerWeek: row.optional_per_week ?? 0,
     usualSlots: parseUsualSlots(row.usual_slots),
     aiImageRatio: row.ai_image_ratio === null ? 0.5 : Number(row.ai_image_ratio),
+    language: row.language === 'en' ? 'en' : 'fr',
   };
 }
 
@@ -267,6 +274,20 @@ export async function saveLearnedPreferences(db: Database, userId: string, accou
       .onConflict((oc) => oc.column('account_id').doUpdateSet({ summary: text, edited_by: userId }))
       .execute();
     await audit(trx, { workspaceId: profile.workspaceId, actorUserId: userId, action: 'preferences.modifiees', entity: 'social_account', entityId: accountId, details: {}, at: now });
+  });
+}
+
+/** M18 : langue des posts, réglée par le titulaire ou la gestion du contenu (page « Voix du compte »). */
+export async function setAccountLanguage(db: Database, userId: string, accountId: string, language: string, now: Date): Promise<void> {
+  if (language !== 'fr' && language !== 'en') throw new RefusedError('langue_inconnue', 'Choisissez le français ou l’anglais.');
+  await asUser(db, userId, async (trx) => {
+    const profile = await requireExampleEditor(trx, userId, accountId);
+    await trx
+      .insertInto('account_profiles')
+      .values({ account_id: accountId, workspace_id: profile.workspaceId, language, updated_by: userId })
+      .onConflict((oc) => oc.column('account_id').doUpdateSet({ language, updated_by: userId }))
+      .execute();
+    await audit(trx, { workspaceId: profile.workspaceId, actorUserId: userId, action: 'compte.langue', entity: 'social_account', entityId: accountId, details: { language }, at: now });
   });
 }
 
