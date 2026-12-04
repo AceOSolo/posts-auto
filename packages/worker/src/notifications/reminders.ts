@@ -10,7 +10,7 @@
  */
 import { DEFAULT_WORKSPACE_CALENDAR, isoWeekBounds, localDate, toLocal } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
-import { workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
+import { workspaceNotBlockedByPayment, workspaceNotSuspended, workspaceValue } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { deciders, decidersOrManagers, notify } from './recipients.ts';
 
@@ -100,9 +100,11 @@ export async function runValidationReminders(deps: RemindersDeps): Promise<Remin
       for (const post of posts) {
         for (const userId of await deciders(trx, post.account_id)) counts.set(userId, (counts.get(userId) ?? 0) + 1);
       }
+      // M7 : la série de semaines publiées accompagne le récapitulatif.
+      const value = counts.size > 0 ? await workspaceValue(trx, workspace.id, now) : null;
       for (const [userId, count] of counts) {
         // L'index unique garantit un seul récapitulatif, même avec deux workers en parallèle.
-        const payload = JSON.stringify({ week, count });
+        const payload = JSON.stringify({ week, count, streak: value?.streakWeeks ?? 0, published30: value?.publishedLast30Days ?? 0 });
         const inserted = await trx
           .insertInto('notifications')
           .values([

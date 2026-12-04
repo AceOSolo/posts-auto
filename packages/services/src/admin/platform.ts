@@ -33,6 +33,7 @@ export const PLATFORM_SETTINGS = {
   min_gap_minutes: { label: 'Écart minimal entre deux posts de l’espace (minutes)', min: 0, max: 600, fallback: 30 },
   posts_per_week: { label: 'Posts par semaine d’un nouveau compte', min: 0, max: 14, fallback: 1 },
   ai_image_ratio_percent: { label: 'Part des visuels avec une image générée, pour un nouveau compte (%)', min: 0, max: 100, fallback: 50 },
+  minutes_per_post: { label: 'Temps de rédaction évité par post publié, affiché aux clients (minutes, M7)', min: 5, max: 240, fallback: 45 },
 } as const;
 
 export type PlatformSettingKey = keyof typeof PLATFORM_SETTINGS;

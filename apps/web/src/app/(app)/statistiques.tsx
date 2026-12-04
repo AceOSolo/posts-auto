@@ -1,4 +1,4 @@
-import { isManagedByAgency, monthlyOverview } from '@posts-auto/services';
+import { isManagedByAgency, monthlyOverview, valueSummary } from '@posts-auto/services';
 import Link from 'next/link';
 import { database } from '../../server/context.ts';
 import styles from './accueil.module.css';
@@ -10,12 +10,33 @@ const number = new Intl.NumberFormat('fr-FR');
 export async function MonthlyStats({ userId, workspaceId, workspaceName, now }: { userId: string; workspaceId: string; workspaceName: string | null; now: Date }) {
   const db = database();
   const monthly = await monthlyOverview(db, userId, workspaceId, now);
+  const value = await valueSummary(db, userId, workspaceId, now);
   const agencyContact = !monthly.statsIncluded && (await isManagedByAgency(db, userId, workspaceId));
   const { totals } = monthly;
   const profilesUnavailable = (totals.profilesUnavailable ?? 0) > 0;
 
   return (
     <section id="statistiques" aria-labelledby="statistiques-titre" className={styles.monthly}>
+      {/* M7 : ce que Rostra a fait pour l'espace, en données du service. */}
+      {value.publishedTotal > 0 && (
+        <>
+          <h2 id="regularite-titre">Votre régularité</h2>
+          <ul className={styles.stats} aria-labelledby="regularite-titre">
+            {value.streakWeeks > 0 && (
+              <li>
+                <strong>{value.streakWeeks}</strong> {value.streakWeeks > 1 ? 'semaines d’affilée' : 'semaine'} avec au moins un post publié
+              </li>
+            )}
+            <li>
+              <strong>{number.format(value.publishedTotal)}</strong> {value.publishedTotal > 1 ? 'posts publiés' : 'post publié'}
+            </li>
+            <li>
+              <strong>≈ {number.format(value.hoursSaved)} h</strong> de rédaction évitées
+            </li>
+          </ul>
+          <p className="hint">Estimation : {value.minutesPerPost} minutes de rédaction par post publié.</p>
+        </>
+      )}
       <h2 id="statistiques-titre">
         Statistiques LinkedIn du mois{workspaceName !== null && <span className={styles.monthlyName}> · {workspaceName}</span>}
       </h2>

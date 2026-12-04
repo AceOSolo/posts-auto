@@ -79,6 +79,7 @@ export * from './onboarding/signup.ts';
 export * from './reporting/dashboard.ts';
 export * from './reporting/monthly.ts';
 export * from './reporting/posting-times.ts';
+export * from './reporting/value.ts';
 export * from './visuals/avatars.ts';
 export * from './visuals/branding.ts';
 export * from './visuals/canva.ts';

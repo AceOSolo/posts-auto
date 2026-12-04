@@ -215,7 +215,12 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
       return compose(
         ctx,
         `${plural(count, 'post')} à valider cette semaine`,
-        [`${plural(count, 'post')} préparé${count > 1 ? 's' : ''} pour vos comptes attend${count > 1 ? 'ent' : ''} votre validation cette semaine.`, 'Quelques secondes suffisent depuis votre téléphone.'],
+        [
+          `${plural(count, 'post')} préparé${count > 1 ? 's' : ''} pour vos comptes attend${count > 1 ? 'ent' : ''} votre validation cette semaine.`,
+          'Quelques secondes suffisent depuis votre téléphone.',
+          // M7 : la régularité, quand elle s'installe.
+          ...(Number(payload['streak']) >= 2 ? [`Votre espace publie depuis ${Number(payload['streak'])} semaines d’affilée : validez cette semaine pour continuer la série.`] : []),
+        ],
         { label: 'Voir mes posts', url: `${ctx.appUrl}/` },
         footer,
       );
