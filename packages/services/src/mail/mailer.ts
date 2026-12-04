@@ -12,6 +12,8 @@ export interface MailMessage {
   readonly tag?: string;
   /** Pièces jointes (PUB-09 : images du post à publier à la main). */
   readonly attachments?: readonly { readonly name: string; readonly content: Uint8Array }[];
+  /** M12 : nom d'expéditeur propre à ce message (marque blanche d'une agence). */
+  readonly senderName?: string;
 }
 
 export interface Mailer {
@@ -59,7 +61,7 @@ export class BrevoMailer implements Mailer {
         method: 'POST',
         headers: { 'api-key': this.#options.apiKey, accept: 'application/json', 'content-type': 'application/json' },
         body: JSON.stringify({
-          sender: this.#options.sender,
+          sender: message.senderName ? { email: this.#options.sender.email, name: message.senderName } : this.#options.sender,
           to: [{ email: message.to.email, ...(message.to.name ? { name: message.to.name } : {}) }],
           subject: message.subject,
           textContent: message.text,

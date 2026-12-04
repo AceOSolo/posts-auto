@@ -1,4 +1,4 @@
-import { ForbiddenError, NotFoundError, ORG_CLOSURE_GRACE_DAYS, WORKSPACE_DELETION_GRACE_DAYS, WORKSPACE_NAME_MAX, listOrgWorkspaces, mfaStatus, orgErasureStatus, ownershipCandidates } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, ORG_CLOSURE_GRACE_DAYS, WORKSPACE_DELETION_GRACE_DAYS, WORKSPACE_NAME_MAX, listOrgWorkspaces, mfaStatus, orgErasureStatus, ownershipCandidates, whiteLabelName } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -12,6 +12,7 @@ import {
   requestOrgClosureAction,
   requestWorkspaceDeletionAction,
   transferOwnershipAction,
+  whiteLabelAction,
 } from '../actions.ts';
 
 export const metadata: Metadata = { title: 'Espaces' };
@@ -46,6 +47,8 @@ export default async function WorkspacesPage({
   const current = data.workspaces.find((w) => w.id === workspaceId);
   const remaining = data.workspaces.filter((w) => w.deletionDueAt === null).length;
   const mfaOverdue = (await mfaStatus(database(), userId, new Date())).overdue;
+  // M12 : le nom affiché aux clients, pour le propriétaire d'une agence.
+  const brand = agency ? await whiteLabelName(database(), userId, workspaceId).then((name) => ({ name }), () => null) : null;
 
   return (
     <>
@@ -134,6 +137,23 @@ export default async function WorkspacesPage({
           </p>
         )}
       </section>
+
+      {brand !== null && (
+        <section aria-labelledby="marque-titre" id="marque">
+          <h2 id="marque-titre">Votre nom auprès de vos clients</h2>
+          {message === 'marque-blanche-enregistree' && (
+            <p className="flash success" role="status">
+              Enregistré : vos clients reçoivent leurs e-mails sous ce nom.
+            </p>
+          )}
+          <form action={whiteLabelAction.bind(null, workspaceId)} className="stack">
+            <label htmlFor="marque">Nom de l’expéditeur des e-mails envoyés à vos clients</label>
+            <input id="marque" name="marque" maxLength={60} defaultValue={brand.name ?? ''} placeholder={data.orgName} />
+            <p className="hint">Vos clients reçoivent les rappels et les récapitulatifs sous ce nom. Votre équipe garde le nom Rostra. Laissez vide pour revenir à Rostra.</p>
+            <button type="submit">Enregistrer</button>
+          </form>
+        </section>
+      )}
 
       <section aria-labelledby="gestion-titre" id="gestion">
         <h2 id="gestion-titre">Gestion de l’organisation</h2>

@@ -9,6 +9,7 @@ import {
   createWorkspace,
   requestOrgClosure,
   requestWorkspaceDeletion,
+  setWhiteLabelName,
   syncBillingEmails,
   transferOwnership,
 } from '@posts-auto/services';
@@ -59,6 +60,14 @@ async function run(workspaceId: string, action: (userId: string, now: Date) => P
   }
   revalidatePath('/', 'layout');
   redirect(`/espaces/${workspaceId}?message=${encodeURIComponent(message)}`);
+}
+
+/** M12 : nom affiché aux clients de l'agence dans les e-mails (marque blanche). */
+export async function whiteLabelAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, async (userId) => {
+    await setWhiteLabelName(database(), userId, workspaceId, String(form.get('marque') ?? ''));
+    return 'marque-blanche-enregistree';
+  });
 }
 
 export async function requestWorkspaceDeletionAction(workspaceId: string, form: FormData): Promise<void> {

@@ -479,6 +479,7 @@ export interface Organizations {
   trial_ends_at: Timestamp | null;
   trial_reminders_sent: Generated<string[]>;
   updated_at: Generated<Timestamp>;
+  white_label_name: string | null;
 }
 
 export interface OrgMembers {

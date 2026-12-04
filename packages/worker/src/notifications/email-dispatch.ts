@@ -11,7 +11,7 @@
  *   validée avant l'appel au fournisseur, et une issue inconnue n'est jamais renvoyée (Z1-04).
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { MailError, type MailMessage, type Mailer, createApprovalLink, monthlyReportData, notificationMail, parisMonth, renderMonthlyReportPdf, statsVisibleAccounts, workspaceRole } from '@posts-auto/services';
+import { MailError, type MailMessage, type Mailer, createApprovalLink, monthlyReportData, notificationMail, parisMonth, renderMonthlyReportPdf, senderNameFor, statsVisibleAccounts, workspaceRole } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { type ManualSendOutcome, beginManualSend, finishManualSend, holdManualEmail, settleManualPublication, withdrawManualNotice } from '../publication/publication.ts';
 
@@ -160,7 +160,9 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
         attachments = [{ name: `rapport-${label}.pdf`, content: await renderMonthlyReportPdf(data) }];
       }
 
-      const message: MailMessage = { to: { email: row.email, name: row.full_name }, ...mail, tag: row.kind, ...(attachments.length > 0 && { attachments }) };
+      // M12 : un contact du client d'une agence reçoit l'e-mail sous le nom de l'agence.
+      const senderName = row.workspace_id === null ? null : await senderNameFor(trx, row.workspace_id, row.user_id);
+      const message: MailMessage = { to: { email: row.email, name: row.full_name }, ...mail, tag: row.kind, ...(attachments.length > 0 && { attachments }), ...(senderName !== null && { senderName }) };
       if (manualPostId !== null && row.workspace_id !== null) {
         const attemptId = await beginManualSend(trx, manualPostId, row.workspace_id, sendId, row.user_id, orderAt);
         // Un envoi est déjà en cours pour ce post : son issue sera réglée par la reprise.

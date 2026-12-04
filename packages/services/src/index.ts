@@ -63,6 +63,7 @@ export * from './billing/customer-email.ts';
 export * from './billing/entitlements.ts';
 export * from './billing/offer.ts';
 export * from './billing/referral.ts';
+export * from './billing/white-label.ts';
 export * from './billing/stripe.ts';
 export * from './billing/simulation.ts';
 export * from './billing/subscriptions.ts';
