@@ -175,6 +175,31 @@ describe('agences (ROL-02)', () => {
     expect(orgs.map((row) => row.id)).toEqual([agency.orgId]);
   });
 
+  it('elle voit le propriétaire de l’agence, même s’il n’est pas membre de son espace', async () => {
+    const visible = await asUser(db, carla, (trx) =>
+      trx.selectFrom('users').select('id').where('id', 'in', [agency.ownerId, orgA.ownerId, alice]).execute(),
+    );
+    expect(visible.map((row) => row.id)).toEqual([agency.ownerId]);
+  });
+
+  it('elle ne voit pas les autres membres de l’agence, qui suivent d’autres clients', async () => {
+    const staff = await createUser(db, 'staff');
+    await asSystem(db, (trx) =>
+      trx.insertInto('org_members').values({ org_id: agency.orgId, user_id: staff, role: 'member' }).execute(),
+    );
+    const visible = await asUser(db, carla, (trx) =>
+      trx.selectFrom('users').select('id').where('id', '=', staff).execute(),
+    );
+    expect(visible).toEqual([]);
+  });
+
+  it('un membre ne voit que le propriétaire de sa propre organisation', async () => {
+    const visible = await asUser(db, alice, (trx) =>
+      trx.selectFrom('users').select('id').where('id', 'in', [orgA.ownerId, orgB.ownerId, agency.ownerId]).execute(),
+    );
+    expect(visible.map((row) => row.id)).toEqual([orgA.ownerId]);
+  });
+
   it('le propriétaire de l’agence voit tous les espaces de son organisation', async () => {
     const workspaces = await asUser(db, agency.ownerId, (trx) =>
       trx.selectFrom('workspaces').select('id').orderBy('created_at').execute(),
