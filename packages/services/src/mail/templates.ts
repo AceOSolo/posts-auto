@@ -502,7 +502,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
               'Votre premier post rédigé avec Rostra est publié sur LinkedIn.',
               'Les profils de vos collègues touchent en général plus de monde que la page de l’entreprise. Invitez-en un ou deux : chacun reçoit des posts écrits pour lui, à valider en un clic.',
             ],
-            [...(post ? [{ label: 'Voir le post', url: post }] : []), { label: 'Inviter un collègue', url: `${ctx.appUrl}/equipe/${ws}` }],
+            [...(post ? [{ label: 'Voir le post', url: post }] : []), { label: 'Inviter un collègue', url: `${ctx.appUrl}/espace/${ws}` }],
             footer,
           );
         }
@@ -514,7 +514,7 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
               'Votre compte publie avec Rostra depuis une semaine. Vous êtes pour l’instant seul dans l’espace.',
               'Chaque collègue invité reçoit des posts écrits pour lui, dans sa voix, qu’il valide en un clic depuis l’e-mail. Il connecte lui-même son profil LinkedIn.',
             ],
-            { label: 'Inviter un collègue', url: `${ctx.appUrl}/equipe/${ws}` },
+            { label: 'Inviter un collègue', url: `${ctx.appUrl}/espace/${ws}` },
             footer,
           );
         default:

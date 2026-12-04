@@ -71,6 +71,7 @@ describe('relances pendant l’essai (M9)', () => {
     expect(mail('connexion')?.text).toContain('https://app.exemple.fr/comptes/ws-1/connecter');
     expect(mail('premier_post', { postUrl: 'https://www.linkedin.com/feed/update/x' })?.text).toContain('Voir le post : https://www.linkedin.com/feed/update/x');
     expect(mail('equipe')?.subject).toBe('Et si vos collègues publiaient aussi ?');
+    expect(mail('equipe')?.text).toContain('https://app.exemple.fr/espace/ws-1');
     expect(mail('inconnu')).toBeNull();
   });
 });
