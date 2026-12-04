@@ -523,6 +523,12 @@ export interface PageConnections {
   workspace_id: string;
 }
 
+export interface PasswordLoginFailures {
+  created_at: Generated<Timestamp>;
+  email: string;
+  ip: string | null;
+}
+
 export interface PlanningCells {
   account_id: string | null;
   content: string;
@@ -950,6 +956,12 @@ export interface UsageAlerts {
   workspace_id: string;
 }
 
+export interface UserPasswords {
+  password_hash: string;
+  updated_at: Generated<Timestamp>;
+  user_id: string;
+}
+
 export interface Users {
   created_at: Generated<Timestamp>;
   deletion_due_at: Timestamp | null;
@@ -1120,6 +1132,7 @@ export interface DB {
   org_suspensions: OrgSuspensions;
   organizations: Organizations;
   page_connections: PageConnections;
+  password_login_failures: PasswordLoginFailures;
   planning_cells: PlanningCells;
   plans: Plans;
   platform_admins: PlatformAdmins;
@@ -1151,6 +1164,7 @@ export interface DB {
   terms_acceptances: TermsAcceptances;
   totp_recovery_codes: TotpRecoveryCodes;
   usage_alerts: UsageAlerts;
+  user_passwords: UserPasswords;
   user_totp: UserTotp;
   users: Users;
   visual_tasks: VisualTasks;

@@ -167,6 +167,23 @@ export function emailChangedMail(ctx: TemplateContext, newEmail: string): Render
   );
 }
 
+/** Prévient la personne de tout changement de son mot de passe. */
+export function passwordChangedMail(ctx: TemplateContext, change: 'defini' | 'modifie' | 'retire'): RenderedMail {
+  const fact =
+    change === 'retire'
+      ? 'Le mot de passe de votre compte Rostra a été retiré : vous vous connecterez désormais avec le lien reçu par e-mail.'
+      : change === 'modifie'
+        ? 'Le mot de passe de votre compte Rostra vient d’être modifié.'
+        : 'Un mot de passe vient d’être choisi pour votre compte Rostra : vous pouvez désormais vous connecter avec lui.';
+  return compose(
+    ctx,
+    change === 'retire' ? 'Mot de passe retiré' : 'Mot de passe de votre compte',
+    [fact, `Si vous n’êtes pas à l’origine de ce changement, connectez-vous avec un lien reçu par e-mail, retirez le mot de passe dans Mon compte et fermez toutes vos sessions : ${ctx.appUrl}/moi`],
+    null,
+    null,
+  );
+}
+
 const longDate = (iso: unknown): string => (typeof iso === 'string' ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(iso)) : '');
 
 /** E-mail d'une notification enregistrée par les tâches de fond, ou null si ce type ne s'envoie pas par e-mail. */

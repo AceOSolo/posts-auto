@@ -1,9 +1,10 @@
 'use server';
 
-import { RefusedError, cancelAccountDeletion, emailChangeMail, requestAccountDeletion, requestEmailChange, updateMyName } from '@posts-auto/services';
+import { RefusedError, cancelAccountDeletion, emailChangeMail, passwordChangedMail, removePassword, requestAccountDeletion, requestEmailChange, setPassword, updateMyName } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { appUrl, database, mailer } from '../../../server/context.ts';
+import { forgetPasswordMethod } from '../../../server/login-method.ts';
 import { requirePersonalSession } from '../../../server/session.ts';
 
 async function run(action: (userId: string, now: Date) => Promise<string>): Promise<never> {
@@ -49,5 +50,26 @@ export async function cancelDeletionAction(): Promise<void> {
   await run(async (userId, now) => {
     await cancelAccountDeletion(database(), userId, now);
     return 'suppression-compte-annulee';
+  });
+}
+
+/** Mot de passe choisi ou remplacé ; la personne est prévenue par e-mail. */
+export async function setPasswordAction(form: FormData): Promise<void> {
+  await run(async (userId, now) => {
+    const result = await setPassword(database(), userId, String(form.get('mot-de-passe') ?? ''), String(form.get('confirmation') ?? ''), now);
+    const change = result.replaced ? 'modifie' : 'defini';
+    await mailer().send({ to: { email: result.email }, ...passwordChangedMail({ appUrl: appUrl(), recipientName: null }, change), tag: 'mot-de-passe' });
+    return `mot-de-passe-${change}`;
+  });
+}
+
+/** Retour à la connexion par lien seule. */
+export async function removePasswordAction(): Promise<void> {
+  await run(async (userId) => {
+    const removed = await removePassword(database(), userId);
+    if (removed !== null) await mailer().send({ to: { email: removed.email }, ...passwordChangedMail({ appUrl: appUrl(), recipientName: null }, 'retire'), tag: 'mot-de-passe' });
+    // Cet appareil ne propose plus le mot de passe à la connexion.
+    await forgetPasswordMethod();
+    return 'mot-de-passe-retire';
   });
 }

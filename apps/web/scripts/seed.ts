@@ -71,6 +71,9 @@ await asSystem(db, async (trx) => {
   await trx.deleteFrom('demo_requests').where('email', 'like', '%@demo.example.test').execute();
   // Double authentification activée par le test de fumée (SEC-04) : retirée.
   await trx.deleteFrom('user_totp').where('user_id', 'in', (eb) => eb.selectFrom('users').select('id').where('email', 'like', '%@demo.example.test')).execute();
+  // Mots de passe choisis pendant une recette, et essais manqués : la démo repart par le lien.
+  await trx.deleteFrom('user_passwords').where('user_id', 'in', (eb) => eb.selectFrom('users').select('id').where('email', 'like', '%@demo.example.test')).execute();
+  await trx.deleteFrom('password_login_failures').where('email', 'like', '%@demo.example.test').execute();
 
   const users: Record<string, string> = {};
   for (const [key, fullName] of [
@@ -124,9 +127,6 @@ await asSystem(db, async (trx) => {
   // ROL-01 : la com' valide la page à la place du dirigeant.
   await trx.insertInto('account_delegates').values({ account_id: pageSecutop, workspace_id: ws.id, user_id: users['alexis'] as string }).execute();
 
-  // Incrément 1b : fiches des comptes (EDI-04), ligne éditoriale (EDI-01), état de l'offre (EDI-03),
-  // exemples (EDI-05), banque de sujets (PLA-03), planning (PLA-01), événement (PLA-04), idée (IDE-01).
-  const slots = (...list: [number, string][]) => JSON.stringify(list.map(([weekday, time]) => ({ weekday, time })));
   // Comptes connectés en simulation (LINKEDIN_MODE=fake) : sans jeton, ils s'afficheraient « À reconnecter »
   // et leurs posts ne partiraient pas. Avec la vraie application LinkedIn, ils restent à reconnecter.
   if (process.env['LINKEDIN_MODE'] === 'fake') {
@@ -163,6 +163,9 @@ await asSystem(db, async (trx) => {
     }
   }
 
+  // Incrément 1b : fiches des comptes (EDI-04), ligne éditoriale (EDI-01), état de l'offre (EDI-03),
+  // exemples (EDI-05), banque de sujets (PLA-03), planning (PLA-01), événement (PLA-04), idée (IDE-01).
+  const slots = (...list: [number, string][]) => JSON.stringify(list.map(([weekday, time]) => ({ weekday, time })));
   await trx
     .insertInto('account_profiles')
     .values([

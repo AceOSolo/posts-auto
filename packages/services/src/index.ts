@@ -4,6 +4,7 @@ export * from './accounts/identity.ts';
 export * from './accounts/learning-consent.ts';
 export * from './accounts/pages.ts';
 export * from './auth/auth.ts';
+export * from './auth/password.ts';
 export * from './auth/sso.ts';
 export * from './auth/totp.ts';
 export * from './admin/announcements.ts';

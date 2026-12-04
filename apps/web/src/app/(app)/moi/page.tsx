@@ -1,4 +1,4 @@
-import { ACCOUNT_DELETION_GRACE_DAYS, accountDeletionStatus, mfaStatus, myIdentity, revokeAllSessions } from '@posts-auto/services';
+import { ACCOUNT_DELETION_GRACE_DAYS, PASSWORD_MIN_LENGTH, accountDeletionStatus, mfaStatus, myIdentity, passwordStatus, revokeAllSessions } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -6,7 +6,7 @@ import { Flash } from '../../../components/flash.tsx';
 import { PageHeader } from '../../../components/page-header.tsx';
 import { database } from '../../../server/context.ts';
 import { clearSessionCookie, requireUserId } from '../../../server/session.ts';
-import { cancelDeletionAction, requestDeletionAction, requestEmailChangeAction, updateNameAction } from './actions.ts';
+import { cancelDeletionAction, removePasswordAction, requestDeletionAction, requestEmailChangeAction, setPasswordAction, updateNameAction } from './actions.ts';
 import styles from './moi.module.css';
 
 export const metadata: Metadata = { title: 'Mon compte' };
@@ -28,7 +28,12 @@ export default async function MePage({ searchParams }: { searchParams: Promise<R
   const userId = await requireUserId({ mfaOverdueAllowed: true });
   const { message } = await searchParams;
   const now = new Date();
-  const [mfa, identity, deletion] = await Promise.all([mfaStatus(database(), userId, now), myIdentity(database(), userId, now), accountDeletionStatus(database(), userId)]);
+  const [mfa, identity, deletion, password] = await Promise.all([
+    mfaStatus(database(), userId, now),
+    myIdentity(database(), userId, now),
+    accountDeletionStatus(database(), userId),
+    passwordStatus(database(), userId),
+  ]);
   return (
     <>
       <PageHeader title="Mon compte" />
@@ -53,6 +58,38 @@ export default async function MePage({ searchParams }: { searchParams: Promise<R
                 <button type="submit">Changer d’adresse</button>
               </form>
             </details>
+          </div>
+        </li>
+        <li className={styles.row} id="mot-de-passe">
+          <div className={styles.text}>
+            <h2>Mot de passe</h2>
+            <p>
+              {password.set && password.updatedAt !== null
+                ? `Choisi le ${longDate.format(password.updatedAt)} : connectez-vous avec votre adresse et ce mot de passe, sans attendre d’e-mail.`
+                : 'Aucun : vous vous connectez avec un lien reçu par e-mail. Choisissez un mot de passe pour entrer directement.'}
+            </p>
+            <details>
+              <summary>{password.set ? 'Changer de mot de passe' : 'Choisir un mot de passe'}</summary>
+              <form action={setPasswordAction} className="stack">
+                {/* Pour le gestionnaire de mots de passe du navigateur : l'identifiant associé. */}
+                <input type="email" name="username" value={identity.email} autoComplete="username" readOnly hidden />
+                <label htmlFor="moi-mot-de-passe">Nouveau mot de passe</label>
+                <input id="moi-mot-de-passe" name="mot-de-passe" type="password" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} maxLength={128} required />
+                <p className="hint">Au moins {PASSWORD_MIN_LENGTH} caractères. Une courte phrase se retient mieux qu’un mot compliqué.</p>
+                <label htmlFor="moi-mot-de-passe-confirmation">Le même, une seconde fois</label>
+                <input id="moi-mot-de-passe-confirmation" name="confirmation" type="password" autoComplete="new-password" minLength={PASSWORD_MIN_LENGTH} maxLength={128} required />
+                <button type="submit">Enregistrer le mot de passe</button>
+              </form>
+            </details>
+            {password.set && (
+              <details>
+                <summary>Retirer le mot de passe</summary>
+                <p>Vous vous connecterez de nouveau avec le lien reçu par e-mail.</p>
+                <form action={removePasswordAction}>
+                  <button type="submit">Retirer le mot de passe</button>
+                </form>
+              </details>
+            )}
           </div>
         </li>
         <li className={styles.row}>

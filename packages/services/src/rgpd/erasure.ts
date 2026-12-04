@@ -390,6 +390,7 @@ async function eraseUser(trx: Tx, userId: string, now: Date): Promise<string[]> 
   // Ses demandes de post restent à l'espace, sans son nom (la clé étrangère les supprimerait).
   await trx.updateTable('post_requests').set({ created_by: null, requester_label: 'Personne supprimée' }).where('created_by', '=', userId).execute();
   await trx.deleteFrom('login_tokens').where('email', '=', user.email).execute();
+  await trx.deleteFrom('password_login_failures').where('email', '=', user.email).execute();
   await trx.deleteFrom('signup_requests').where('email', '=', user.email).execute();
   await trx.updateTable('terms_acceptances').set({ ip: null }).where('user_id', '=', userId).execute();
   await trx.deleteFrom('users').where('id', '=', userId).execute();
