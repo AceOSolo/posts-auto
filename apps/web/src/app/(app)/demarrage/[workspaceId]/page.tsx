@@ -176,6 +176,10 @@ function LineOptions({ workspaceId }: { workspaceId: string }) {
             Partir de mes anciens posts
           </OpenStep>
         </li>
+        <li className="hint">
+          {/* M1 : la voix de chaque profil s'apprend aussi de l'archive LinkedIn, une fois le profil connecté. */}
+          Une fois votre profil connecté, Rostra peut aussi apprendre votre voix à partir de l’archive de vos posts LinkedIn : fiche du compte › « Voix et langue des posts ».
+        </li>
         <li>
           <form action={writeLineMyselfAction.bind(null, workspaceId)}>
             <SubmitButton className="link">Écrire ma ligne moi-même</SubmitButton>
