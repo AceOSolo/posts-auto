@@ -9,6 +9,7 @@ export * from './auth/totp.ts';
 export * from './admin/announcements.ts';
 export * from './admin/gallery.ts';
 export * from './admin/growth.ts';
+export * from './admin/nps.ts';
 export * from './admin/organizations.ts';
 export * from './admin/platform.ts';
 export * from './admin/interventions.ts';

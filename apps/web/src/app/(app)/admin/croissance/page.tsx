@@ -1,4 +1,4 @@
-import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, referralsToCredit, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
+import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, npsSummary, referralsToCredit, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireAdmin } from '../../../../server/admin.ts';
@@ -32,6 +32,7 @@ export default async function GrowthPage({ searchParams }: { searchParams: Promi
   const { message } = await searchParams;
   const report = await growthReport(database(), adminId, new Date());
   const toCredit = await referralsToCredit(database(), adminId);
+  const nps = await npsSummary(database(), adminId, new Date());
   const { total } = report;
   const atRisk = report.health.filter((h) => h.health !== 'bonne');
 
@@ -103,6 +104,31 @@ export default async function GrowthPage({ searchParams }: { searchParams: Promi
               </tbody>
             </table>
           </div>
+        )}
+      </section>
+
+      <section aria-labelledby="avis-titre">
+        <h2 id="avis-titre">Avis des clients (12 mois)</h2>
+        {nps.score === null ? (
+          <p className="muted">Pas encore d’avis : la question est posée au propriétaire 30 jours après l’inscription.</p>
+        ) : (
+          <>
+            <ul className="stat-tiles">
+              <li>
+                <strong>{nps.score}</strong> NPS ({nps.responses} avis)
+              </li>
+            </ul>
+            <p className="muted">Repère : NPS médian des logiciels B2B autour de 30 à 40.</p>
+            {nps.comments.length > 0 && (
+              <ul>
+                {nps.comments.map((c) => (
+                  <li key={c.at.toISOString()}>
+                    <strong>{c.score}</strong> · « {c.comment} »
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
       </section>
 

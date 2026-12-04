@@ -448,6 +448,15 @@ export interface Notifications {
   workspace_id: string | null;
 }
 
+export interface NpsResponses {
+  comment: string | null;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  org_id: string;
+  score: number | null;
+  user_id: string | null;
+}
+
 export interface OfferItems {
   created_at: Generated<Timestamp>;
   description: string | null;
@@ -1105,6 +1114,7 @@ export interface DB {
   monthly_reports_sent: MonthlyReportsSent;
   notification_prefs: NotificationPrefs;
   notifications: Notifications;
+  nps_responses: NpsResponses;
   offer_items: OfferItems;
   org_members: OrgMembers;
   org_suspensions: OrgSuspensions;
