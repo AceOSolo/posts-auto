@@ -5,9 +5,11 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { Flash } from '../../../components/flash.tsx';
 import { PageHeader } from '../../../components/page-header.tsx';
+import { PushDevice } from '../../../components/push-device.tsx';
 import { database } from '../../../server/context.ts';
 import { requireUserId } from '../../../server/session.ts';
 import styles from './notifications.module.css';
+import { subscribePushAction, unsubscribePushAction } from './push-actions.ts';
 
 export const metadata: Metadata = { title: 'Notifications' };
 export const dynamic = 'force-dynamic';
@@ -78,6 +80,7 @@ export default async function NotificationsPage({ searchParams }: { searchParams
   const fresh = items.filter((item) => !item.read);
   const seen = items.filter((item) => item.read);
   const enabled = preferences.filter((preference) => preference.email).length;
+  const pushKey = process.env['VAPID_PUBLIC_KEY']?.trim() ?? '';
   const emailSummary =
     enabled === preferences.length
       ? 'Vous recevez tous les e-mails : rappels avant les créneaux, erreurs de publication, connexions LinkedIn qui expirent.'
@@ -121,6 +124,20 @@ export default async function NotificationsPage({ searchParams }: { searchParams
             </section>
           )}
         </>
+      )}
+
+      {/* M6 (NOT-02) : sans clés VAPID configurées, la section n'apparaît pas. */}
+      {pushKey !== '' && (
+        <section aria-labelledby="appareil">
+          <h2 id="appareil">Sur cet appareil</h2>
+          <div className={styles.list}>
+            <div className={styles.row}>
+              <div className={styles.text}>
+                <PushDevice publicKey={pushKey} subscribe={subscribePushAction} unsubscribe={unsubscribePushAction} />
+              </div>
+            </div>
+          </div>
+        </section>
       )}
 
       <section aria-labelledby="emails">

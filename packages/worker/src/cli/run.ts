@@ -63,6 +63,7 @@ import { runMonthlyTick } from '../stats/monthly-job.ts';
 import { runStatsTick } from '../stats/stats-job.ts';
 import { DEFAULT_WORKSPACE_CONCURRENCY, generationDispatcher } from '../generation/weekly.ts';
 import { runChatDispatch } from '../notifications/chat-dispatch.ts';
+import { runPushDispatch, vapidFromEnv, webPushSender } from '../notifications/push-dispatch.ts';
 import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { runValidationReminders } from '../notifications/reminders.ts';
 import { FileMediaStore } from '../media/media-store.ts';
@@ -102,6 +103,9 @@ const linkedinStats: LinkedInStats = fake
   ? new FakeLinkedInStats()
   : new LinkedInStatsClient({ apiVersion: env['LINKEDIN_API_VERSION'] ?? '202610', onDenied: (status, resource) => log('error', 'linkedin.statistiques_refusees', { status, ressource: resource }) });
 const appUrl = (env['APP_URL'] ?? 'http://localhost:3000').replace(/\/$/, '');
+// M6 : notifications sur le téléphone, avec les clés VAPID (sinon, rien ne part).
+const vapid = vapidFromEnv(env);
+const pushSender = vapid === null ? null : webPushSender(vapid);
 const redirectUri = `${appUrl}/comptes/connecter/retour`;
 const mailer = mailerFromEnv(env);
 const baseModel = modelFromEnv(env);
@@ -161,6 +165,8 @@ const scheduler = startScheduler(
     { name: 'rappels', intervalMs: 15 * 60_000, run: () => runValidationReminders({ db }) },
     { name: 'e-mails', intervalMs: 60_000, run: () => runEmailDispatch({ db, mailer, appUrl, media }) },
     { name: 'messagerie', intervalMs: 60_000, run: () => runChatDispatch({ db, cipher, appUrl }) },
+    // M6 : notifications sur le téléphone ; sans clés VAPID, la tâche ne fait rien.
+    { name: 'notifications-push', intervalMs: 60_000, run: () => runPushDispatch({ db, sender: pushSender }) },
     // Sans IA, ces tâches attendent : les lancer marquerait demandes et reprises en échec définitif.
     ...(aiReady
       ? [

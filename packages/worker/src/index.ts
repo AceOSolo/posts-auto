@@ -11,6 +11,7 @@ export * from './generation/weekly.ts';
 export * from './media/media-store.ts';
 export * from './notifications/chat-dispatch.ts';
 export * from './notifications/email-dispatch.ts';
+export * from './notifications/push-dispatch.ts';
 export * from './notifications/recipients.ts';
 export * from './notifications/reminders.ts';
 export * from './publication/publication.ts';

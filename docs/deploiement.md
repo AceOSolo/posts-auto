@@ -115,6 +115,7 @@ Déclarer **deux contrôles** toutes les minutes depuis l'extérieur (UptimeRobo
 | Anthropic | Clé d'API, plafond de dépenses | — |
 | Google (facultatif) | Client OAuth « Application Web » | `https://app.<domaine>/connexion/sso/google/retour` |
 | Microsoft (facultatif) | Application Entra ID, revendications `email` et `xms_edov` | `https://app.<domaine>/connexion/sso/microsoft/retour` |
+| Notifications sur le téléphone (facultatif, M6) | Aucun compte à ouvrir. Générer une fois la paire de clés, sur n'importe quel poste avec Node : `npx web-push generate-vapid-keys`. Définir ensuite `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` et `VAPID_SUBJECT` (`mailto:` d'une adresse de l'éditeur) pour l'application et pour le worker. Ne jamais changer les clés : les appareils déjà abonnés ne recevraient plus rien | — |
 | Canva (facultatif) | App du portail développeur Canva, avec capacités API REST (les « intégrations » ont été fondues dans les Apps), à soumettre à la revue de Canva pour les clients extérieurs | `https://app.<domaine>/visuels/canva/retour` |
 
 Une fois les clés en place, `docker compose -f compose.prod.yaml run --rm worker verifier-integrations` vérifie chaque service, sans rien publier. Tant que Stripe est en clés de test, ajouter `--recette` : voir `docs/recette-integrations.md`.

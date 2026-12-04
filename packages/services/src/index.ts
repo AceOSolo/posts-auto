@@ -23,6 +23,7 @@ export * from './mail/mailer.ts';
 export * from './mail/templates.ts';
 export * from './media/image-check.ts';
 export * from './notifications/notification-center.ts';
+export * from './notifications/push.ts';
 export * from './rgpd/erasure.ts';
 export * from './rgpd/export.ts';
 export * from './rgpd/terms.ts';

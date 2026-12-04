@@ -440,6 +440,7 @@ export interface Notifications {
   kind: string;
   last_error: string | null;
   payload: Generated<Json>;
+  pushed_at: Timestamp | null;
   read_at: Timestamp | null;
   sent_at: Timestamp | null;
   user_id: string;
@@ -715,6 +716,18 @@ export interface QuotaPacks {
   purchased_by: string | null;
   stripe_ref: string | null;
   workspace_id: string;
+}
+
+export interface PushSubscriptions {
+  auth: string;
+  created_at: Generated<Timestamp>;
+  device_label: string | null;
+  endpoint: string;
+  failures: Generated<number>;
+  id: Generated<string>;
+  last_success_at: Timestamp | null;
+  p256dh: string;
+  user_id: string;
 }
 
 export interface ReferencePosts {
@@ -1084,6 +1097,7 @@ export interface DB {
   publish_attempts: PublishAttempts;
   quota_pack_offers: QuotaPackOffers;
   quota_packs: QuotaPacks;
+  push_subscriptions: PushSubscriptions;
   reference_posts: ReferencePosts;
   request_accounts: RequestAccounts;
   request_photos: RequestPhotos;
