@@ -16,6 +16,7 @@ import { type Database, type Tx, asSystem } from '@posts-auto/db';
 import { LOGIN_LINKS_PER_WINDOW, LOGIN_RATE_WINDOW_MINUTES, type SessionGrant, hashToken, newToken, normalizeEmail, openSession, requestLoginLink } from '../auth/auth.ts';
 import { audit, cleanText } from '../audit.ts';
 import { workspaceDefaults } from '../admin/platform.ts';
+import { attachReferral, cleanReferralCode } from '../billing/referral.ts';
 import { once } from '../guards.ts';
 import { SIGNUP_TERMS_VERSION, recordTermsAcceptance } from '../rgpd/terms.ts';
 
@@ -37,6 +38,8 @@ export interface SignupInput {
   readonly submission?: string | null;
   /** Case « J'accepte les CGU et les CGV », cochée par la personne. */
   readonly termsAccepted: boolean;
+  /** M15 : code du lien de parrainage par lequel la personne est arrivée. */
+  readonly referralCode?: string | null;
 }
 
 export type SignupRequest =
@@ -94,7 +97,7 @@ export async function requestSignup(db: Database, input: SignupInput, now: Date,
     const expiresAt = addMinutes(now, SIGNUP_LINK_TTL_MINUTES);
     await trx
       .insertInto('signup_requests')
-      .values({ token_hash: hashToken(token), email, full_name: fullName, org_name: orgName, org_kind: input.orgKind as OrgKind, expires_at: expiresAt, requested_ip: ip ?? null, created_at: now, terms_version: SIGNUP_TERMS_VERSION, terms_accepted_at: now })
+      .values({ token_hash: hashToken(token), email, full_name: fullName, org_name: orgName, org_kind: input.orgKind as OrgKind, expires_at: expiresAt, requested_ip: ip ?? null, created_at: now, terms_version: SIGNUP_TERMS_VERSION, terms_accepted_at: now, referral_code: cleanReferralCode(input.referralCode) })
       .execute();
     return { kind: 'confirm', email, fullName, token, expiresAt };
   });
@@ -142,11 +145,11 @@ export async function renewSignup(db: Database, token: string, now: Date, ip?: s
       .where('used_at', 'is', null)
       .where('expires_at', '<=', now)
       .where('expires_at', '>', addMinutes(now, -SIGNUP_RENEWAL_DAYS * 24 * 60))
-      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_version', 'terms_accepted_at'])
+      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_version', 'terms_accepted_at', 'referral_code'])
       .executeTakeFirst(),
   );
   if (request === undefined) return { kind: 'invalid', field: 'email' };
-  const renewed = await requestSignup(db, { email: request.email, fullName: request.full_name, orgName: request.org_name, orgKind: request.org_kind, termsAccepted: request.terms_accepted_at !== null }, now, ip);
+  const renewed = await requestSignup(db, { email: request.email, fullName: request.full_name, orgName: request.org_name, orgKind: request.org_kind, termsAccepted: request.terms_accepted_at !== null, referralCode: request.referral_code }, now, ip);
   // L'acceptation reste celle donnée par la personne : même version, même date.
   if (renewed.kind === 'confirm') {
     await asSystem(db, (trx) =>
@@ -201,7 +204,7 @@ export async function confirmSignup(db: Database, token: string, now: Date, meta
       .where('token_hash', '=', hashToken(token))
       .where('used_at', 'is', null)
       .where('expires_at', '>', now)
-      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_accepted_at', 'requested_ip'])
+      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_accepted_at', 'requested_ip', 'referral_code'])
       .executeTakeFirst();
     if (request === undefined) return { ok: false };
 
@@ -230,6 +233,8 @@ export async function confirmSignup(db: Database, token: string, now: Date, meta
     if (request.terms_accepted_at !== null) {
       await recordTermsAcceptance(trx, { userId: user.id, orgId: org.id, documents: ['cgu', 'cgv'], context: 'inscription', acceptedAt: request.terms_accepted_at, ip: request.requested_ip });
     }
+    // M15 : rattachement au parrain (sans effet pour un code inconnu ou un auto-parrainage).
+    await attachReferral(trx, request.referral_code, org.id, request.email, now);
     const session = await openSession(trx, user.id, now, meta);
     await audit(trx, { workspaceId: workspace.id, actorUserId: user.id, action: 'inscription', entity: 'organization', entityId: org.id, details: { kind: request.org_kind }, at: now });
     return { ok: true, session, workspaceId: workspace.id, created: true };

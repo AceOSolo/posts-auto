@@ -13,7 +13,7 @@
  * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialNudges, dueTrialReminders, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialNudges, dueTrialReminders, qualifyReferrals, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
@@ -61,6 +61,9 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
   for (const nudge of nudges) {
     await asSystem(db, (trx) => notify(trx, nudge.ownerIds, nudge.workspaceId, 'essai_relance', { step: nudge.step, workspaceId: nudge.workspaceId, postUrl: nudge.postUrl }, ['email']));
   }
+
+  // M15 : un parrainage est qualifié au premier paiement de l'organisation parrainée.
+  await qualifyReferrals(db, now);
 
   const alerts = await dueUsageAlerts(db, now);
   for (const alert of alerts) {

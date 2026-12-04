@@ -5,6 +5,7 @@ import {
   createAnnouncement,
   endAnnouncement,
   extendTrial,
+  markReferralCredited,
   openSupportSession,
   reactivateOrganization,
   relaunchGeneration,
@@ -102,6 +103,15 @@ export async function endAnnouncementAction(id: string): Promise<void> {
     if (!UUID.test(id)) throw new RefusedError('annonce_invalide', 'Annonce inconnue.');
     await endAnnouncement(database(), adminId, id, now);
     return 'annonce-retiree';
+  });
+}
+
+/** M15 : les mois offerts d'un parrainage ont été crédités dans Stripe. */
+export async function markReferralCreditedAction(id: string): Promise<void> {
+  await run('/admin/croissance', async (adminId, now) => {
+    if (!UUID.test(id)) throw new RefusedError('parrainage_inconnu', 'Parrainage inconnu.');
+    await markReferralCredited(database(), adminId, id, now);
+    return 'parrainage-credite';
   });
 }
 

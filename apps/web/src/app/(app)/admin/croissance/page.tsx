@@ -1,8 +1,9 @@
-import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
+import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, referralsToCredit, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireAdmin } from '../../../../server/admin.ts';
 import { database } from '../../../../server/context.ts';
+import { markReferralCreditedAction } from '../actions.ts';
 
 export const metadata: Metadata = { title: 'Croissance' };
 export const dynamic = 'force-dynamic';
@@ -26,9 +27,11 @@ const HEALTH: Readonly<Record<Health, { label: string; badge: string }>> = {
 const COLUMNS: readonly FunnelStep[] = FUNNEL_STEPS.filter((s) => s !== 'inscrits');
 
 /** M8 : entonnoir d'activation, conversion des essais, santé des clients. Rien d'autre n'est collecté. */
-export default async function GrowthPage() {
+export default async function GrowthPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const adminId = await requireAdmin();
+  const { message } = await searchParams;
   const report = await growthReport(database(), adminId, new Date());
+  const toCredit = await referralsToCredit(database(), adminId);
   const { total } = report;
   const atRisk = report.health.filter((h) => h.health !== 'bonne');
 
@@ -124,6 +127,33 @@ export default async function GrowthPage() {
               </li>
             ))}
           </ul>
+        )}
+      </section>
+
+      {/* M15 : mois offerts à créditer à la main dans Stripe, aux deux organisations. */}
+      <section aria-labelledby="parrainages">
+        <h2 id="parrainages">Parrainages à créditer</h2>
+        {message === 'parrainage-credite' && (
+          <p className="flash success" role="status">
+            Parrainage marqué comme crédité.
+          </p>
+        )}
+        {toCredit.length === 0 ? (
+          <p className="muted">Aucun mois offert en attente.</p>
+        ) : (
+          <>
+            <p className="hint">Dans Stripe, créditez un mois à chacune des deux organisations (solde client ou coupon d’un mois), puis marquez le parrainage comme crédité.</p>
+            <ul className="cards">
+              {toCredit.map((r) => (
+                <li key={r.id} className="card">
+                  <Link href={`/admin/organisations/${r.referrerOrgId}`}>{r.referrerName}</Link> a parrainé <Link href={`/admin/organisations/${r.referredOrgId}`}>{r.referredName}</Link>
+                  <form action={markReferralCreditedAction.bind(null, r.id)}>
+                    <button type="submit">Marquer comme crédité</button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          </>
         )}
       </section>
 

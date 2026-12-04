@@ -471,6 +471,7 @@ export interface Organizations {
   kind: string;
   name: string;
   payment_pending_until: Timestamp | null;
+  referral_code: string | null;
   status: Generated<string>;
   stripe_customer_id: string | null;
   stripe_email_pending: string | null;
@@ -743,6 +744,16 @@ export interface ReferencePosts {
   workspace_id: string;
 }
 
+export interface Referrals {
+  created_at: Generated<Timestamp>;
+  credited_at: Timestamp | null;
+  credited_by: string | null;
+  id: Generated<string>;
+  qualified_at: Timestamp | null;
+  referred_org_id: string;
+  referrer_org_id: string;
+}
+
 export interface RequestAccounts {
   account_id: string;
   request_id: string;
@@ -779,6 +790,7 @@ export interface SignupRequests {
   full_name: string;
   org_kind: string;
   org_name: string;
+  referral_code: string | null;
   requested_ip: string | null;
   terms_accepted_at: Timestamp | null;
   terms_version: string | null;
@@ -1099,6 +1111,7 @@ export interface DB {
   quota_pack_offers: QuotaPackOffers;
   quota_packs: QuotaPacks;
   reference_posts: ReferencePosts;
+  referrals: Referrals;
   request_accounts: RequestAccounts;
   request_photos: RequestPhotos;
   sessions: Sessions;

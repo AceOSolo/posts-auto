@@ -13,7 +13,9 @@ export const metadata: Metadata = { title: 'Créer un compte' };
 /** ONB-01, ONB-02, ONB-06 : inscription en libre-service, essai gratuit sans carte bancaire. */
 export default async function SignupPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   if ((await currentUserId()) !== null) redirect('/');
-  const { message } = await searchParams;
+  const { message, parrain } = await searchParams;
+  // M15 : arrivée par un lien de parrainage ; le code suit le formulaire.
+  const referral = typeof parrain === 'string' && /^[a-z0-9]{8}$/i.test(parrain) ? parrain.toLowerCase() : null;
   return (
     <main className="narrow">
       <h1>Créer un compte</h1>
@@ -21,8 +23,10 @@ export default async function SignupPage({ searchParams }: { searchParams: Promi
         Essai gratuit de {TRIAL_DAYS} jours, sans carte bancaire : jusqu’à 3 comptes LinkedIn et 10 posts rédigés par l’IA, publiés pour de vrai après votre validation.
       </p>
       <Flash code={message} />
+      {referral !== null && <p>Vous êtes invité par un client de Rostra : un mois vous sera offert après votre premier mois payé.</p>}
       <form action={requestSignupAction} className="stack">
         <SubmitToken />
+        {referral !== null && <input type="hidden" name="parrain" value={referral} />}
         <label htmlFor="email">Adresse e-mail professionnelle</label>
         <input id="email" name="email" type="email" autoComplete="email" inputMode="email" required />
         <label htmlFor="nom">Votre nom</label>

@@ -1,10 +1,10 @@
-import { type BillingMode, NotFoundError, type Quota, billingOverview, loadLegalIdentity } from '@posts-auto/services';
+import { type BillingMode, NotFoundError, type Quota, billingOverview, loadLegalIdentity, referralOverview } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
-import { billing, billingSimulated, database } from '../../../../server/context.ts';
+import { appUrl, billing, billingSimulated, database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { overageAction, packAction, portalAction, requestContactAction, subscribeAction } from '../actions.ts';
 
@@ -83,6 +83,7 @@ export default async function SubscriptionPage({
   const paused = mode === 'trial_over' || mode === 'suspended' || mode === 'editor_suspended';
   const fits = (maxWorkspaces: number | null) => maxWorkspaces === null || overview.usage.length <= maxWorkspaces;
   const canBuy = (plan: (typeof overview.plans)[number]) => overview.canManage && paymentReady && saleOpen && (plan.monthly || plan.yearly) && fits(plan.maxWorkspaces);
+  const referral = overview.canManage && !overview.managedByAgency ? await referralOverview(database(), userId, workspaceId).catch(() => null) : null;
   const description = ended && mode === 'trial_over' ? `Abonnement terminé le ${day.format(sub.periodEnd)} : la rédaction est arrêtée, les posts déjà validés partent toujours.` : MODE_LABELS[mode];
 
   // Contact d'un client d'agence : l'abonnement est celui de l'agence, il ne voit que son espace.
@@ -160,6 +161,22 @@ export default async function SubscriptionPage({
           {overview.canManage && !sub.cancelAtPeriodEnd && (
             <p>
               <Link href={`/abonnement/${workspaceId}/resilier`}>Résilier l’abonnement</Link>
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* M15 : parrainage, un mois offert aux deux après le premier mois payé du filleul. */}
+      {referral !== null && (
+        <section aria-labelledby="parrainage">
+          <h2 id="parrainage">Parrainez une entreprise</h2>
+          <p>Partagez ce lien : l’entreprise qui s’inscrit avec reçoit un mois offert après son premier mois payé, et vous aussi.</p>
+          <p>
+            <input type="text" readOnly value={`${appUrl()}/inscription?parrain=${referral.code}`} aria-label="Votre lien de parrainage" style={{ width: "100%" }} />
+          </p>
+          {referral.signedUp > 0 && (
+            <p className="muted">
+              {referral.signedUp} entreprise{referral.signedUp > 1 ? 's' : ''} inscrite{referral.signedUp > 1 ? 's' : ''} par votre lien, dont {referral.qualified} abonnée{referral.qualified > 1 ? 's' : ''}.
             </p>
           )}
         </section>
