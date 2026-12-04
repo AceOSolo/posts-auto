@@ -6,11 +6,16 @@
  * fictives (domaine réservé example.test) : le lien de connexion s'affiche dans la
  * console du serveur de développement.
  */
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { deflateSync, crc32 } from 'node:zlib';
 import { DEFAULT_WORKSPACE_CALENDAR, atLocal, isoWeekBounds, localDate } from '@posts-auto/core';
 import { DEFAULT_DATABASE_URL, asSystem, createDatabase } from '@posts-auto/db';
-import { FileMediaStore } from '@posts-auto/worker';
+import { FileMediaStore, TokenCipher } from '@posts-auto/worker';
+
+// Mêmes clés de chiffrement que le serveur de développement, qui lit .env.local.
+const localEnv = path.resolve(import.meta.dirname, '../.env.local');
+if (existsSync(localEnv)) process.loadEnvFile(localEnv);
 
 const ORG_NAME = 'Démo Secutop';
 const db = createDatabase(process.env['DATABASE_URL'] ?? DEFAULT_DATABASE_URL, { maxConnections: 2 });
@@ -122,6 +127,42 @@ await asSystem(db, async (trx) => {
   // Incrément 1b : fiches des comptes (EDI-04), ligne éditoriale (EDI-01), état de l'offre (EDI-03),
   // exemples (EDI-05), banque de sujets (PLA-03), planning (PLA-01), événement (PLA-04), idée (IDE-01).
   const slots = (...list: [number, string][]) => JSON.stringify(list.map(([weekday, time]) => ({ weekday, time })));
+  // Comptes connectés en simulation (LINKEDIN_MODE=fake) : sans jeton, ils s'afficheraient « À reconnecter »
+  // et leurs posts ne partiraient pas. Avec la vraie application LinkedIn, ils restent à reconnecter.
+  if (process.env['LINKEDIN_MODE'] === 'fake') {
+    const cipher = TokenCipher.fromEnv(process.env);
+    const connectedAt = new Date();
+    const inDays = (days: number) => new Date(connectedAt.getTime() + days * 86_400_000);
+    for (const [accountId, holder] of [
+      [jpProfile, users['jp']],
+      [pageSecutop, users['jp']],
+      [claireProfile, users['claire']],
+    ] as [string, string][]) {
+      await trx
+        .insertInto('social_tokens')
+        .values({
+          account_id: accountId,
+          workspace_id: ws.id,
+          oauth_client_id: 'fake-client',
+          access_token_enc: Buffer.from(cipher.encrypt(`fake-access-${accountId}`, accountId)),
+          refresh_token_enc: Buffer.from(cipher.encrypt(`fake-refresh-${accountId}`, accountId)),
+          scopes: ['openid', 'profile', 'w_member_social'],
+          expires_at: inDays(60),
+          refresh_expires_at: inDays(365),
+          last_checked_at: connectedAt,
+          connected_by: holder,
+          expiry_alerts_sent: [],
+          revoked_at: null,
+        })
+        .execute();
+      // Même version de texte que le parcours de connexion (CONSENT_TEXT_VERSION).
+      await trx
+        .insertInto('account_consents')
+        .values((['publish', 'store_profile'] as const).map((kind) => ({ workspace_id: ws.id, account_id: accountId, user_id: holder, kind, text_version: 'consentement-v1-2026-11', granted_at: connectedAt, ip: null })))
+        .execute();
+    }
+  }
+
   await trx
     .insertInto('account_profiles')
     .values([
