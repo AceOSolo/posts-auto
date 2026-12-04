@@ -124,7 +124,7 @@ test.describe('demander un post', () => {
   test('W2-04 : l’action est visible dès Créer, le menu garde cinq rubriques', async ({ page, context, baseURL }) => {
     await signIn(context, baseURL as string, agency.contact);
     await page.goto(`/planning/${agency.alpha}`);
-    await expect(page.locator('.side-link')).toHaveText([/Valider/, /Créer/, /Équipe/, /Paramètres/, /Mon compte/]);
+    await expect(page.locator('.side-link')).toHaveText([/Accueil/, /Créer/, /Équipe/, /Paramètres/, /Mon compte/]);
     await page.getByRole('link', { name: 'Demander un post' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Demander un post' })).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('.side-sub:visible, .mobile-tabs:visible').getByRole('link', { name: 'Planning' })).toHaveAttribute('aria-current', 'page');
@@ -139,14 +139,15 @@ test.describe('demander un post', () => {
     await page.getByLabel('Ce que vous voulez dire').fill(text);
     await page.getByLabel('Liens (un par ligne)').fill('https://exemple.fr/webinaire');
     // Une date passée : le serveur refuse, rien de ce qui est saisi ne doit disparaître.
-    await page.getByLabel(/Date souhaitée/).fill('2020-01-15');
+    await page.getByLabel(/^Date/).fill('2020-01-15');
+    await expect(page.getByRole('radio', { name: 'À une date précise' })).toBeChecked();
     await page.getByRole('button', { name: 'Envoyer la demande' }).click();
-    await expect(page.getByRole('alert').filter({ hasText: 'au moins une heure' })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole('alert').filter({ hasText: 'Cette date est passée' })).toBeVisible({ timeout: 20_000 });
     await expect(page.getByLabel('Ce que vous voulez dire')).toHaveValue(text);
     await expect(page.getByLabel('Liens (un par ligne)')).toHaveValue('https://exemple.fr/webinaire');
-    await expect(page.getByLabel(/Date souhaitée/)).toHaveValue('2020-01-15');
+    await expect(page.getByLabel(/^Date/)).toHaveValue('2020-01-15');
     await expect(account).toBeChecked();
-    await page.getByLabel(/Date souhaitée/).fill('');
+    await page.getByRole('radio', { name: 'Au prochain créneau libre' }).check();
     await page.getByRole('button', { name: 'Envoyer la demande' }).click();
     await expect(page.getByText('Demande envoyée')).toBeVisible({ timeout: 20_000 });
     await expect(page.locator('li.card', { hasText: text })).toBeVisible();

@@ -83,7 +83,7 @@ test.describe('pages de gestion (administratrice)', () => {
     await page.goto('/');
     const menu = page.getByRole('navigation', { name: 'Navigation principale' });
     await expect(menu).toBeVisible();
-    await expect(page.locator('.side-link')).toHaveText([/Valider/, /Créer/, /Équipe/, /Paramètres/, /Mon compte/]);
+    await expect(page.locator('.side-link')).toHaveText([/Accueil/, /Créer/, /Équipe/, /Paramètres/, /Mon compte/]);
     await expectNoHorizontalScroll(page);
     await expectAccessible(page);
   });
@@ -93,14 +93,21 @@ test.describe('pages de gestion (administratrice)', () => {
     const rubriques: [RegExp, string[]][] = [
       [/Créer/, ['Planning', 'Rédaction', 'Idées', 'Visuels']],
       [/Équipe/, ['Comptes LinkedIn', 'Membres']],
-      [/Paramètres/, ['Ligne éditoriale', 'Abonnement', 'Intégrations et support', 'Démarrage']],
-      [/Mon compte/, ['Données et sécurité', 'Notifications']],
+      // Le démarrage fini n'a plus d'onglet ; les notifications s'ouvrent par leur carré.
+      [/Paramètres/, ['Ligne éditoriale']],
+      [/Mon compte/, ['Données et sécurité', 'Abonnement', 'Support']],
     ];
     await page.goto('/');
     // Pages de la rubrique : sous la rubrique sur ordinateur, en onglets sur téléphone.
     const pages = page.locator('.side-sub:visible, .mobile-tabs:visible');
     for (const [rubrique, onglets] of rubriques) {
       await page.locator('.side-link').filter({ hasText: rubrique }).click();
+      // Une rubrique d'une seule page n'a pas d'onglets sur téléphone : sa page s'ouvre directement.
+      if (onglets.length === 1) {
+        await expect(page.locator('.side-link').filter({ hasText: rubrique })).toHaveAttribute('aria-current', /page|true/, { timeout: 20_000 });
+        await expect(page.getByRole('heading', { level: 1, name: onglets[0] })).toBeVisible({ timeout: 20_000 });
+        continue;
+      }
       await expect(pages).toBeVisible({ timeout: 20_000 });
       for (const onglet of onglets) {
         const lien = pages.getByRole('link', { name: new RegExp(`^${onglet}`) });
