@@ -34,8 +34,6 @@ export const dynamic = 'force-dynamic';
 const TIME_ZONE = 'Europe/Paris';
 const READY: readonly PostStatus[] = ['valide', 'en_publication'];
 const REWORK: readonly PostStatus[] = ['modif', 'refuse'];
-/** Combien de départs le côté de la page annonce. */
-const UPCOMING = 5;
 
 /** Le titre de la carte « Votre prochaine étape » pour chaque étape du démarrage. */
 const STEP_CALLS: Record<OnboardingStep['key'], string> = {
@@ -83,12 +81,6 @@ function currentWeek(now: Date): { start: Date; end: Date } {
   const today = Date.UTC(Number(get('year')), Number(get('month')) - 1, Number(get('day')));
   const start = new Date(today - offset * 24 * 3600 * 1000);
   return { start, end: new Date(start.getTime() + 6 * 24 * 3600 * 1000) };
-}
-
-/** Première ligne du post, pour le reconnaître dans une liste. */
-function topic(body: string): string {
-  const line = body.split('\n').find((l) => l.trim() !== '')?.trim() ?? '';
-  return line.length > 48 ? `${line.slice(0, 46).trimEnd()}…` : line;
 }
 
 /** Plusieurs clients dans la file : chaque post dit à qui il appartient. */
@@ -232,6 +224,8 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const posts = clientFilter === null ? allPosts : allPosts.filter((post) => post.workspaceId === clientFilter);
   const published = clientFilter === null ? allPublished : allPublished.filter((post) => post.workspaceId === clientFilter);
   const showClient = severalClients && clientFilter === null;
+  // « Ajouter un nouveau post » : dans le client affiché s'il y en a un, sinon l'espace courant.
+  const requestWorkspace = piloted.find((workspace) => workspace.id === clientFilter) ?? firstWorkspace;
 
   const toValidate = posts.filter((post) => post.status === 'a_valider');
   const errors = posts.filter((post) => post.status === 'erreur');
@@ -239,8 +233,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
   const rework = posts.filter((post) => REWORK.includes(post.status));
   const week = currentWeek(now);
   const publishedThisWeek = published.filter((post) => post.publishedAt !== null && post.publishedAt >= week.start).length;
-  const upcoming = posts.filter((post) => post.status !== 'erreur' && post.scheduledAt > now);
-  const nextDeparture = upcoming[0];
+  const nextDeparture = posts.find((post) => post.status !== 'erreur' && post.scheduledAt > now);
 
   // Un démarrage en cours passe avant tout : c'est lui qui rend le reste possible.
   const onboarding = onboardings.find((o) => clientFilter === null || o.workspaceId === clientFilter) ?? null;
@@ -427,8 +420,7 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
 
       {/* Aucun post encore : la configuration suffit, le reste viendra avec la première rédaction. */}
       {(!inSetup || posts.length > 0 || published.length > 0) && (
-      <div className={styles.columns}>
-        <div className={styles.main}>
+      <div className={styles.feed}>
           <section id="a-valider" aria-labelledby="g-a_valider" className={styles.group}>
             <div className={page.groupHead}>
               <h2 id="g-a_valider">
@@ -485,39 +477,14 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
               </ul>
             </details>
           )}
-        </div>
-
-        <aside className={styles.side}>
-          <section aria-labelledby="departs" className={styles.panel}>
-            <h2 id="departs">Prochains départs</h2>
-            {upcoming.length === 0 ? (
-              <p className="muted">Aucun post prévu.</p>
-            ) : (
-              <ol className={styles.departures}>
-                {upcoming.slice(0, UPCOMING).map((post) => (
-                  <li key={post.id}>
-                    <time dateTime={post.scheduledAt.toISOString()}>{shortDeparture(post.scheduledAt, now)}</time>
-                    <span>
-                      <Link href={`/posts/${post.id}`}>{topic(post.body) || post.accountName}</Link>
-                      <StatusBadge status={post.status} />
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {pilots && firstWorkspace !== undefined && <Link href={`/planning/${firstWorkspace.id}`}>Ouvrir le planning</Link>}
-          </section>
-          {allPublished.length === 0 && (
-            <section aria-labelledby="comment" className={`${styles.panel} ${styles.howto}`}>
-              <h2 id="comment">Comment ça marche</h2>
-              <ol>
-                <li>Rostra écrit vos posts à partir de votre ligne éditoriale.</li>
-                <li>Vous les validez ici, ou les corrigez en un clic.</li>
-                <li>Ils partent seuls sur LinkedIn, au créneau prévu.</li>
-              </ol>
-            </section>
+          {requestWorkspace !== undefined && (
+            <Link href={`/demandes/${requestWorkspace.id}`} className={styles.addPost}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              Ajouter un nouveau post
+            </Link>
           )}
-        </aside>
       </div>
       )}
     </div>
