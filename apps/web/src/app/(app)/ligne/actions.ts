@@ -18,6 +18,7 @@ import {
   saveEditorialLine,
   saveOfferItem,
   setSourceEnabled,
+  writeSamplePostFor,
 } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
@@ -167,4 +168,21 @@ export async function deleteSourceAction(workspaceId: string, sourceId: string):
     await deleteSource(database(), userId, workspaceId, sourceId, now);
     return 'source-supprimee';
   });
+}
+
+/** Un post d'exemple rédigé avec la ligne en vigueur, montré à côté d'elle ; jamais enregistré comme post. */
+export async function lineSamplePostAction(workspaceId: string): Promise<void> {
+  if (!UUID.test(workspaceId)) notFound();
+  const userId = await requireUserId();
+  let message = 'exemple-redige';
+  try {
+    await writeSamplePostFor(database(), model(), userId, workspaceId, new Date(), { usdToEur: usdToEur() });
+  } catch (error) {
+    if (error instanceof NotFoundError) notFound();
+    const code = error instanceof ForbiddenError ? 'interdit' : error instanceof RefusedError ? error.code : error instanceof ModelError ? 'ia-indisponible' : null;
+    if (code === null) throw error;
+    message = code;
+  }
+  revalidatePath(`/ligne/${workspaceId}`);
+  redirect(`/ligne/${workspaceId}?message=${encodeURIComponent(message)}#exemple`);
 }

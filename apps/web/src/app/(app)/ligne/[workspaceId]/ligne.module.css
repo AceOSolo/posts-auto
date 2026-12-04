@@ -1,93 +1,493 @@
-/* Ligne éditoriale : un résumé qu'on lit d'un coup d'œil, un seul champ ouvert à la fois. */
-.summary {
-  overflow: hidden;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-}
-
-.row {
+/* Ligne éditoriale : chaque rubrique est une carte qu'on lit d'un coup d'œil, une seule s'ouvre à la fois. */
+.columns {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 14px 16px;
-  scroll-margin-top: 16px;
+  gap: 24px 28px;
 }
 
-.row + .row {
-  border-top: 1px solid var(--border);
-}
-
-.rowEditing {
-  display: block;
-  background: var(--bg);
-}
-
-.text {
+.main {
+  display: flex;
+  flex: 3 1 480px;
+  flex-direction: column;
+  gap: 32px;
   min-width: 0;
 }
 
-.text p {
-  margin: 2px 0 0;
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
 }
 
-.title {
-  margin: 0 0 2px;
+.pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 20px 22px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  scroll-margin-top: 16px;
+}
+
+.editing {
+  border: 2px solid var(--border-strong);
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  margin: -6px 0 -4px;
+}
+
+.label {
+  margin: 0;
   color: var(--muted);
   font-family: var(--font-text);
-  font-size: 0.86rem;
+  font-size: 0.8rem;
   font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
-.value {
-  margin: 0;
-  overflow-wrap: anywhere;
-  white-space: pre-line;
-}
-
+/* Le crayon : rond, discret, 44 px pour le doigt. */
 .edit {
   display: inline-flex;
   flex: none;
   align-items: center;
-  min-height: 44px;
-  margin: -8px 0;
-  padding: 0 4px;
-  font-weight: 600;
-  text-decoration: none;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  transition: border-color 0.15s;
 }
 
-.saveBar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px 16px;
-  margin-top: 14px;
+.edit svg {
+  width: 18px;
+  height: 18px;
 }
 
-.saveBar button {
-  width: auto;
+.edit:hover {
+  border-color: var(--border-strong);
 }
 
-.head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 16px;
-  margin: 28px 0 10px;
+.edit:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
 }
 
-.head h2 {
+/* « Qui vous êtes » : la carte foncée, comme la prochaine étape de l'accueil. */
+.who:not(.editing) {
+  border-color: var(--nuit);
+  border-radius: 22px;
+  background: var(--nuit);
+  color: var(--marbre);
+}
+
+.who:not(.editing) .label {
+  color: var(--soleil);
+}
+
+.who:not(.editing) .prose {
+  color: var(--lavande);
+}
+
+.who:not(.editing) :global(.muted) {
+  color: #c9c3e6;
+}
+
+.editDark {
+  border-color: var(--nuit-douce);
+  background: #2a255a;
+  color: var(--blanc);
+}
+
+.editDark:hover {
+  border-color: var(--blanc);
+}
+
+.editDark:focus-visible {
+  outline-color: var(--soleil);
+}
+
+.headline {
   margin: 0;
+  color: var(--blanc);
+  font-family: var(--font-title);
+  font-size: 1.45rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
 }
 
-.list {
+.prose {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+.chips li {
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.chipAudience {
+  background: var(--info-bg);
+  color: var(--info-text);
+}
+
+.chipTone {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.chipBanned {
+  background: var(--error-bg);
+  color: var(--error-text);
+  text-decoration: line-through;
+  text-decoration-thickness: 2px;
+}
+
+.checks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checks li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.checks li > span {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.checks svg {
+  width: 14px;
+  height: 14px;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tiles li {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 12px;
+  border-radius: 14px;
+  background: var(--bg);
+}
+
+.tiles strong {
+  font-family: var(--font-title);
+  font-size: 1.2rem;
+  font-weight: 400;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* La fourchette de longueur est la plus large : elle prend deux cases. */
+.tiles li:first-child {
+  grid-column: span 2;
+}
+
+.tiles span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.formatFields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 20px;
+}
+
+.formatFields > .cardSave {
+  grid-column: 1 / -1;
+}
+
+.formatFields :global(.stack) {
+  margin: 0;
+}
+
+.cardSave,
+.saveBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  margin-top: 4px;
+}
+
+.saveBar {
+  margin-top: 18px;
+}
+
+.cardSave button,
+.saveBar button {
+  width: auto;
+}
+
+.proposer {
+  margin-bottom: 24px;
+}
+
+.aiButton svg {
+  width: 18px;
+  height: 18px;
+  margin-right: 8px;
+}
+
+/* Les offres, en cartes. */
+.offers h2 {
+  margin: 0;
+}
+
+.sub {
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+
+.offerGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 14px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.offer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.offerWide {
+  grid-column: 1 / -1;
+}
+
+.offer :global(.stack) {
+  margin: 0;
+}
+
+.offerName {
+  margin: 0;
+  color: var(--text);
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+a.offerName:hover {
+  color: var(--link);
+  text-decoration: underline;
+}
+
+.offerTags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.offerText {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.offerDelete {
+  margin-top: 4px;
+}
+
+.tagOk,
+.tagSoon,
+.tagOff,
+.tagPlain {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.tagOk {
+  background: var(--success-bg);
+  color: var(--success-text);
+}
+
+.tagSoon {
+  background: var(--warning-bg);
+  color: var(--warning-text);
+}
+
+.tagOff {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.tagPlain {
+  background: var(--info-bg);
+  color: var(--info-text);
+  font-weight: 600;
+}
+
+.tagNote {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.addOffer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 56px;
+  border: 2px dashed var(--muted);
+  border-radius: var(--radius);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.addOffer svg {
+  width: 18px;
+  height: 18px;
+}
+
+.addOffer:hover {
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+/* Sources et historique : deux lignes repliées. */
 .foot {
-  margin-top: 24px;
+  border-top: 1px solid var(--border);
+}
+
+.foot details {
+  border-bottom: 1px solid var(--border);
+}
+
+.foot summary {
+  min-height: 54px !important;
+}
+
+.summaryInfo {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--muted);
+  font-weight: 400;
+  text-align: right;
+}
+
+.footBody {
+  padding: 0 0 16px;
+}
+
+/* L'exemple, à côté. */
+.side {
+  display: flex;
+  flex: 2 1 320px;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  scroll-margin-top: 16px;
+}
+
+.side h2 {
+  margin: 0;
+}
+
+.sample {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sampleChecks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sampleButton {
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  .pair,
+  .offerGrid,
+  .formatFields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .summaryInfo {
+    font-size: 0.88rem;
+  }
 }
