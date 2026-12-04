@@ -695,6 +695,18 @@ export interface PublishAttempts {
   workspace_id: string;
 }
 
+export interface PushSubscriptions {
+  auth: string;
+  created_at: Generated<Timestamp>;
+  device_label: string | null;
+  endpoint: string;
+  failures: Generated<number>;
+  id: Generated<string>;
+  last_success_at: Timestamp | null;
+  p256dh: string;
+  user_id: string;
+}
+
 export interface QuotaPackOffers {
   active: Generated<boolean>;
   images: Generated<number>;
@@ -716,18 +728,6 @@ export interface QuotaPacks {
   purchased_by: string | null;
   stripe_ref: string | null;
   workspace_id: string;
-}
-
-export interface PushSubscriptions {
-  auth: string;
-  created_at: Generated<Timestamp>;
-  device_label: string | null;
-  endpoint: string;
-  failures: Generated<number>;
-  id: Generated<string>;
-  last_success_at: Timestamp | null;
-  p256dh: string;
-  user_id: string;
 }
 
 export interface ReferencePosts {
@@ -1095,9 +1095,9 @@ export interface DB {
   post_versions: PostVersions;
   posts: Posts;
   publish_attempts: PublishAttempts;
+  push_subscriptions: PushSubscriptions;
   quota_pack_offers: QuotaPackOffers;
   quota_packs: QuotaPacks;
-  push_subscriptions: PushSubscriptions;
   reference_posts: ReferencePosts;
   request_accounts: RequestAccounts;
   request_photos: RequestPhotos;
