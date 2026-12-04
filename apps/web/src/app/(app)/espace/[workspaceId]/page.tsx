@@ -10,6 +10,7 @@ import { database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../server/workspace-members.ts';
 import { changeRoleAction, inviteAction, removeMemberAction, resendInvitationAction } from '../actions.ts';
+import { TeamQuarter } from './equipe-trimestre.tsx';
 import styles from './membres.module.css';
 
 export const metadata: Metadata = { title: 'Membres' };
@@ -168,6 +169,9 @@ export default async function WorkspaceSettingsPage({
           );
         })}
       </ul>
+
+      {/* M11 : ce que l'équipe a publié ce trimestre. */}
+      <TeamQuarter userId={userId} workspaceId={workspaceId} now={new Date()} />
     </>
   );
 }

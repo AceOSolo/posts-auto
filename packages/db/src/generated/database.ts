@@ -1027,6 +1027,7 @@ export interface WorkspaceMembers {
   connection_approved_by: string | null;
   connection_requested_at: Timestamp | null;
   created_at: Generated<Timestamp>;
+  leaderboard_opt_in: Generated<boolean>;
   role: string;
   user_id: string;
   workspace_id: string;
