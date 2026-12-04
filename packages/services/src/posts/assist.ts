@@ -34,7 +34,7 @@ import { canEditPost, loadAccess } from '../access.ts';
 import { usableLearnedSummary } from '../accounts/learning-consent.ts';
 import { audit } from '../audit.ts';
 import { assertAiAllowed } from '../billing/allowance.ts';
-import { accountProfileForSystem, referencePostsOf } from '../editorial/account-profiles.ts';
+import { accountProfileForSystem, referencePostsOf, voiceContextOf, voiceGuidance } from '../editorial/account-profiles.ts';
 import { currentEditorialLine, offerItems } from '../editorial/editorial-line.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { withActionLock } from '../guards.ts';
@@ -90,14 +90,15 @@ async function consumeAssistBudget(db: Database, userId: string, post: EditableP
 }
 
 /** Contexte du compte pour l'IA (même contenu que pour la rédaction hebdomadaire). */
-async function contextFor(trx: Tx, workspaceId: string, accountId: string): Promise<{ context: string; editorial: Awaited<ReturnType<typeof currentEditorialLine>> }> {
+async function contextFor(trx: Tx, workspaceId: string, accountId: string): Promise<{ context: string; editorial: Awaited<ReturnType<typeof currentEditorialLine>>; ownWriting: readonly string[] }> {
   const workspace = await trx.selectFrom('workspaces').select('name').where('id', '=', workspaceId).executeTakeFirstOrThrow();
   const editorial = await currentEditorialLine(trx, workspaceId);
   const offer = await offerItems(trx, workspaceId);
   const profile = await accountProfileForSystem(trx, accountId);
   if (profile === null) throw new NotFoundError('Compte');
-  const learned = await usableLearnedSummary(trx, accountId);
-  const examples = await referencePostsOf(trx, accountId);
+  const voice = await voiceContextOf(trx, accountId);
+  const learned = [await usableLearnedSummary(trx, accountId), voiceGuidance(voice.fingerprint)].filter((x) => x !== '').join('\n');
+  const examples = [...(await referencePostsOf(trx, accountId)), ...voice.samples];
   const context = renderAccountContext({
     workspaceName: workspace.name,
     editorial,
@@ -108,7 +109,7 @@ async function contextFor(trx: Tx, workspaceId: string, accountId: string): Prom
     examples: examples.map((e) => ({ label: e.label, body: e.body, note: e.note })),
     recentPosts: [],
   });
-  return { context, editorial };
+  return { context, editorial, ownWriting: voice.ownWriting };
 }
 
 async function recordAssistUsage(trx: Tx, post: EditablePost, runId: string, calls: readonly UsageRecord[], usdToEur: number, now: Date): Promise<void> {
@@ -162,7 +163,7 @@ export async function assistPost(
 async function runAssist(db: Database, model: TextModel, userId: string, post: EditablePost, kind: AssistKind, now: Date, usdToEur: number): Promise<{ remaining: readonly string[] }> {
   const postId = post.id;
   await consumeAssistBudget(db, userId, post, kind, now);
-  const { context, editorial } = await asSystem(db, (trx) => contextFor(trx, post.workspace_id, post.account_id));
+  const { context, editorial, ownWriting } = await asSystem(db, (trx) => contextFor(trx, post.workspace_id, post.account_id));
   const others = await asSystem(db, (trx) =>
     trx
       .selectFrom('posts as p')
@@ -185,6 +186,7 @@ async function runAssist(db: Database, model: TextModel, userId: string, post: E
     otherPosts: others.map((o) => ({ postId: o.id, text: o.body })),
     allowedLinks: extractLinks(post.body),
     keepMarkersOf: post.body,
+    ownWriting,
   }).catch((error: unknown) => {
     if (error instanceof MarkerLossError) throw new RefusedError('retouche_marqueur', 'La retouche aurait effacé un passage à compléter : traitez-le d’abord, puis relancez la retouche.');
     throw error;

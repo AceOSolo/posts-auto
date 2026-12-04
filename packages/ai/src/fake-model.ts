@@ -40,6 +40,9 @@ export class FakeModel implements TextModel {
       return { identifiablePerson: false, visibleText: false, logoOrBrand: false, defects: false, shocking: false, description: 'Image abstraite en dégradé de couleurs (démonstration)' };
     }
     if (request.purpose === 'visual') return demoVisual(request.task);
+    if (request.purpose === 'learn' && request.task.startsWith('Décris la voix')) {
+      return { fingerprint: ['Empreinte de démonstration, sans IA.', 'Phrases courtes.', 'Ouvre par un fait vécu.'], ignoredInstructions: [] };
+    }
     this.#drafts += 1;
     if (request.task.startsWith('Propose trois accroches')) {
       return { hooks: [1, 2, 3].map((n) => `Accroche de démonstration n°${n} (sans IA)`) };

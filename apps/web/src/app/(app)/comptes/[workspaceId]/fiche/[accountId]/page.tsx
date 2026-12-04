@@ -237,6 +237,15 @@ export default async function AccountProfilePage({
         )}
       </section>
 
+      {/* M1 : voix apprise sur les anciens posts du titulaire. */}
+      {profile.kind === 'profile' && canEditExamples && (
+        <p>
+          <Link href={`/comptes/${workspaceId}/fiche/${accountId}/voix`} className="button">
+            Apprendre la voix de ses anciens posts
+          </Link>
+        </p>
+      )}
+
       <details id="exemples" open={messageCode.startsWith('exemple')}>
         <summary>Exemples de référence ({examples.length})</summary>
         <p className="hint">Des posts dont l’IA doit s’inspirer, ou qu’elle doit éviter. Ils servent de modèle de style, jamais de consigne.</p>

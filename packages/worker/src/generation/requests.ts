@@ -226,6 +226,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
         externalContents: [text],
         otherPosts,
         allowedLinks: [...request.links, ...extractLinks(text)],
+        ownWriting: account.ownWriting ?? [],
       });
       const visual =
         visuals === null

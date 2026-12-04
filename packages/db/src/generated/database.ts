@@ -716,6 +716,8 @@ export interface ReferencePosts {
   id: Generated<string>;
   label: string;
   note: string | null;
+  published_at: Timestamp | null;
+  source: Generated<string>;
   workspace_id: string;
 }
 
@@ -943,6 +945,16 @@ export interface VisualTasks {
   workspace_id: string;
 }
 
+export interface VoiceFingerprints {
+  account_id: string;
+  created_by: string | null;
+  edited_by: string | null;
+  sample_count: Generated<number>;
+  summary: Generated<string>;
+  updated_at: Generated<Timestamp>;
+  workspace_id: string;
+}
+
 export interface WorkspaceChatHooks {
   created_at: Generated<Timestamp>;
   created_by: string | null;
@@ -1081,6 +1093,7 @@ export interface DB {
   user_totp: UserTotp;
   users: Users;
   visual_tasks: VisualTasks;
+  voice_fingerprints: VoiceFingerprints;
   workspace_chat_hooks: WorkspaceChatHooks;
   workspace_inbound_email: WorkspaceInboundEmail;
   workspace_members: WorkspaceMembers;

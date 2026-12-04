@@ -186,7 +186,8 @@ export interface ReferencePost {
   readonly createdAt: Date;
 }
 
-async function requireExampleEditor(trx: Tx, userId: string, accountId: string): Promise<AccountProfile> {
+/** Le titulaire ou la gestion du contenu (exemples, préférences, empreinte de voix). */
+export async function requireExampleEditor(trx: Tx, userId: string, accountId: string): Promise<AccountProfile> {
   const { profile, rights } = await requireProfile(trx, userId, accountId);
   if (!rights.canEditAll && !rights.canEditOwn) throw new ForbiddenError('editReferencePosts');
   return profile;
@@ -199,12 +200,16 @@ export async function listReferencePosts(db: Database, userId: string, accountId
   });
 }
 
-/** Exemples lus par le code système (génération). */
+/**
+ * Exemples collés par l'équipe, lus aussi par le code système (génération). Les posts tirés de
+ * l'archive LinkedIn (M1) ont leur propre lecture, soumise au consentement : voiceContextOf.
+ */
 export async function referencePostsOf(trx: Tx, accountId: string): Promise<ReferencePost[]> {
   const rows = await trx
     .selectFrom('reference_posts')
     .select(['id', 'body', 'label', 'note', 'created_at'])
     .where('account_id', '=', accountId)
+    .where('source', '=', 'colle')
     .orderBy('created_at', 'desc')
     .execute();
   return rows.map((row) => ({ id: row.id, body: row.body, label: row.label as 'imiter' | 'eviter', note: row.note, createdAt: row.created_at }));
@@ -264,3 +269,6 @@ export async function saveLearnedPreferences(db: Database, userId: string, accou
     await audit(trx, { workspaceId: profile.workspaceId, actorUserId: userId, action: 'preferences.modifiees', entity: 'social_account', entityId: accountId, details: {}, at: now });
   });
 }
+
+// M1 : voix apprise sur les anciens posts (exportée ici pour rester avec la fiche du compte).
+export * from './voice.ts';

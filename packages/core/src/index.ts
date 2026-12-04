@@ -8,6 +8,7 @@ export * from './scheduling/slots.ts';
 export * from './scheduling/reschedule.ts';
 export * from './writing/rules.ts';
 export * from './writing/ai-tells.ts';
+export * from './writing/linkedin-archive.ts';
 export * from './generation/allocation.ts';
 export * from './planning/cell-state.ts';
 export * from './planning/csv.ts';

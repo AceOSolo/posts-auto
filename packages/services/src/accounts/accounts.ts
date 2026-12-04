@@ -150,6 +150,11 @@ export async function connectProfile(
       // VAL-11 : « publier sans me demander » survit à une reconnexion ; il se retire à part.
       if (consent.kind !== 'auto_validate' && !wanted.has(consent.kind)) await trx.updateTable('account_consents').set({ revoked_at: now }).where('id', '=', consent.id).execute();
     }
+    // M1 : sans consentement à l'apprentissage, l'empreinte de voix et les posts importés sont effacés.
+    if (!wanted.has('ai_learning') && active.some((consent) => consent.kind === 'ai_learning')) {
+      await trx.deleteFrom('reference_posts').where('account_id', '=', accountId).where('source', '=', 'archive').execute();
+      await trx.deleteFrom('voice_fingerprints').where('account_id', '=', accountId).execute();
+    }
     const missing = [...wanted].filter((kind) => !active.some((consent) => consent.kind === kind));
     if (missing.length > 0) {
       await trx

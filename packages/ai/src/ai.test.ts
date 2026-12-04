@@ -536,3 +536,15 @@ describe('tournures « IA » (M2)', () => {
     expect(outcome.calls.map((c) => c.purpose)).toEqual(['rework', 'verify']);
   });
 });
+
+describe('voix du titulaire et tournures (M1, M2)', () => {
+  it('une tournure que la personne emploie dans ses posts publiés ne lui est pas reprochée', async () => {
+    const own = 'La sécurité, ce n’est pas un classeur. C’est le carnet de bord de l’entreprise.';
+    const body = `${GOOD}\n\nLa formation, ce n’est pas une contrainte. C’est un investissement.`;
+    const model = new FakeModel(scripted({ write: [draft(body)], verify: [{ issues: [] }] }));
+    const outcome = await writePost(model, request({ ownWriting: [own] }));
+    expect(outcome.calls.map((c) => c.purpose)).toEqual(['write', 'verify']);
+    const reproached = new FakeModel(scripted({ write: [draft(body), draft(GOOD)], verify: [{ issues: [] }] }));
+    expect((await writePost(reproached, request())).calls).toHaveLength(4);
+  });
+});

@@ -28,6 +28,8 @@ import {
   offerItems,
   referencePostsOf,
   usableLearnedSummary,
+  voiceContextOf,
+  voiceGuidance,
 } from '@posts-auto/services';
 import { sql } from 'kysely';
 
@@ -66,6 +68,8 @@ export interface AccountData {
   readonly holderUserId: string | null;
   readonly examples: readonly ReferencePost[];
   readonly learned: string;
+  /** M1 : posts publiés par le titulaire (archive LinkedIn), pour ne pas lui reprocher ses propres tournures. */
+  readonly ownWriting?: readonly string[];
   /** Posts récents du compte, du plus récent au plus ancien (contexte de l'IA, RÈG-17). */
   readonly recent: readonly { readonly date: string; readonly text: string }[];
 }
@@ -160,12 +164,15 @@ export async function loadAccounts(trx: Tx, workspaceId: string, now: Date, acco
       .orderBy('p.scheduled_at', 'desc')
       .limit(8)
       .execute();
+    // M1 : empreinte de voix et posts publiés par le titulaire, seulement avec son consentement.
+    const voice = await voiceContextOf(trx, row.id);
     accounts.push({
       profile,
       holderUserId: row.holder_user_id,
-      examples: await referencePostsOf(trx, row.id),
+      examples: [...(await referencePostsOf(trx, row.id)), ...voice.samples],
+      ownWriting: voice.ownWriting,
       // SUI-04 : enseignements du mois écoulé, réinjectés dans la rédaction.
-      learned: [learned, insights === '' ? '' : `Enseignements du mois dernier : ${insights}`].filter((x) => x !== '').join('\n'),
+      learned: [learned, voiceGuidance(voice.fingerprint), insights === '' ? '' : `Enseignements du mois dernier : ${insights}`].filter((x) => x !== '').join('\n'),
       recent: recent.map((r) => ({ date: r.scheduled_at.toISOString().slice(0, 10), text: r.body })),
     });
   }

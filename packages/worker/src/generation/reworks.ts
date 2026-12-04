@@ -337,6 +337,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       externalContents: [...documents.map((d) => d.content), ...(post.status === 'modif' ? [post.decision_note ?? ''] : []), ...(post.origin === 'external_source' ? [post.source_note ?? ''] : [])],
       otherPosts,
       allowedLinks,
+      ownWriting: account.ownWriting ?? [],
       // VAL-03 : même sujet, même texte de départ. Un autre sujet (après refus) ne reprend pas ce texte.
       ...(post.status === 'modif' && { keepMarkersOf: post.body }),
     });

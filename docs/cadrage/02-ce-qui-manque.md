@@ -114,7 +114,7 @@ Chaque fiche suit le même plan : **pourquoi** (la théorie et ce que font les a
 
 **Ce qu'on construit.**
 - Sur la fiche du compte : « Apprendre de mes anciens posts ». Le titulaire dépose l'archive ZIP (ou seulement le fichier des partages). Mode d'emploi en trois captures, deux minutes de lecture.
-- Rostra garde les 30 posts les plus récents et les plus longs (plus de 300 caractères), sans les republier. Il en tire une **empreinte de voix** de 8 points au plus (longueur des phrases, ouverture type, vocabulaire, emojis, chute), affichée et modifiable, comme le résumé de préférences d'EDI-06.
+- Rostra garde les 30 posts les plus récents et les plus longs (plus de 200 caractères), sans les republier. Il en tire une **empreinte de voix** de 8 points au plus (longueur des phrases, ouverture type, vocabulaire, emojis, chute), affichée et modifiable, comme le résumé de préférences d'EDI-06.
 - À chaque rédaction : l'empreinte, plus 3 posts choisis parmi les 30 pour leur proximité avec le sujet.
 - Option dans le parcours de démarrage : l'étape « ligne éditoriale » propose le dépôt de l'archive, facultatif, à côté du site web.
 
@@ -414,6 +414,7 @@ Chaque chantier terminé se coche dans la carte Notion TK-531, avec sa date et s
 
 | Chantier | État | Ce qui reste |
 | --- | --- | --- |
+| M1 | Fait le 04/12/2026. Page « Voix » de chaque profil, ouverte depuis sa fiche. On y dépose l'archive LinkedIn (ZIP, lecture du seul `Shares.csv`, sans dépendance) ou le fichier `Shares.csv` seul. Les 30 posts récents de plus de 200 caractères sont gardés (`reference_posts`, source `archive`). L'empreinte de voix fait 8 points au plus, est modifiable et peut être oubliée (`voice_fingerprints`, migration 060). À la rédaction : l'empreinte plus 5 posts publiés, seulement avec le consentement à l'apprentissage du titulaire ; l'empreinte et les posts sont effacés au retrait de ce consentement. Une tournure que le titulaire emploie lui-même n'est pas reprise par M2. Essayé en réel le 04/12 avec la clé Anthropic (6 posts d'essai, empreinte juste, 0,011 €) | R-M1-a sur une vraie archive (nom et colonnes du fichier confirmés) ; R-M1-d, le test à l'aveugle avec JP ou Alexis ; le lien depuis le démarrage, étape 3 |
 | M2 | Fait le 04/12/2026. Contrôle sans IA (`packages/core/src/writing/ai-tells.ts`) et avis `style_ia` du vérificateur. Un tic repéré par le code, ou deux relevés par le vérificateur, déclenchent une réécriture. Celle-ci est écartée si elle apporte un problème de fond. Un tic qui reste devient un simple avertissement. Les accroches proposées (GEN-08) qui contiennent un tic sont écartées. Le rapport de rédaction garde `styleFound`. Consignes en version `2026-12-04.1` | R-M2-a sur 30 posts Secutop réels ; R-M2-b et R-M2-c sur une semaine rédigée avec la vraie clé. Décision : la règle commune « une question au lecteur » (EDI-02) doit-elle rester active par défaut ? |
 
 ---

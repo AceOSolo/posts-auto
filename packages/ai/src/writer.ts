@@ -78,6 +78,11 @@ export interface WriteRequest {
    * se retrouver dans le résultat, sinon `writePost` lève `MarkerLossError`.
    */
   readonly keepMarkersOf?: string;
+  /**
+   * M1/M2 : textes écrits par la personne elle-même (posts qu'elle a publiés). Une tournure
+   * qu'elle y emploie est sa façon d'écrire : le contrôle « sonne humain » ne la reproche pas.
+   */
+  readonly ownWriting?: readonly string[];
 }
 
 export interface WriteReport {
@@ -172,6 +177,7 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
   const checks = request.allowedLinks === undefined ? request : { ...request, allowedLinks: [...request.allowedLinks, ...extractLinks(request.context)] };
 
   const toKeep = request.keepMarkersOf ?? '';
+  const humanText = [toKeep, ...(request.ownWriting ?? [])].filter((t) => t.trim() !== '').join('\n\n');
 
   const review = async (draft: Draft): Promise<Checked> => {
     const measured = measurableProblems(draft.body, checks);
@@ -180,8 +186,8 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
     record('verify', verified);
     for (const issue of verified.value.issues) if (issue.kind === 'consigne_suivie') suspicious.add(issue.excerpt.slice(0, 200));
     const reviewed = verified.value.issues.filter((i) => i.blocking && i.kind !== 'style_ia').map((i) => `${i.explanation} (« ${i.excerpt.slice(0, 120)} »)`);
-    // Une tournure que la personne avait elle-même écrite (retouche) n'est pas reprochée.
-    const tells = findAiTells(draft.body, { ignoreFrom: toKeep }).map((t) => t.message);
+    // Une tournure que la personne avait elle-même écrite (retouche, posts publiés) n'est pas reprochée.
+    const tells = findAiTells(draft.body, { ignoreFrom: humanText }).map((t) => t.message);
     const judged = verified.value.issues
       .filter((i) => i.kind === 'style_ia')
       .map((i) => `Tournure qui sonne écrite par une IA : ${i.explanation} (« ${i.excerpt.slice(0, 120)} »)`);

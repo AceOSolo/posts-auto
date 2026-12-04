@@ -483,6 +483,7 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
         externalContents: brief.documents.map((d) => d.content),
         otherPosts: [...data.otherPosts, ...written],
         allowedLinks,
+        ownWriting: account.ownWriting ?? [],
       });
       consecutiveProviderErrors = 0;
       const usedArticle = article !== null && outcome.report.sourcesUsed.includes(articleDocId as string) ? article : null;
