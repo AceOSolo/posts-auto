@@ -989,6 +989,17 @@ export interface VoiceFingerprints {
   workspace_id: string;
 }
 
+export interface WeeklyPrompts {
+  account_id: string;
+  answered_at: Timestamp | null;
+  answered_by: string | null;
+  dismissed_at: Timestamp | null;
+  idea_id: string | null;
+  question: string;
+  week: string;
+  workspace_id: string;
+}
+
 export interface WorkspaceChatHooks {
   created_at: Generated<Timestamp>;
   created_by: string | null;
@@ -1131,6 +1142,7 @@ export interface DB {
   users: Users;
   visual_tasks: VisualTasks;
   voice_fingerprints: VoiceFingerprints;
+  weekly_prompts: WeeklyPrompts;
   workspace_chat_hooks: WorkspaceChatHooks;
   workspace_inbound_email: WorkspaceInboundEmail;
   workspace_members: WorkspaceMembers;

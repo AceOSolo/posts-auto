@@ -10,7 +10,7 @@
  */
 import { DEFAULT_WORKSPACE_CALENDAR, isoWeekBounds, localDate, toLocal } from '@posts-auto/core';
 import { type Database, asSystem } from '@posts-auto/db';
-import { workspaceNotBlockedByPayment, workspaceNotSuspended, workspaceValue } from '@posts-auto/services';
+import { questionFor, weekKey, workspaceNotBlockedByPayment, workspaceNotSuspended, workspaceValue } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { deciders, decidersOrManagers, notify } from './recipients.ts';
 
@@ -104,7 +104,9 @@ export async function runValidationReminders(deps: RemindersDeps): Promise<Remin
       const value = counts.size > 0 ? await workspaceValue(trx, workspace.id, now) : null;
       for (const [userId, count] of counts) {
         // L'index unique garantit un seul récapitulatif, même avec deux workers en parallèle.
-        const payload = JSON.stringify({ week, count, streak: value?.streakWeeks ?? 0, published30: value?.publishedLast30Days ?? 0 });
+        // M3 : la question de la semaine du titulaire d'un profil, s'il y en a un.
+        const holder = await trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspace.id).where('holder_user_id', '=', userId).where('kind', '=', 'profile').orderBy('created_at').executeTakeFirst();
+        const payload = JSON.stringify({ week, count, streak: value?.streakWeeks ?? 0, published30: value?.publishedLast30Days ?? 0, ...(holder !== undefined && { question: questionFor(holder.id, weekKey(now)) }) });
         const inserted = await trx
           .insertInto('notifications')
           .values([

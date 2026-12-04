@@ -27,6 +27,7 @@ import { requireUserId } from '../../server/session.ts';
 import styles from './accueil.module.css';
 import { validateAction } from './posts/actions.ts';
 import page from './posts/post-page.module.css';
+import { WeeklyQuestionCard } from './question-semaine.tsx';
 import { MonthlyStats } from './statistiques.tsx';
 
 export const metadata: Metadata = { title: 'Accueil' };
@@ -198,7 +199,7 @@ interface NextStep {
 /** VAL-01, ONB-08 : l'accueil dit quoi faire maintenant, puis montre la semaine et les posts à valider. */
 export default async function HomePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const userId = await requireUserId();
-  const { message, client } = await searchParams;
+  const { message, client, question } = await searchParams;
   const now = new Date();
   const db = database();
   const [allPosts, workspaces, connected, onboardings, allPublished, identity] = await Promise.all([
@@ -420,6 +421,9 @@ export default async function HomePage({ searchParams }: { searchParams: Promise
         </ul>
       </section>
       )}
+
+      {/* M3 : la question de la semaine, pour les titulaires d'un profil. */}
+      {!inSetup && <WeeklyQuestionCard userId={userId} message={typeof question === 'string' ? question : null} now={now} />}
 
       {/* Aucun post encore : la configuration suffit, le reste viendra avec la première rédaction. */}
       {(!inSetup || posts.length > 0 || published.length > 0) && (
