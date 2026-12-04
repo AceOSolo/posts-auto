@@ -7,12 +7,17 @@
  * 4. S'il y a des problèmes bloquants, le rédacteur reçoit une seule fois leur liste.
  * 5. S'il en reste, le post est déposé avec un marqueur [À VÉRIFIER : …] qui bloque la
  *    publication : un problème n'est jamais caché au titulaire.
+ *
+ * M2 (docs/cadrage/02-ce-qui-manque.md) : les tournures qui sonnent « écrites par une IA »
+ * (repérées par le code, ou par le vérificateur) déclenchent aussi la réécriture. Elles ne
+ * bloquent jamais la publication : s'il en reste, elles sont signalées en avertissement.
  */
 import {
   type EditorialRules,
   LINKEDIN_MAX_CHARACTERS,
   characterCount,
   checkPostText,
+  findAiTells,
   findBlockingMarkers,
   findRepeatedSentences,
 } from '@posts-auto/core';
@@ -34,7 +39,7 @@ export type Draft = z.infer<typeof DraftSchema>;
 export const ReviewSchema = z.object({
   issues: z.array(
     z.object({
-      kind: z.enum(['fait_non_source', 'offre_indisponible', 'consigne_suivie', 'sujet_a_eviter', 'ton', 'autre']),
+      kind: z.enum(['fait_non_source', 'offre_indisponible', 'consigne_suivie', 'sujet_a_eviter', 'ton', 'style_ia', 'autre']),
       excerpt: z.string().describe('Extrait exact du post'),
       explanation: z.string().describe('Pourquoi c’est un problème, en une phrase'),
       blocking: z.boolean(),
@@ -80,8 +85,10 @@ export interface WriteReport {
   readonly corrected: readonly string[];
   /** Problèmes restants, signalés au titulaire par un marqueur. */
   readonly remaining: readonly string[];
-  /** Avertissements (question au lecteur, accroche longue) : signalés, pas bloquants. */
+  /** Avertissements (question au lecteur, accroche longue, tournure « IA » restée) : signalés, pas bloquants. */
   readonly warnings: readonly string[];
+  /** M2 : tournures « IA » trouvées dans la première version (corrigées ou non). */
+  readonly styleFound: readonly string[];
   /** Consignes cachées repérées dans les contenus externes, par le code ou par le rédacteur. */
   readonly suspiciousInstructions: readonly string[];
   readonly missingInformation: readonly string[];
@@ -144,6 +151,19 @@ export function withReviewMarker(body: string, problems: readonly string[]): str
   return [marker, ...(lost.length > 0 ? [lost.join('\n')] : []), cut].join('\n\n');
 }
 
+/**
+ * M2 : un seul tic repéré par le code suffit à réécrire ; le jugement du vérificateur doit
+ * relever au moins deux tournures, pour ne pas payer une réécriture sur une nuance de goût.
+ */
+export const STYLE_REWRITE_MIN_REVIEWER_ISSUES = 2;
+
+interface Checked {
+  readonly blocking: string[];
+  readonly warnings: string[];
+  /** Tournures « IA » qui justifient une réécriture ; vide sous le seuil. */
+  readonly style: string[];
+}
+
 export async function writePost(model: TextModel, request: WriteRequest): Promise<WriteOutcome> {
   const calls: UsageRecord[] = [];
   const record = (purpose: Purpose, result: { provider: string; model: string; usage: ModelUsage }) =>
@@ -153,14 +173,20 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
 
   const toKeep = request.keepMarkersOf ?? '';
 
-  const review = async (draft: Draft): Promise<{ blocking: string[]; warnings: string[] }> => {
+  const review = async (draft: Draft): Promise<Checked> => {
     const measured = measurableProblems(draft.body, checks);
     const erased = lostMarkers(toKeep, draft.body).map((marker) => `Marqueur retiré : recopie « ${marker} » tel quel, sans le remplacer.`);
     const verified = await model.call({ purpose: 'verify', system: VERIFIER_SYSTEM, context: request.context, task: renderVerifyTask(request.task, draft.body), schema: ReviewSchema });
     record('verify', verified);
     for (const issue of verified.value.issues) if (issue.kind === 'consigne_suivie') suspicious.add(issue.excerpt.slice(0, 200));
-    const reviewed = verified.value.issues.filter((i) => i.blocking).map((i) => `${i.explanation} (« ${i.excerpt.slice(0, 120)} »)`);
-    return { blocking: [...erased, ...measured.blocking, ...reviewed], warnings: measured.warnings };
+    const reviewed = verified.value.issues.filter((i) => i.blocking && i.kind !== 'style_ia').map((i) => `${i.explanation} (« ${i.excerpt.slice(0, 120)} »)`);
+    // Une tournure que la personne avait elle-même écrite (retouche) n'est pas reprochée.
+    const tells = findAiTells(draft.body, { ignoreFrom: toKeep }).map((t) => t.message);
+    const judged = verified.value.issues
+      .filter((i) => i.kind === 'style_ia')
+      .map((i) => `Tournure qui sonne écrite par une IA : ${i.explanation} (« ${i.excerpt.slice(0, 120)} »)`);
+    const style = tells.length > 0 || judged.length >= STYLE_REWRITE_MIN_REVIEWER_ISSUES ? [...tells, ...judged] : [];
+    return { blocking: [...erased, ...measured.blocking, ...reviewed], warnings: measured.warnings, style };
   };
 
   const first = await model.call({ purpose: request.purpose, system: WRITER_SYSTEM, context: request.context, task: request.task, schema: DraftSchema });
@@ -168,23 +194,28 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
   let draft = first.value;
   for (const instruction of draft.ignoredInstructions) suspicious.add(instruction.slice(0, 200));
   let checked = await review(draft);
+  const styleFound = checked.style;
   let corrected: string[] = [];
 
-  if (checked.blocking.length > 0) {
-    corrected = checked.blocking;
+  if (checked.blocking.length > 0 || checked.style.length > 0) {
+    corrected = [...checked.blocking, ...checked.style];
     const second = await model.call({
       purpose: 'rewrite',
       system: WRITER_SYSTEM,
       context: request.context,
-      task: renderRewriteTask(request.task, draft.body, checked.blocking),
+      task: renderRewriteTask(request.task, draft.body, corrected),
       schema: DraftSchema,
     });
     record('rewrite', second);
     for (const instruction of second.value.ignoredInstructions) suspicious.add(instruction.slice(0, 200));
     // Le second essai corrige : il ne fait pas disparaître un marqueur posé par le premier.
     if (lostMarkers(draft.body, second.value.body).length === 0) {
-      draft = second.value;
-      checked = await review(draft);
+      const rechecked = await review(second.value);
+      // Réécrit pour le seul style, il ne doit pas apporter un problème de fond : sinon on garde la première version.
+      if (checked.blocking.length > 0 || rechecked.blocking.length === 0) {
+        draft = second.value;
+        checked = rechecked;
+      }
     }
   }
 
@@ -197,9 +228,10 @@ export async function writePost(model: TextModel, request: WriteRequest): Promis
     summary: draft.summary.trim().slice(0, 300) || 'Sujet non résumé',
     calls,
     report: {
-      corrected: corrected.filter((p) => !remaining.includes(p)),
+      corrected: corrected.filter((p) => !remaining.includes(p) && !checked.style.includes(p)),
       remaining,
-      warnings: checked.warnings,
+      warnings: [...checked.warnings, ...checked.style],
+      styleFound,
       suspiciousInstructions: [...suspicious],
       missingInformation: draft.missingInformation,
       sourcesUsed: draft.sourcesUsed,

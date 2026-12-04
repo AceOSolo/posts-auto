@@ -66,6 +66,8 @@ export interface PostReport {
   readonly corrected: readonly string[];
   readonly remaining: readonly string[];
   readonly warnings: readonly string[];
+  /** M2 : tournures « IA » de la première version, pour mesurer le taux de réécriture de style. */
+  readonly styleFound?: readonly string[];
   readonly suspiciousInstructions: readonly string[];
   /** Visuel du post (1c) ; absent quand les visuels ne sont pas activés. */
   readonly visual?: VisualSummary;
@@ -544,6 +546,7 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
         corrected: outcome.report.corrected,
         remaining: outcome.report.remaining,
         warnings: outcome.report.warnings,
+        ...(outcome.report.styleFound.length > 0 && { styleFound: outcome.report.styleFound }),
         suspiciousInstructions: outcome.report.suspiciousInstructions,
         ...(visual !== null && { visual: visual.summary }),
       });

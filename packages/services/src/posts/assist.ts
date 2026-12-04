@@ -26,7 +26,7 @@ import {
   renderVerifyTask,
   writePost,
 } from '@posts-auto/ai';
-import { LINKEDIN_MAX_CHARACTERS, characterCount, checkPostText, hasBlockingMarkers } from '@posts-auto/core';
+import { LINKEDIN_MAX_CHARACTERS, characterCount, checkPostText, findAiTells, hasBlockingMarkers } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { z } from 'zod';
@@ -251,14 +251,15 @@ async function runHooks(db: Database, model: TextModel, userId: string, post: Ed
     .slice(0, 3)
     .filter((hook) => {
       const text = withHook(post.body, hook);
-      return characterCount(text) <= LINKEDIN_MAX_CHARACTERS && foreignLinks(text, allowedLinks).length === 0 && ruleKeys(text).every((key) => existing.has(key));
+      // M2 : une accroche qui sonne écrite par une IA n'est pas proposée.
+      return characterCount(text) <= LINKEDIN_MAX_CHARACTERS && foreignLinks(text, allowedLinks).length === 0 && ruleKeys(text).every((key) => existing.has(key)) && findAiTells(hook).length === 0;
     });
   const task = renderHooksTask(post.body);
   const reviews = await Promise.all(
     candidates.map((hook) => model.call({ purpose: 'verify', system: VERIFIER_SYSTEM, context, task: renderVerifyTask(task, withHook(post.body, hook)), schema: ReviewSchema })),
   );
   for (const review of reviews) calls.push({ purpose: 'verify', provider: review.provider, model: review.model, usage: review.usage });
-  const hooks = candidates.filter((_, index) => !reviews[index]?.value.issues.some((issue) => issue.blocking));
+  const hooks = candidates.filter((_, index) => !reviews[index]?.value.issues.some((issue) => issue.blocking && issue.kind !== 'style_ia'));
   await asSystem(db, async (trx) => {
     const run = await trx
       .insertInto('generation_runs')

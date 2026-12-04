@@ -480,3 +480,59 @@ describe('coût (GEN-11)', () => {
   });
 });
 
+
+describe('tournures « IA » (M2)', () => {
+  const TIC = GOOD.replace('Une accroche qui donne envie de lire la suite.', 'Dans un monde où tout va vite, une accroche qui donne envie de lire la suite.');
+
+  it('un tic repéré par le code déclenche la réécriture, sans marqueur', async () => {
+    const model = new FakeModel(scripted({ write: [draft(TIC), draft(GOOD)], verify: [{ issues: [] }] }));
+    const outcome = await writePost(model, request());
+    expect(outcome.body).toBe(GOOD);
+    expect(outcome.calls.map((c) => c.purpose)).toEqual(['write', 'verify', 'rewrite', 'verify']);
+    expect(model.calls[2]?.task).toMatch(/Formule toute faite, typique des textes écrits par une IA : « dans un monde où »/);
+    expect(outcome.report.corrected.join('\n')).toMatch(/dans un monde où/);
+    expect(outcome.report.styleFound).toHaveLength(1);
+    expect(outcome.report.warnings).toEqual([]);
+  });
+
+  it('un tic qui reste ne bloque pas : simple avertissement', async () => {
+    const model = new FakeModel(scripted({ write: [draft(TIC), draft(TIC)], verify: [{ issues: [] }] }));
+    const outcome = await writePost(model, request());
+    expect(outcome.body).toBe(TIC);
+    expect(outcome.report.remaining).toEqual([]);
+    expect(outcome.report.warnings.join('\n')).toMatch(/dans un monde où/);
+  });
+
+  it('une réécriture de style qui apporte un problème de fond est écartée', async () => {
+    const model = new FakeModel(scripted({ write: [draft(TIC), draft(`${GOOD} #prévention`)], verify: [{ issues: [] }] }));
+    const outcome = await writePost(model, request());
+    expect(outcome.body).toBe(TIC);
+    expect(outcome.report.remaining).toEqual([]);
+  });
+
+  it('le vérificateur : un seul avis de style ne coûte pas de réécriture et ne bloque jamais', async () => {
+    const issue = { kind: 'style_ia', excerpt: 'utile au lecteur', explanation: 'Généralité', blocking: true };
+    const model = new FakeModel(scripted({ write: [draft(GOOD)], verify: [{ issues: [issue] }] }));
+    const outcome = await writePost(model, request());
+    expect(outcome.calls.map((c) => c.purpose)).toEqual(['write', 'verify']);
+    expect(outcome.body).toBe(GOOD);
+  });
+
+  it('le vérificateur : deux avis de style déclenchent la réécriture', async () => {
+    const issues = [
+      { kind: 'style_ia', excerpt: 'utile au lecteur', explanation: 'Généralité', blocking: false },
+      { kind: 'style_ia', excerpt: 'donne envie', explanation: 'Emphase creuse', blocking: false },
+    ];
+    const model = new FakeModel(scripted({ write: [draft(GOOD), draft(GOOD)], verify: [{ issues }, { issues: [] }] }));
+    const outcome = await writePost(model, request());
+    expect(outcome.calls.map((c) => c.purpose)).toEqual(['write', 'verify', 'rewrite', 'verify']);
+    expect(model.calls[2]?.task).toMatch(/Tournure qui sonne écrite par une IA : Emphase creuse/);
+  });
+
+  it('une retouche ne reproche pas à la personne sa propre façon d’écrire', async () => {
+    const human = `${GOOD}\n\nNotre méthode — simple — marche.`;
+    const model = new FakeModel(scripted({ write: [draft(human)], verify: [{ issues: [] }] }));
+    const outcome = await writePost(model, request({ purpose: 'rework', keepMarkersOf: human }));
+    expect(outcome.calls.map((c) => c.purpose)).toEqual(['rework', 'verify']);
+  });
+});
