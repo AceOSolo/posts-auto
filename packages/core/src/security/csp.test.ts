@@ -25,6 +25,10 @@ describe('politique de sécurité du contenu', () => {
     expect(directive(policy, 'frame-ancestors')).toBe("frame-ancestors 'none'");
   });
 
+  it('les vidéos du site se lisent dans les pages (aperçu M4), pas celles d’ailleurs', () => {
+    expect(directive(contentSecurityPolicy('abc', { development: false }), 'media-src')).toBe("media-src 'self'");
+  });
+
   it('les formulaires peuvent rejoindre les connexions et le paiement', () => {
     const forms = directive(contentSecurityPolicy('abc', { development: false }), 'form-action');
     for (const host of ['https://www.linkedin.com', 'https://accounts.google.com', 'https://login.microsoftonline.com', 'https://www.canva.com', 'https://checkout.stripe.com', 'https://billing.stripe.com']) {

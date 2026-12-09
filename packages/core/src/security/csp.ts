@@ -4,6 +4,7 @@
  * - Scripts : uniquement ceux portant le nonce de la requête, que Next.js pose sur les siens.
  * - Styles en ligne autorisés : l'interface utilise l'attribut style.
  * - Images : le site, les aperçus locaux (blob, data) et les photos de profil LinkedIn.
+ * - Vidéos : celles du site seulement (aperçu d'un post vidéo).
  * - Formulaires : une action serveur peut rediriger vers la connexion LinkedIn, Google,
  *   Microsoft, Canva ou le paiement Stripe ; Chromium contrôle aussi ces redirections.
  */
@@ -25,7 +26,8 @@ export function contentSecurityPolicy(nonce: string, options: { readonly develop
     "img-src 'self' data: blob: https://*.licdn.com",
     "font-src 'self'",
     `connect-src 'self'${options.development ? ' ws: wss:' : ''}`,
-    "media-src 'none'",
+    // M4 : la vidéo d'un post se lit dans l'aperçu, depuis /media ou la page de validation.
+    "media-src 'self'",
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'none'",
