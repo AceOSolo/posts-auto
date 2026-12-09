@@ -31,6 +31,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   'sondage-retire': { tone: 'success', text: 'Sondage retiré : le post repart en texte seul.' },
   'sondage-propose': { tone: 'success', text: 'Sondage proposé par l’IA : relisez la question et les réponses, modifiez-les si besoin.' },
   'video-retiree': { tone: 'success', text: 'Vidéo retirée : le post repart en texte seul.' },
+  'assistant-retire': { tone: 'success', text: 'Accès retiré : l’assistant ne peut plus rien lire ni demander.' },
   'video-ajoutee': { tone: 'success', text: 'Vidéo ajoutée : elle part avec le post, à la place des images.' },
   video_absente: { tone: 'error', text: 'Choisissez une vidéo MP4.' },
   video_unsupported: { tone: 'error', text: 'Envoyez une vidéo MP4. Sur iPhone : Réglages › Appareil photo › Formats › « Le plus compatible ».' },

@@ -38,7 +38,7 @@ export function contentSecurityPolicy(nonce: string, options: { readonly develop
 
 /**
  * Réponses qui ne sont pas des pages : médias et aperçus (qui portent leur propre CSP stricte),
- * exports, rapport PDF, supervision. La politique des pages ne s'y applique pas.
+ * exports, rapport PDF, supervision, connecteur MCP. La politique des pages ne s'y applique pas.
  */
 const NON_PAGE_ROUTES = [
   /^\/media\//,
@@ -50,6 +50,10 @@ const NON_PAGE_ROUTES = [
   /^\/moi\/export\/?$/,
   /^\/sante(\/|$)/,
   /^\/llms\.txt$/,
+  // M17 : connecteur MCP et serveur d'autorisation, qui posent leurs propres en-têtes.
+  /^\/mcp\/?$/,
+  /^\/\.well-known\//,
+  /^\/oauth\/(token|register|authorize\/decision)\/?$/,
 ];
 
 export function isPageRoute(pathname: string): boolean {

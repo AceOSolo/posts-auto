@@ -36,10 +36,10 @@ describe('politique de sécurité du contenu', () => {
     }
   });
 
-  it.each(['/media/abc', '/valider/jeton/media/abc', '/admin/galerie/apercu', '/visuels/w/modeles/t/apercu', '/tableau/w/export', '/tableau/w/rapport', '/planning/w/export', '/abonnement/w/export', '/moi/export', '/sante', '/sante/stockage', '/llms.txt'])(
+  it.each(['/media/abc', '/valider/jeton/media/abc', '/admin/galerie/apercu', '/visuels/w/modeles/t/apercu', '/tableau/w/export', '/tableau/w/rapport', '/planning/w/export', '/abonnement/w/export', '/moi/export', '/sante', '/sante/stockage', '/llms.txt', '/mcp', '/.well-known/oauth-authorization-server', '/oauth/token', '/oauth/register', '/oauth/authorize/decision'])(
     '%s garde ses propres en-têtes',
     (pathname) => expect(isPageRoute(pathname)).toBe(false),
   );
 
-  it.each(['/', '/site', '/connexion', '/valider/jeton', '/tableau/w', '/planning/w', '/moi', '/visuels/w/modeles/t', '/santemoi'])('%s est une page', (pathname) => expect(isPageRoute(pathname)).toBe(true));
+  it.each(['/', '/site', '/connexion', '/valider/jeton', '/tableau/w', '/planning/w', '/moi', '/visuels/w/modeles/t', '/santemoi', '/oauth/authorize', '/mcpx'])('%s est une page', (pathname) => expect(isPageRoute(pathname)).toBe(true));
 });

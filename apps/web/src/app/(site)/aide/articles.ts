@@ -118,6 +118,22 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     ],
   },
   {
+    slug: 'assistant-ia',
+    title: 'Demander un post depuis Claude ou ChatGPT',
+    summary: 'Connecter votre assistant IA à Rostra, pour lui dire « prépare un post sur notre salon pour le compte de Jean-Pierre ».',
+    theme: 'Régler la rédaction',
+    steps: [
+      'Dans Claude, ouvrez Paramètres › Connecteurs, puis « Ajouter un connecteur personnalisé ». Dans un autre assistant, cherchez l’ajout d’un connecteur MCP.',
+      'Saisissez l’adresse https://rostra.pro/mcp.',
+      'L’assistant ouvre Rostra : connectez-vous, choisissez l’espace, puis « Autoriser ».',
+    ],
+    paragraphs: [
+      'L’assistant agit en votre nom, avec vos droits dans l’espace choisi. Il lit les comptes LinkedIn et les posts, demande des posts et propose des idées.',
+      'Un post demandé par l’assistant suit le chemin habituel : Rostra le rédige dans l’heure, puis son titulaire le valide. L’assistant ne valide, ne modifie et ne publie jamais un post.',
+      'Pour retirer l’accès : Mon compte › Assistants IA connectés, puis « Retirer l’accès ».',
+    ],
+  },
+  {
     slug: 'notifications-sur-le-telephone',
     title: 'Recevoir les notifications sur son téléphone',
     summary: 'Être prévenu d’un post à valider, sans attendre l’e-mail.',

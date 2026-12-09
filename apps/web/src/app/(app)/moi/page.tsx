@@ -1,4 +1,4 @@
-import { ACCOUNT_DELETION_GRACE_DAYS, PASSWORD_MIN_LENGTH, accountDeletionStatus, mfaStatus, myIdentity, passwordStatus, revokeAllSessions } from '@posts-auto/services';
+import { ACCOUNT_DELETION_GRACE_DAYS, PASSWORD_MIN_LENGTH, accountDeletionStatus, listConnectedAssistants, mfaStatus, myIdentity, passwordStatus, revokeAllSessions } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -6,7 +6,7 @@ import { Flash } from '../../../components/flash.tsx';
 import { PageHeader } from '../../../components/page-header.tsx';
 import { database } from '../../../server/context.ts';
 import { clearSessionCookie, requireUserId } from '../../../server/session.ts';
-import { cancelDeletionAction, removePasswordAction, requestDeletionAction, requestEmailChangeAction, setPasswordAction, updateNameAction } from './actions.ts';
+import { cancelDeletionAction, removePasswordAction, requestDeletionAction, requestEmailChangeAction, revokeAssistantAction, setPasswordAction, updateNameAction } from './actions.ts';
 import styles from './moi.module.css';
 
 export const metadata: Metadata = { title: 'Mon compte' };
@@ -28,11 +28,12 @@ export default async function MePage({ searchParams }: { searchParams: Promise<R
   const userId = await requireUserId({ mfaOverdueAllowed: true });
   const { message } = await searchParams;
   const now = new Date();
-  const [mfa, identity, deletion, password] = await Promise.all([
+  const [mfa, identity, deletion, password, assistants] = await Promise.all([
     mfaStatus(database(), userId, now),
     myIdentity(database(), userId, now),
     accountDeletionStatus(database(), userId),
     passwordStatus(database(), userId),
+    listConnectedAssistants(database(), userId, now),
   ]);
   return (
     <>
@@ -110,6 +111,26 @@ export default async function MePage({ searchParams }: { searchParams: Promise<R
             <button type="submit">Déconnecter tous mes appareils</button>
           </form>
         </li>
+        {/* M17 : n'apparaît que pour qui a connecté un assistant (Claude, ChatGPT…). */}
+        {assistants.length > 0 && (
+          <li className={styles.row} id="assistants">
+            <div className={styles.text}>
+              <h2>Assistants IA connectés</h2>
+              <p>Ils lisent vos comptes et vos posts, et demandent des posts en votre nom. Ils ne valident ni ne publient jamais rien.</p>
+              <ul className="stack">
+                {assistants.map((assistant) => (
+                  <li key={assistant.id}>
+                    <strong>{assistant.name}</strong>, espace {assistant.workspaceName} : connecté le {longDate.format(assistant.createdAt)}
+                    {assistant.lastUsedAt !== null ? `, utilisé le ${longDate.format(assistant.lastUsedAt)}` : ''}.
+                    <form action={revokeAssistantAction.bind(null, assistant.id)}>
+                      <button type="submit">Retirer l’accès</button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </li>
+        )}
         <li className={styles.row}>
           <div className={styles.text}>
             <h2>Mes données</h2>

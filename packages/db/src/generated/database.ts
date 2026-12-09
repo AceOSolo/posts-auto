@@ -386,6 +386,41 @@ export interface LoginTokens {
   used_at: Timestamp | null;
 }
 
+export interface McpClients {
+  auth_method: string;
+  created_at: Generated<Timestamp>;
+  id: string;
+  name: string;
+  redirect_uris: string[];
+  secret_hash: string | null;
+}
+
+export interface McpCodes {
+  client_id: string;
+  code_challenge: string;
+  code_hash: string;
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  redirect_uri: string;
+  used_at: Timestamp | null;
+  user_id: string;
+  workspace_id: string;
+}
+
+export interface McpGrants {
+  access_expires_at: Timestamp;
+  access_hash: string;
+  client_id: string;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  last_used_at: Timestamp | null;
+  refresh_expires_at: Timestamp;
+  refresh_hash: string;
+  revoked_at: Timestamp | null;
+  user_id: string;
+  workspace_id: string;
+}
+
 export interface MediaAssets {
   ai_generated: Generated<boolean>;
   bytes: number | null;
@@ -1135,6 +1170,9 @@ export interface DB {
   inbound_emails: InboundEmails;
   learned_preferences: LearnedPreferences;
   login_tokens: LoginTokens;
+  mcp_clients: McpClients;
+  mcp_codes: McpCodes;
+  mcp_grants: McpGrants;
   media_assets: MediaAssets;
   monthly_insights: MonthlyInsights;
   monthly_reports_sent: MonthlyReportsSent;

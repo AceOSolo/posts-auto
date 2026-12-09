@@ -9,7 +9,7 @@ import { FakeModel } from '@posts-auto/ai';
 import { DEFAULT_DATABASE_URL, asSystem, createDatabase } from '@posts-auto/db';
 import { FakeImageGenerator } from '@posts-auto/visuals';
 import { FileMediaStore, runGenerationTick, runVisualTick } from '@posts-auto/worker';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { confirmSignup, consumeLoginLink, createApiKey, createApprovalLink, readZip, requestLoginLink, requestSignup, totpCode } from '@posts-auto/services';
@@ -222,6 +222,37 @@ try {
   const requestPayload = JSON.stringify({ reference: `demande-${reference}`, texte: 'Demande reprise, déjà traitée', comptes: [jpAccount?.id], demandeur_nom: 'Ancien outil', statut: 'traitee' });
   check('API : demande reprise avec son historique', (await api('/demandes', migrator.key, { method: 'POST', body: requestPayload })).status === 201);
   check('API : une clé sans le droit de reprise est refusée → 403', (await api('/idees', writer.key, { method: 'POST', body: ideaPayload })).status === 403);
+
+  // M17 : connecteur MCP, de la découverte à l'appel d'un outil, comme le ferait Claude.
+  const mcpAnon = await fetch(`${BASE}/mcp`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' });
+  check('MCP : sans jeton → 401 avec les métadonnées OAuth', mcpAnon.status === 401 && (mcpAnon.headers.get('www-authenticate') ?? '').includes('/.well-known/oauth-protected-resource/mcp'));
+  const oauthMeta = (await (await fetch(`${BASE}/.well-known/oauth-authorization-server`)).json()) as { registration_endpoint: string; code_challenge_methods_supported: string[] };
+  check('MCP : métadonnées du serveur d’autorisation (PKCE S256)', oauthMeta.registration_endpoint === `${BASE}/oauth/register` && oauthMeta.code_challenge_methods_supported.includes('S256'));
+  const mcpRedirect = 'http://127.0.0.1:9/callback';
+  const mcpClient = (await (await fetch(`${BASE}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ client_name: 'Test de fumée', redirect_uris: [mcpRedirect] }) })).json()) as { client_id: string };
+  const mcpVerifier = 'smoke-verifier-'.padEnd(60, 'x');
+  const mcpChallenge = createHash('sha256').update(mcpVerifier).digest('base64url');
+  const authorizeQuery = new URLSearchParams({ response_type: 'code', client_id: mcpClient.client_id, redirect_uri: mcpRedirect, state: 'fumee', code_challenge: mcpChallenge, code_challenge_method: 'S256' });
+  const authorizeHtml = await (await get(`/oauth/authorize?${authorizeQuery}`, jp)).text();
+  check('MCP : page d’autorisation pour JP', authorizeHtml.includes('Connecter Test de fumée') && authorizeHtml.includes('jamais valider'));
+  const decisionFields = new URLSearchParams();
+  for (const input of authorizeHtml.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)) decisionFields.append(decodeEntities(input[1] ?? ''), decodeEntities(input[2] ?? ''));
+  if (!decisionFields.has('espace')) decisionFields.append('espace', /<option value="([^"]+)"/.exec(authorizeHtml)?.[1] ?? '');
+  decisionFields.append('decision', 'autoriser');
+  const forgedDecision = await fetch(`${BASE}/oauth/authorize/decision`, { method: 'POST', body: decisionFields, headers: { cookie: `session=${jp}; __Host-session=${jp}`, origin: 'https://pirate.example' } });
+  check('MCP : autorisation envoyée depuis un autre site refusée', forgedDecision.status === 403);
+  const decisionHtml = await (await fetch(`${BASE}/oauth/authorize/decision`, { method: 'POST', body: decisionFields, headers: { cookie: `session=${jp}; __Host-session=${jp}`, origin: BASE } })).text();
+  const mcpCode = /[?&]code=([^&"]+)/.exec(decodeEntities(decisionHtml))?.[1];
+  check('MCP : retour vers l’assistant avec le code et l’état', mcpCode !== undefined && decodeEntities(decisionHtml).includes('state=fumee'));
+  const mcpTokens = (await (
+    await fetch(`${BASE}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'authorization_code', code: decodeURIComponent(mcpCode ?? ''), redirect_uri: mcpRedirect, client_id: mcpClient.client_id, code_verifier: mcpVerifier }) })
+  ).json()) as { access_token?: string };
+  const mcpCall = async (method: string, params: unknown) =>
+    (await (await fetch(`${BASE}/mcp`, { method: 'POST', headers: { authorization: `Bearer ${mcpTokens.access_token}`, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method, params }) })).json()) as { result?: { tools?: { name: string }[]; content?: { text: string }[] } };
+  const mcpTools = await mcpCall('tools/list', {});
+  check('MCP : jeton obtenu, cinq outils, aucun pour publier', mcpTools.result?.tools?.length === 5 && !mcpTools.result.tools.some((t) => t.name.includes('publi')));
+  const mcpAccounts = await mcpCall('tools/call', { name: 'lister_comptes', arguments: {} });
+  check('MCP : lister_comptes avec les droits de JP', (mcpAccounts.result?.content?.[0]?.text ?? '').includes('Jean-Pierre Martin'));
 
   // Connexion d'un profil LinkedIn (LNK-01, LNK-09), avec le serveur en mode simulé (LINKEDIN_MODE=fake).
   const consentPage = await (await get(`/comptes/${workspaceId}/connecter`, claire)).text();

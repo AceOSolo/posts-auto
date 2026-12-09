@@ -100,3 +100,6 @@ export * from './site/legal.ts';
 export * from './site/site.ts';
 export * from './site/express-sample.ts';
 export * from './ops/health.ts';
+export * from './mcp/oauth.ts';
+export * from './mcp/server.ts';
+export * from './mcp/tools.ts';

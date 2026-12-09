@@ -1,6 +1,6 @@
 'use server';
 
-import { RefusedError, cancelAccountDeletion, emailChangeMail, passwordChangedMail, removePassword, requestAccountDeletion, requestEmailChange, setPassword, updateMyName } from '@posts-auto/services';
+import { RefusedError, cancelAccountDeletion, emailChangeMail, passwordChangedMail, removePassword, requestAccountDeletion, requestEmailChange, revokeConnectedAssistant, setPassword, updateMyName } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { appUrl, database, mailer } from '../../../server/context.ts';
@@ -43,6 +43,14 @@ export async function requestDeletionAction(form: FormData): Promise<void> {
   await run(async (userId, now) => {
     await requestAccountDeletion(database(), userId, String(form.get('confirmation') ?? ''), now);
     return 'suppression-compte-programmee';
+  });
+}
+
+/** M17 : l'assistant perd l'accès aussitôt ; ses jetons ne servent plus. */
+export async function revokeAssistantAction(grantId: string): Promise<void> {
+  await run(async (userId, now) => {
+    await revokeConnectedAssistant(database(), userId, grantId, now);
+    return 'assistant-retire';
   });
 }
 

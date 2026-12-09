@@ -13,7 +13,7 @@
  * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialNudges, dueTrialReminders, qualifyReferrals, dueUsageAlerts, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialNudges, dueTrialReminders, qualifyReferrals, dueUsageAlerts, purgeMcpAuthorizations, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
