@@ -59,6 +59,9 @@ export interface Allowance {
 
 const quota = (used: number, limit: number | null): Quota => ({ used, limit, remaining: limit === null ? null : Math.max(0, limit - used) });
 const EDITOR_SUSPENDED = 'Service suspendu par l’éditeur : la rédaction et la publication sont arrêtées, vos données sont conservées. Contactez le support.';
+/** M13 : abonnement en pause, à la demande du client. */
+const PAUSED = (until: Date) =>
+  `Abonnement en pause jusqu’au ${new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeZone: 'Europe/Paris' }).format(until)} : ni rédaction ni publication, rien n’est facturé, vos données sont conservées. Il reprend seul à cette date.`;
 const SUSPENDED = 'Abonnement impayé : la rédaction et la publication sont suspendues jusqu’au règlement. Les données sont conservées 90 jours après la suspension.';
 const CANCELED_UNPAID = 'Abonnement résilié pour impayé : la rédaction et la publication sont suspendues. Les données sont conservées 90 jours après la suspension.';
 const CANCELED = 'Abonnement résilié : la rédaction est arrêtée ; les posts déjà validés partent toujours.';
@@ -69,6 +72,11 @@ const QUOTA_PACKS = 'Quota de posts du mois atteint : achetez un pack pour conti
 const QUOTA_SUSPEND = 'Quota de posts du mois atteint : la rédaction reprendra au début du mois de quota suivant.';
 const OVER_WORKSPACE_LIMIT = (max: number) =>
   `Votre formule permet ${max} espace${max > 1 ? 's' : ''} : la rédaction est arrêtée dans celui-ci. Passez à la formule Agence pour la reprendre ; les posts déjà validés partent toujours.`;
+
+/** M13 : l'abonnement est-il en pause à cette date ? */
+export function isPaused(sub: { readonly paused_until: Date | null }, now: Date): boolean {
+  return sub.paused_until !== null && sub.paused_until.getTime() > now.getTime();
+}
 
 /** FAC-06 : l'abonnement est-il suspendu pour impayé à cette date ? */
 export function isUnpaidSuspended(sub: { readonly status: string; readonly past_due_since: Date | null }, now: Date): boolean {
@@ -83,8 +91,8 @@ export function isUnpaidSuspended(sub: { readonly status: string; readonly past_
 export async function isPublicationBlockedByPayment(trx: Tx, orgId: string, now: Date): Promise<boolean> {
   const org = await trx.selectFrom('organizations').select('status').where('id', '=', orgId).executeTakeFirstOrThrow();
   if (org.status !== 'active' && org.status !== 'past_due') return true;
-  const sub = await trx.selectFrom('subscriptions').select(['status', 'past_due_since']).where('org_id', '=', orgId).executeTakeFirst();
-  return sub !== undefined && isUnpaidSuspended(sub, now);
+  const sub = await trx.selectFrom('subscriptions').select(['status', 'past_due_since', 'paused_until']).where('org_id', '=', orgId).executeTakeFirst();
+  return sub !== undefined && (isUnpaidSuspended(sub, now) || isPaused(sub, now));
 }
 
 /** FAC-06, côté tâches de fond : même règle que `isUnpaidSuspended`, dans la requête. */
@@ -101,7 +109,7 @@ export function workspaceNotBlockedByPayment(column: string, now: Date) {
         bs.org_id is null
         or bs.status = 'incomplete'
         or (bs.status = 'canceled' and bs.past_due_since is null)
-        or (bs.status in ('active', 'past_due') and (bs.past_due_since is null or bs.past_due_since > ${limit}))
+        or (bs.status in ('active', 'past_due') and (bs.past_due_since is null or bs.past_due_since > ${limit}) and (bs.paused_until is null or bs.paused_until <= ${now}))
       )
   )`;
 }
@@ -316,6 +324,10 @@ async function readAllowance(trx: Tx, workspaceId: string, now: Date): Promise<O
         reason: SUSPENDED,
         limitReason: SUSPENDED,
       };
+    }
+    if (isPaused(sub, now)) {
+      const reason = PAUSED(sub.paused_until as Date);
+      return { ...base, mode: 'suspended', periodStart, periodEnd, posts: quota(0, 0), images: quota(0, 0), imagePacks: 0, canPublish: false, reason, limitReason: reason };
     }
     const plan = await trx.selectFrom('plans').select(['posts_per_account', 'images_per_account', 'max_workspaces']).where('key', '=', sub.plan_key).executeTakeFirstOrThrow();
     // Formule changée pour une formule à moins d'espaces : les plus anciens restent actifs.

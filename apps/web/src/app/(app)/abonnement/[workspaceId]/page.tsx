@@ -6,7 +6,7 @@ import { Flash } from '../../../../components/flash.tsx';
 import { PageHeader } from '../../../../components/page-header.tsx';
 import { appUrl, billing, billingSimulated, database } from '../../../../server/context.ts';
 import { requireUserId } from '../../../../server/session.ts';
-import { overageAction, packAction, portalAction, requestContactAction, subscribeAction } from '../actions.ts';
+import { overageAction, packAction, portalAction, requestContactAction, resumeAction, subscribeAction } from '../actions.ts';
 
 export const metadata: Metadata = { title: 'Abonnement' };
 export const dynamic = 'force-dynamic';
@@ -144,6 +144,11 @@ export default async function SubscriptionPage({
               {sub.cancelAtPeriodEnd ? 'Résiliation programmée : l’abonnement s’arrête le ' : 'Prochaine échéance : '}
               {day.format(sub.periodEnd)}
             </li>
+            {sub.pausedUntil !== null && (
+              <li>
+                <strong>En pause jusqu’au {day.format(sub.pausedUntil)}</strong> : ni rédaction ni publication, rien n’est facturé. L’abonnement reprend seul à cette date.
+              </li>
+            )}
             {sub.pastDueSince !== null && (
               <li>
                 Paiement en échec depuis le {day.format(sub.pastDueSince)} :{' '}
@@ -155,6 +160,11 @@ export default async function SubscriptionPage({
           {overview.canManage && paymentReady && (
             <form action={portalAction.bind(null, workspaceId)}>
               <button type="submit">Moyen de paiement et factures</button>
+            </form>
+          )}
+          {overview.canManage && sub.pausedUntil !== null && paymentReady && (
+            <form action={resumeAction.bind(null, workspaceId)}>
+              <button type="submit" className="primary">Reprendre maintenant</button>
             </form>
           )}
           {/* M13 : le motif d'abord, une proposition adaptée, puis le portail. */}

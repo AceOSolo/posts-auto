@@ -8,7 +8,7 @@ import { PageHeader } from '../../../../../components/page-header.tsx';
 import { SubmitButton } from '../../../../../components/submit-button.tsx';
 import { billing, database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
-import { cancelReasonAction, portalAction, requestContactAction } from '../../actions.ts';
+import { cancelReasonAction, pauseAction, portalAction, requestContactAction } from '../../actions.ts';
 
 export const metadata: Metadata = { title: 'Résilier l’abonnement' };
 export const dynamic = 'force-dynamic';
@@ -130,6 +130,21 @@ export default async function CancelPage({
               <form action={requestContactAction.bind(null, workspaceId)}>
                 <button type="submit">Être rappelé par l’équipe Rostra</button>
               </form>
+            )}
+            {/* M13 : une pause plutôt qu'une résiliation, quand le besoin n'est que passager. */}
+            {(reason === 'trop_cher' || reason === 'plus_le_temps' || reason === 'arret_activite' || reason === 'autre') && billing() !== null && (
+              <form action={pauseAction.bind(null, workspaceId)} className="inline-fields">
+                <label htmlFor="mois">Mettre l’abonnement en pause</label>
+                <select id="mois" name="mois" defaultValue="1">
+                  <option value="1">1 mois</option>
+                  <option value="2">2 mois</option>
+                  <option value="3">3 mois</option>
+                </select>
+                <SubmitButton>Mettre en pause</SubmitButton>
+              </form>
+            )}
+            {(reason === 'trop_cher' || reason === 'plus_le_temps' || reason === 'arret_activite' || reason === 'autre') && (
+              <p className="hint">Pendant la pause : ni rédaction ni publication, rien n’est facturé, vos réglages et votre historique sont gardés. L’abonnement reprend seul à la date prévue.</p>
             )}
             <p>
               <Link href={back} className="button primary">

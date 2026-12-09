@@ -338,6 +338,12 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   'pack-paye': { tone: 'success', text: 'Pack ajouté : le quota de la période est augmenté.' },
   'depassement-enregistre': { tone: 'success', text: 'Choix enregistré pour le dépassement du quota.' },
   'portail-retour': { tone: 'success', text: 'Retour du portail de facturation.' },
+  // M13 : pause de l'abonnement.
+  'abonnement-en-pause': { tone: 'success', text: 'Abonnement en pause : rien n’est facturé d’ici la reprise, qui se fera seule à la date indiquée.' },
+  'abonnement-repris': { tone: 'success', text: 'Abonnement repris : la rédaction et la publication reprennent.' },
+  pause_duree: { tone: 'error', text: 'Choisissez une pause d’un, deux ou trois mois.' },
+  pause_resiliation: { tone: 'error', text: 'Annulez d’abord la résiliation programmée, puis mettez l’abonnement en pause.' },
+  pas_en_pause: { tone: 'error', text: 'L’abonnement n’est pas en pause.' },
   'paiement-non-configure': { tone: 'error', text: 'Le paiement n’est pas encore configuré sur ce serveur.' },
   'paiement-indisponible': { tone: 'error', text: 'Le service de paiement ne répond pas. Réessayez dans quelques minutes.' },
   formule_indisponible: { tone: 'error', text: 'Cette formule n’est pas encore proposée à la souscription.' },

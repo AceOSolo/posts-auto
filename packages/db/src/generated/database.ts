@@ -891,6 +891,7 @@ export interface Subscriptions {
   overage_policy: Generated<string>;
   paid_quantity: number | null;
   past_due_since: Timestamp | null;
+  paused_until: Timestamp | null;
   plan_key: string;
   quantity: Generated<number>;
   reminders_sent: Generated<string[]>;

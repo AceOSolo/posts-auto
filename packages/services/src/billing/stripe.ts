@@ -37,6 +37,8 @@ export interface BillingProvider {
   openSubscriptions(customerId: string): Promise<readonly ProviderSubscription[]>;
   /** Annule tout de suite, sans facture de solde. Sans effet sur un abonnement déjà terminé ou inconnu. */
   cancelSubscription(subscriptionId: string): Promise<void>;
+  /** M13 : suspend le prélèvement jusqu'à `resumesAt` (aucune facture entre-temps) ; null le reprend tout de suite. */
+  pauseSubscription?(input: { readonly subscriptionId: string; readonly resumesAt: Date | null }): Promise<void>;
 }
 
 /** Abonnement vu chez le fournisseur. */
@@ -200,6 +202,13 @@ export class StripeBilling implements BillingProvider {
     if (current['status'] === 'canceled' || current['status'] === 'incomplete_expired') return;
     await this.#call('DELETE', path);
   }
+
+  async pauseSubscription(input: { subscriptionId: string; resumesAt: Date | null }): Promise<void> {
+    // « void » : aucune facture pendant la pause ; Stripe reprend seul à resumes_at.
+    await this.#call('POST', `/v1/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
+      pause_collection: input.resumesAt === null ? '' : { behavior: 'void', resumes_at: Math.floor(input.resumesAt.getTime() / 1000) },
+    });
+  }
 }
 
 /**
@@ -336,6 +345,12 @@ export class FakeBilling implements BillingProvider {
 
   async updateQuantity(input: { subscriptionId: string; quantity: number }): Promise<void> {
     this.quantities.set(input.subscriptionId, input.quantity);
+  }
+
+  readonly pauses = new Map<string, Date | null>();
+
+  async pauseSubscription(input: { subscriptionId: string; resumesAt: Date | null }): Promise<void> {
+    this.pauses.set(input.subscriptionId, input.resumesAt);
   }
 
   async openSubscriptions(customerId: string): Promise<readonly ProviderSubscription[]> {

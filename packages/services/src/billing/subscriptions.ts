@@ -60,6 +60,8 @@ export interface BillingOverview {
     readonly cancelAtPeriodEnd: boolean;
     readonly overagePolicy: 'suspend' | 'packs';
     readonly pastDueSince: Date | null;
+    /** M13 : en pause jusqu'à cette date (null : pas de pause en cours). */
+    readonly pausedUntil: Date | null;
   } | null;
   readonly plans: readonly PlanOffer[];
   readonly packs: readonly { readonly key: string; readonly name: string; readonly available: boolean; readonly priceCents: number | null }[];
@@ -227,6 +229,7 @@ export async function billingOverview(db: Database, userId: string, workspaceId:
               cancelAtPeriodEnd: sub.cancel_at_period_end,
               overagePolicy: sub.overage_policy as 'suspend' | 'packs',
               pastDueSince: sub.past_due_since,
+              pausedUntil: sub.paused_until !== null && sub.paused_until > now ? sub.paused_until : null,
             },
       plans: (managedByAgency ? [] : plans).map((p) => ({
         key: p.key,
@@ -654,4 +657,47 @@ export async function cancellationReasonCounts(db: Database, since: Date): Promi
     byReason.set(row.reason, entry);
   }
   return [...byReason.entries()].map(([reason, e]) => ({ reason, ...e })).sort((a, b) => b.count - a.count);
+}
+
+// --- M13 : pause de 1 à 3 mois au lieu d'une résiliation (docs/cadrage/02-ce-qui-manque.md) ---
+
+export const PAUSE_MONTHS = [1, 2, 3] as const;
+
+/** Même jour, `months` mois plus tard (fin de mois ramenée au dernier jour). */
+export function addMonths(date: Date, months: number): Date {
+  const result = new Date(date.getTime());
+  const day = result.getUTCDate();
+  result.setUTCDate(1);
+  result.setUTCMonth(result.getUTCMonth() + months);
+  const last = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
+  result.setUTCDate(Math.min(day, last));
+  return result;
+}
+
+/**
+ * Pause : le prélèvement est suspendu chez Stripe jusqu'à la date de reprise ; ni rédaction ni
+ * publication entre-temps, les données sont gardées, la reprise est automatique.
+ */
+export async function pauseSubscription(db: Database, provider: BillingProvider, userId: string, workspaceId: string, months: number, now: Date): Promise<Date> {
+  if (!(PAUSE_MONTHS as readonly number[]).includes(months)) throw new RefusedError('pause_duree', 'Choisissez une pause d’un, deux ou trois mois.');
+  const orgId = await requireOwner(db, userId, workspaceId);
+  const sub = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select(['status', 'stripe_subscription_id', 'paused_until', 'cancel_at_period_end']).where('org_id', '=', orgId).executeTakeFirst());
+  if (sub === undefined || sub.status !== 'active' || sub.stripe_subscription_id === null) throw new RefusedError('pas_abonne', 'La pause s’applique à un abonnement en cours, à jour de paiement.');
+  if (sub.cancel_at_period_end) throw new RefusedError('pause_resiliation', 'Annulez d’abord la résiliation programmée.');
+  if (provider.pauseSubscription === undefined) throw new RefusedError('paiement-indisponible', 'La pause n’est pas disponible pour le moment.');
+  const until = addMonths(now, months);
+  await provider.pauseSubscription({ subscriptionId: sub.stripe_subscription_id, resumesAt: until });
+  await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ paused_until: until, updated_at: now }).where('org_id', '=', orgId).execute());
+  await asUser(db, userId, (trx) => audit(trx, { workspaceId, actorUserId: userId, action: 'abonnement.pause', entity: 'organization', entityId: orgId, details: { months, until: until.toISOString() }, at: now }));
+  return until;
+}
+
+/** Reprise avant la date prévue. */
+export async function resumeSubscription(db: Database, provider: BillingProvider, userId: string, workspaceId: string, now: Date): Promise<void> {
+  const orgId = await requireOwner(db, userId, workspaceId);
+  const sub = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select(['stripe_subscription_id', 'paused_until']).where('org_id', '=', orgId).executeTakeFirst());
+  if (sub === undefined || sub.paused_until === null || sub.paused_until <= now) throw new RefusedError('pas_en_pause', 'L’abonnement n’est pas en pause.');
+  if (sub.stripe_subscription_id !== null && provider.pauseSubscription !== undefined) await provider.pauseSubscription({ subscriptionId: sub.stripe_subscription_id, resumesAt: null });
+  await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ paused_until: null, updated_at: now }).where('org_id', '=', orgId).execute());
+  await asUser(db, userId, (trx) => audit(trx, { workspaceId, actorUserId: userId, action: 'abonnement.reprise', entity: 'organization', entityId: orgId, details: {}, at: now }));
 }

@@ -11,6 +11,8 @@ import {
   buyQuotaPack,
   completeSimulatedCheckout,
   openBillingPortal,
+  pauseSubscription,
+  resumeSubscription,
   recordCancellationReason,
   requestOfferContact,
   setOveragePolicy,
@@ -74,6 +76,22 @@ export async function cancelReasonAction(workspaceId: string, form: FormData): P
   await run(workspaceId, async (userId, now) => {
     const reason = await recordCancellationReason(database(), userId, workspaceId, String(form.get('motif') ?? ''), String(form.get('precision') ?? ''), now);
     return `/abonnement/${workspaceId}/resilier?motif=${reason}`;
+  });
+}
+
+/** M13 : pause de 1 à 3 mois, proposée avant la résiliation. */
+export async function pauseAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    await pauseSubscription(database(), provider(), userId, workspaceId, Number(form.get('mois')), now);
+    return `/abonnement/${workspaceId}?message=abonnement-en-pause`;
+  });
+}
+
+/** M13 : reprise avant la date prévue. */
+export async function resumeAction(workspaceId: string): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    await resumeSubscription(database(), provider(), userId, workspaceId, now);
+    return `/abonnement/${workspaceId}?message=abonnement-repris`;
   });
 }
 
