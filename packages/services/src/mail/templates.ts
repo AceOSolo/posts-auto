@@ -446,6 +446,8 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
           '———',
           ...str(payload['body']).split(/\n{2,}/),
           '———',
+          ...(payload['video'] === true ? ['La vidéo du post est trop lourde pour un e-mail : téléchargez-la depuis la page du post (bouton ci-dessous), puis ajoutez-la au post sur LinkedIn.', '———'] : []),
+          ...pollLines(payload['poll']),
           ...(comment === '' ? [] : ['Ajoutez ensuite ce premier commentaire sous le post :', ...comment.split(/\n{2,}/), '———']),
           'Une fois publié, vous pouvez ajouter le lien du post LinkedIn sur sa page, pour le suivi.',
         ],
@@ -706,4 +708,19 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
     default:
       return null; // ex. « post_publie » : notification dans l'application seulement
   }
+}
+
+const POLL_DURATION_LABELS: Record<string, string> = { ONE_DAY: '1 jour', THREE_DAYS: '3 jours', SEVEN_DAYS: '1 semaine', FOURTEEN_DAYS: '2 semaines' };
+
+/** M4 : le sondage à recréer sur LinkedIn (« Créer un sondage » dans le post). */
+function pollLines(value: unknown): string[] {
+  if (value === null || typeof value !== 'object') return [];
+  const poll = value as { question?: unknown; options?: unknown; duration?: unknown };
+  if (typeof poll.question !== 'string' || !Array.isArray(poll.options)) return [];
+  return [
+    `Ajoutez ce sondage au post (« Créer un sondage » sur LinkedIn), durée ${POLL_DURATION_LABELS[String(poll.duration)] ?? '1 semaine'} :`,
+    `Question : ${poll.question}`,
+    ...poll.options.map((option, index) => `Réponse ${index + 1} : ${String(option)}`),
+    '———',
+  ];
 }

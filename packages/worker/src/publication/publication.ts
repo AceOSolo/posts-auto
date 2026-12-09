@@ -35,8 +35,10 @@ import {
   type LinkedInPublisher,
   type PublishImage,
   LinkedInError,
+  FORMAT_NEEDS_API_CODE,
   MEDIA_MISSING_CODE,
   MEDIA_UNAVAILABLE_CODE,
+  type PublishPoll,
   RESHARE_NEEDS_API_CODE,
   RESHARE_PARENT_MISSING_CODE,
   afterRateLimitReset,
@@ -46,7 +48,7 @@ import {
 } from '@posts-auto/linkedin';
 import { createHmac, randomUUID } from 'node:crypto';
 import { type MediaStore, MediaNotFoundError } from '../media/media-store.ts';
-import { enqueueTeamChat, sendBackToValidation, sendFailedPostBackToValidation, validationStaleSql, visualNeedsReviewSql, visualRequestOpenSql, workspaceBlocks, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
+import { enqueueTeamChat, pollOf, sendBackToValidation, sendFailedPostBackToValidation, validationStaleSql, visualNeedsReviewSql, visualRequestOpenSql, workspaceBlocks, workspaceNotBlockedByPayment, workspaceNotSuspended } from '@posts-auto/services';
 import { alertRecipients, decidersOrManagers, manualPublisher, notify } from '../notifications/recipients.ts';
 import { describeSlot } from '../scheduling/reschedule-job.ts';
 import type { TokenCipher } from '../secrets/token-cipher.ts';
@@ -485,7 +487,14 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
   // Chaque départ a son identifiant : l'e-mail d'un départ annulé ne servira jamais au suivant.
   const sendId = randomUUID();
   await trx.updateTable('posts').set({ manual_send_id: sendId }).where('id', '=', post.id).execute();
-  const images = await trx.selectFrom('post_media').select('asset_id').where('post_id', '=', post.id).execute();
+  const media = await trx
+    .selectFrom('post_media as pm')
+    .innerJoin('media_assets as m', 'm.id', 'pm.asset_id')
+    .select(['pm.asset_id', 'm.mime'])
+    .where('pm.post_id', '=', post.id)
+    .execute();
+  const images = media.filter((item) => item.mime !== 'video/mp4');
+  const { poll } = await trx.selectFrom('posts').select('poll').where('id', '=', post.id).executeTakeFirstOrThrow();
   const { publisherId, publisherName, informed } = await manualPublisher(trx, post.workspace_id, post.account_id);
   const accountName = post.display_name ?? 'votre compte LinkedIn';
   // Q1-02 : un ordre précédent est peut-être arrivé : celui-ci le dit, pour une seule publication.
@@ -505,6 +514,9 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
         body: post.body ?? '',
         firstComment: post.first_comment,
         images: images.length,
+        // M4 : la vidéo est trop lourde pour un e-mail ; le sondage se recrée sur LinkedIn.
+        ...(images.length < media.length && { video: true }),
+        ...(pollOf(poll) !== null && { poll: pollOf(poll) }),
         soleRecipient: informed.length > 0,
         ...(earlier !== undefined && { resend: true }),
       },
@@ -970,6 +982,8 @@ interface ClaimedAttempt {
   /** Le premier commentaire validé, lu sous le verrou de la tentative. */
   readonly firstComment: string | null;
   readonly media: readonly { storage_key: string; mime: string; alt_text: string | null }[];
+  /** M4 : sondage du post. */
+  readonly poll: PublishPoll | null;
   /** M10 : relais d'un post de la page. `missing` : ce post n'est pas (ou plus) en ligne. */
   readonly reshare: { readonly urn: string } | { readonly missing: true } | null;
 }
@@ -998,6 +1012,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
         visualRequestOpenSql.as('visual_request_open'),
         'a.publish_mode as account_mode',
         'p.reshare_of_post_id',
+        'p.poll',
         'a.display_name as account_display_name',
         'a.holder_user_id',
         'cv.body as current_body',
@@ -1091,6 +1106,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
       firstComment: post.first_comment,
       media,
       reshare,
+      poll: pollOf(post.poll),
     };
   });
 }
@@ -1125,7 +1141,11 @@ async function processNextAttempt(deps: PublicationDeps, clock: () => Date, repo
 
   let outcome: { ok: true; postUrn: string | null; url: string | null } | { ok: false; error: LinkedInError };
   const prepared = claimed.webhook === null ? await prepare(deps, claimed) : await prepareWebhook(deps, claimed);
-  if (claimed.reshare !== null && ('missing' in claimed.reshare || claimed.webhook !== null)) {
+  const exclusive = claimed.poll !== null || claimed.media.some((item) => item.mime === 'video/mp4');
+  if (claimed.webhook !== null && exclusive) {
+    // M4 : un scénario Make reçoit du texte et des images ; vidéo et sondage passent par l'API.
+    outcome = { ok: false, error: localFailure('Vidéo ou sondage impossible par un webhook', false, 'invalid', FORMAT_NEEDS_API_CODE) };
+  } else if (claimed.reshare !== null && ('missing' in claimed.reshare || claimed.webhook !== null)) {
     // M10 : un relais part seulement par l'API, et seulement si le post de la page est en ligne.
     outcome = {
       ok: false,
@@ -1146,6 +1166,8 @@ async function processNextAttempt(deps: PublicationDeps, clock: () => Date, repo
         images: prepared.images,
         ...('document' in prepared && prepared.document !== undefined && { document: prepared.document as { bytes: Uint8Array; title: string } }),
         ...(claimed.reshare !== null && 'urn' in claimed.reshare && { reshareOf: claimed.reshare.urn }),
+        ...('video' in prepared && prepared.video !== undefined && { video: prepared.video as { bytes: Uint8Array; title?: string } }),
+        ...(claimed.poll !== null && { poll: claimed.poll }),
       });
       outcome = { ok: true, ...result };
     } catch (error) {
@@ -1217,7 +1239,9 @@ async function postFirstComment(deps: PublicationDeps, claimed: ClaimedAttempt, 
 async function prepare(
   deps: PublicationDeps,
   claimed: ClaimedAttempt,
-): Promise<{ ok: true; token: string; text: string; images: PublishImage[]; document?: { bytes: Uint8Array; title: string } } | { ok: false; error: LinkedInError }> {
+): Promise<
+  { ok: true; token: string; text: string; images: PublishImage[]; document?: { bytes: Uint8Array; title: string }; video?: { bytes: Uint8Array; title?: string } } | { ok: false; error: LinkedInError }
+> {
   if (claimed.encryptedToken === null) {
     return { ok: false, error: localFailure('Aucune connexion LinkedIn enregistrée pour ce compte', false, 'auth') };
   }
@@ -1231,9 +1255,15 @@ async function prepare(
 
   const images: PublishImage[] = [];
   let document: { bytes: Uint8Array; title: string } | undefined;
+  let video: { bytes: Uint8Array; title?: string } | undefined;
   try {
     for (const item of claimed.media) {
       const bytes = await deps.media.read(item.storage_key);
+      // M4 : vidéo du client, seule sur le post.
+      if (item.mime === 'video/mp4') {
+        video = { bytes, ...(item.alt_text !== null && { title: item.alt_text }) };
+        continue;
+      }
       // VIS-10 : carrousel PDF, publié comme document.
       if (item.mime === 'application/pdf') {
         document = { bytes, title: item.alt_text ?? 'Carrousel' };
@@ -1248,6 +1278,7 @@ async function prepare(
   } catch (error) {
     return { ok: false, error: mediaFailure(error) };
   }
+  if (video !== undefined || claimed.poll !== null) return { ok: true, token, text: claimed.body, images: [], ...(video !== undefined && { video }) };
   return { ok: true, token, text: claimed.body, images: document === undefined ? images : [], ...(document !== undefined && { document }) };
 }
 

@@ -4,9 +4,11 @@
  * Fonctionne sans JavaScript (<details>).
  */
 import { findBlockingMarkers } from '@posts-auto/core';
-import type { PostMedia } from '@posts-auto/services';
+import type { PostMedia, PostPoll } from '@posts-auto/services';
 import type { ReactNode } from 'react';
 import { AccountAvatar } from './account-avatar.tsx';
+
+const POLL_DURATION_LABELS: Record<PostPoll['duration'], string> = { ONE_DAY: '1 jour', THREE_DAYS: '3 jours', SEVEN_DAYS: '1 semaine', FOURTEEN_DAYS: '2 semaines' };
 
 /** Longueur affichée avant « voir plus » sur mobile (environ trois lignes). */
 const FOLD = 210;
@@ -45,6 +47,7 @@ export function PostPreview({
   body: rawBody,
   media,
   firstComment = null,
+  poll = null,
   mediaBase = '/media',
   expanded = false,
 }: {
@@ -56,6 +59,8 @@ export function PostPreview({
   media: readonly PostMedia[];
   /** PUB-07 : publié sous le post, il se relit avec lui avant de valider. */
   firstComment?: string | null;
+  /** M4 : sondage, affiché sous le texte à la place des images. */
+  poll?: PostPoll | null;
   /** Adresse des images : `/media` avec une session, le lien de validation sinon (VAL-06). */
   mediaBase?: string;
   expanded?: boolean;
@@ -88,7 +93,10 @@ export function PostPreview({
         <div className={`li-media count-${Math.min(media.length, 5)}`}>
           {media.slice(0, 5).map((item, index) => (
             <figure key={item.assetId} className={index === 0 ? 'cover' : undefined}>
-              {item.isDocument ? (
+              {item.isVideo ? (
+                // M4 : vidéo du client, lue sur place (sans lecture automatique).
+                <video src={`${mediaBase}/${item.assetId}`} controls preload="metadata" aria-label={item.altText ?? 'Vidéo du post'} />
+              ) : item.isDocument ? (
                 // VIS-10 : carrousel PDF, ouvert dans un nouvel onglet.
                 <a href={`${mediaBase}/${item.assetId}`} target="_blank" rel="noopener noreferrer" className="document-link">
                   Carrousel PDF : {item.altText ?? 'document'}
@@ -104,6 +112,17 @@ export function PostPreview({
             </figure>
           ))}
         </div>
+      )}
+      {poll !== null && (
+        <fieldset className="li-poll" disabled>
+          <legend>{poll.question}</legend>
+          {poll.options.map((option) => (
+            <span key={option} className="li-poll-option">
+              {option}
+            </span>
+          ))}
+          <small>Sondage · {POLL_DURATION_LABELS[poll.duration]}</small>
+        </fieldset>
       )}
       {firstComment !== null && firstComment !== '' && (
         <aside className="li-comment" aria-label="Premier commentaire">

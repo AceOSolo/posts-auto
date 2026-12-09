@@ -18,7 +18,7 @@ import { hashToken, newToken } from '../auth/auth.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { contentStamp } from './content-stamp.ts';
 import { SAME_DECISION_WINDOW_MS, decidePostInTransaction } from './post-actions.ts';
-import { type PostMedia, mediaOfPost, workspaceBlocks } from './post-queries.ts';
+import { type PostMedia, type PostPoll, mediaOfPost, pollOf, workspaceBlocks } from './post-queries.ts';
 import { type VisualReview, visualReviewOf } from './visual-review.ts';
 
 export const APPROVAL_LINK_MAX_DAYS = 7;
@@ -52,6 +52,7 @@ export interface ApprovalPreview {
   readonly media: readonly PostMedia[];
   /** PUB-07 : le premier commentaire part aussi : il se relit avant de valider. */
   readonly firstComment: string | null;
+  readonly poll: PostPoll | null;
   /** Empreinte de ce qui est affiché, renvoyée avec la confirmation. */
   readonly contentStamp: string;
   readonly departure: string;
@@ -91,6 +92,7 @@ function readLink(trx: Tx, tokenHash: string) {
       'p.reschedule_count',
       'p.current_version_id',
       'p.first_comment',
+      'p.poll',
       'p.first_comment_has_markers',
       'p.decided_by',
       'p.decided_at',
@@ -146,7 +148,8 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
     body: link.body ?? '',
     media,
     firstComment: link.first_comment,
-    contentStamp: contentStamp({ versionId: link.current_version_id, firstComment: link.first_comment, media }),
+    poll: pollOf(link.poll),
+    contentStamp: contentStamp({ versionId: link.current_version_id, firstComment: link.first_comment, media, poll: link.poll }),
     departure: departureSentence(departure, now, link.timezone),
     hasBlockingMarkers: (link.has_blocking_markers ?? true) || link.first_comment_has_markers,
     pending: link.status === 'a_valider',

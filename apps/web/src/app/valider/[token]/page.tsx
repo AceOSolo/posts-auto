@@ -89,6 +89,7 @@ export default async function ApprovalPage({
         body={preview.body}
         media={preview.media}
         firstComment={preview.firstComment}
+        poll={preview.poll}
         mediaBase={`/valider/${token}/media`}
         expanded
       />

@@ -40,6 +40,8 @@ export interface PostMedia {
   readonly kind: 'upload' | 'generated' | 'rendered' | 'canva_export';
   /** VIS-10 : carrousel PDF plutôt qu'une image. */
   readonly isDocument: boolean;
+  /** M4 : vidéo MP4 fournie par le client. */
+  readonly isVideo: boolean;
   /** Visuel rendu à partir d'un modèle : ce qu'il faut savoir pour le relire (VIS-11, VIS-13). */
   readonly visual: VisualInfo | null;
   /** Version du texte dont l'image est tirée. */
@@ -76,6 +78,20 @@ function visualInfo(content: unknown): VisualInfo {
   };
 }
 
+/** M4 : sondage du post (question, 2 à 4 réponses, durée). */
+export interface PostPoll {
+  readonly question: string;
+  readonly options: readonly string[];
+  readonly duration: 'ONE_DAY' | 'THREE_DAYS' | 'SEVEN_DAYS' | 'FOURTEEN_DAYS';
+}
+
+export function pollOf(value: unknown): PostPoll | null {
+  if (value === null || typeof value !== 'object') return null;
+  const poll = value as Partial<PostPoll>;
+  if (typeof poll.question !== 'string' || !Array.isArray(poll.options) || typeof poll.duration !== 'string') return null;
+  return { question: poll.question, options: poll.options.map(String), duration: poll.duration };
+}
+
 export interface PostCard {
   readonly id: string;
   readonly workspaceId: string;
@@ -101,6 +117,7 @@ export interface PostCard {
   readonly lastError: string | null;
   /** PUB-07 : le commentaire part avec le post ; il se relit avant de valider. */
   readonly firstComment: string | null;
+  readonly poll: PostPoll | null;
   /** Empreinte du contenu affiché, renvoyée avec la validation. */
   readonly contentStamp: string;
   /** Ce qui retient le post (compte, espace, abonnement), s'il y a lieu. */
@@ -133,6 +150,7 @@ async function mediaOf(trx: Tx, postIds: readonly string[]): Promise<Map<string,
       aiGenerated: row.ai_generated,
       kind: row.kind as PostMedia['kind'],
       isDocument: row.mime === 'application/pdf',
+      isVideo: row.mime === 'video/mp4',
       visual: row.kind === 'rendered' && row.mime !== 'application/pdf' ? visualInfo(row.render_content) : null,
       textVersionId: row.visual_text_version_id,
       keptVersionId: row.visual_kept_version_id,
@@ -177,6 +195,7 @@ function baseQuery(trx: Tx) {
       'p.current_version_id',
       'p.first_comment',
       'p.first_comment_has_markers',
+      'p.poll',
       'p.last_error',
       'p.rework_attempts',
       'p.rework_retry_at',
@@ -280,7 +299,8 @@ function toCard(row: BaseRow, media: PostMedia[], isMine: boolean, now: Date, bl
           ? reworkNotice({ lastError: row.last_error, attempts: row.rework_attempts, retryAt: row.rework_retry_at })
           : row.last_error,
     firstComment: row.first_comment,
-    contentStamp: contentStamp({ versionId: row.current_version_id, firstComment: row.first_comment, media }),
+    poll: pollOf(row.poll),
+    contentStamp: contentStamp({ versionId: row.current_version_id, firstComment: row.first_comment, media, poll: row.poll }),
     publicationBlock,
     visualReview: visualReviewOf(media, row.current_version_id),
     visualRequest: row.visual_request,

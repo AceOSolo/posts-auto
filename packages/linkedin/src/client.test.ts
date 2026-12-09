@@ -143,6 +143,55 @@ describe('traitement des médias par LinkedIn', () => {
     expect((await failureOf(client.publish('TOKEN', { ...request(0), reshareOf: 'https://linkedin.com/x' }))).kind).toBe('invalid');
   });
 
+  it('vidéo (M4) : envoi en parties, ETag dans l’ordre, attente du traitement, puis le post', async () => {
+    const bytes = new Uint8Array(200 * 1024).map((_, i) => i % 251);
+    const initVideo = json(200, {
+      value: {
+        video: 'urn:li:video:V1',
+        uploadToken: 'TOK',
+        uploadInstructions: [
+          { uploadUrl: 'https://upload.example/v1', firstByte: 0, lastByte: 99_999 },
+          { uploadUrl: 'https://upload.example/v2', firstByte: 100_000, lastByte: bytes.length - 1 },
+        ],
+      },
+    });
+    const part = (etag: string) => new Response(null, { status: 200, headers: { etag } });
+    const { calls, client } = fakeServer(initVideo, part('"e1"'), part('"e2"'), json(200, {}), json(200, { status: 'PROCESSING' }), json(200, { status: 'AVAILABLE' }), () => created('urn:li:share:20'));
+    await client.publish('TOKEN', { ...request(0), video: { bytes, title: 'Chantier de Lyon' } });
+    expect(calls[0]?.body).toMatchObject({ initializeUploadRequest: { owner: 'urn:li:person:abc123', fileSizeBytes: bytes.length } });
+    expect((calls[1]?.body as Uint8Array).length).toBe(100_000);
+    expect((calls[2]?.body as Uint8Array).length).toBe(bytes.length - 100_000);
+    expect(calls[3]?.body).toEqual({ finalizeUploadRequest: { video: 'urn:li:video:V1', uploadToken: 'TOK', uploadedPartIds: ['"e1"', '"e2"'] } });
+    expect(calls[4]?.url).toBe('https://api.linkedin.com/rest/videos/urn%3Ali%3Avideo%3AV1');
+    expect(calls[6]?.body).toMatchObject({ content: { media: { id: 'urn:li:video:V1', title: 'Chantier de Lyon' } } });
+  });
+
+  it('vidéo trop petite, ou avec des images : refusée avant tout appel', async () => {
+    const { calls, client } = fakeServer();
+    expect((await failureOf(client.publish('TOKEN', { ...request(0), video: { bytes: new Uint8Array(10) } }))).kind).toBe('invalid');
+    expect((await failureOf(client.publish('TOKEN', { ...request(1), video: { bytes: new Uint8Array(100 * 1024) } }))).kind).toBe('invalid');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('sondage (M4) : question, réponses et durée ; limites contrôlées', async () => {
+    const poll = { question: 'Quel réflexe oubliez-vous le plus ?', options: ['Aérer', 'Ranger', 'Signaler'], duration: 'SEVEN_DAYS' as const };
+    const { calls, client } = fakeServer(() => created('urn:li:share:21'));
+    await client.publish('TOKEN', { ...request(0), poll });
+    expect(calls[0]?.body).toMatchObject({
+      content: { poll: { question: poll.question, options: [{ text: 'Aérer' }, { text: 'Ranger' }, { text: 'Signaler' }], settings: { duration: 'SEVEN_DAYS' } } },
+    });
+    for (const bad of [
+      { ...poll, options: ['Seule'] },
+      { ...poll, options: ['a', 'b', 'c', 'd', 'e'] },
+      { ...poll, options: ['x'.repeat(31), 'b'] },
+      { ...poll, question: 'q'.repeat(141) },
+    ]) {
+      expect((await failureOf(client.publish('TOKEN', { ...request(0), poll: bad }))).kind).toBe('invalid');
+    }
+    expect((await failureOf(client.publish('TOKEN', { ...request(1), poll }))).kind).toBe('invalid');
+    expect(calls).toHaveLength(1);
+  });
+
   it('état illisible (403) : la publication continue', async () => {
     const { calls, client } = fakeServer(initDocument(), uploaded, json(403, { message: 'forbidden' }), () => created('urn:li:share:12'));
     await expect(client.publish('TOKEN', documentRequest())).resolves.toMatchObject({ postUrn: 'urn:li:share:12' });

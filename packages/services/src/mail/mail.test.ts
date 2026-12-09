@@ -141,3 +141,17 @@ describe('envoi par Brevo', () => {
     expect(mailerFromEnv({ BREVO_API_KEY: 'k', MAIL_FROM: 'a@b.c' })).toBeInstanceOf(BrevoMailer);
   });
 });
+
+describe('publication manuelle d’une vidéo ou d’un sondage (M4)', () => {
+  it('la vidéo se télécharge depuis la page du post ; le sondage est à recréer, avec sa durée', () => {
+    const mail = notificationMail(
+      'publication_manuelle',
+      { postId: 'p1', accountName: 'Secutop', body: 'Texte.', images: 0, video: true, poll: { question: 'Quel réflexe ?', options: ['Aérer', 'Ranger'], duration: 'THREE_DAYS' } },
+      ctx,
+    );
+    expect(mail?.text).toContain('téléchargez-la depuis la page du post');
+    expect(mail?.text).toContain('durée 3 jours');
+    expect(mail?.text).toContain('Question : Quel réflexe ?');
+    expect(mail?.text).toContain('Réponse 2 : Ranger');
+  });
+});

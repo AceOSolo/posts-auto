@@ -133,7 +133,10 @@ export const MEDIA_UNAVAILABLE_CODE = 'MEDIA_UNAVAILABLE';
 /** M10 : le post de la page à relayer n'est pas en ligne, ou le compte ne publie pas par l'API. */
 export const RESHARE_PARENT_MISSING_CODE = 'RESHARE_PARENT_MISSING';
 export const RESHARE_NEEDS_API_CODE = 'RESHARE_NEEDS_API';
+/** M4 : vidéo ou sondage, impossibles par un scénario Make. */
+export const FORMAT_NEEDS_API_CODE = 'FORMAT_NEEDS_API';
 const RESHARE_MESSAGES: Record<string, string> = {
+  [FORMAT_NEEDS_API_CODE]: 'Une vidéo ou un sondage ne passe pas par un scénario Make : publiez ce post depuis LinkedIn.',
   [RESHARE_PARENT_MISSING_CODE]: 'Le post de la page n’est pas en ligne sur LinkedIn : ce relais ne peut pas partir.',
   [RESHARE_NEEDS_API_CODE]: 'Un relais ne passe pas par un scénario Make : repartagez le post de la page depuis LinkedIn.',
 };

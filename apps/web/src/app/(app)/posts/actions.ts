@@ -18,6 +18,8 @@ import {
   type PhotoMode,
   proposeHooks,
   proposePageReshare,
+  proposePoll,
+  setPostPoll,
   undoRefusal,
   RefusedError,
   removePostPhoto,
@@ -237,11 +239,44 @@ export async function removePhotoAction(postId: string, assetId: string, formDat
   });
 }
 
+/** M4 : la vidéo est retirée ; le post repart en texte seul. */
+export async function removeVideoAction(postId: string, assetId: string, formData: FormData): Promise<void> {
+  await run(postId, formData, async (userId, now) => {
+    if (!UUID.test(assetId)) throw new NotFoundError('Vidéo');
+    await removePostPhoto(database(), userId, postId, assetId, now, { contentStamp: shownStamp(formData) });
+    return 'video-retiree';
+  });
+}
+
 export async function movePhotoAction(postId: string, assetId: string, direction: 'up' | 'down', formData: FormData): Promise<void> {
   await run(postId, formData, async (userId, now) => {
     if (!UUID.test(assetId)) throw new NotFoundError('Photo');
     await movePostPhoto(database(), userId, postId, assetId, direction, now, { contentStamp: shownStamp(formData) });
     return 'photos-reordonnees';
+  });
+}
+
+/** M4 : le post devient un sondage (il remplace les images), ou le sondage est modifié. */
+export async function setPollAction(postId: string, formData: FormData): Promise<void> {
+  await run(postId, formData, async (userId, now) => {
+    const options = [1, 2, 3, 4].map((n) => String(formData.get(`reponse${n}`) ?? ''));
+    await setPostPoll(database(), userId, postId, { question: String(formData.get('question') ?? ''), options, duration: String(formData.get('duree') ?? '') }, now, { contentStamp: shownStamp(formData) });
+    return 'sondage-enregistre';
+  });
+}
+
+export async function clearPollAction(postId: string, formData: FormData): Promise<void> {
+  await run(postId, formData, async (userId, now) => {
+    await setPostPoll(database(), userId, postId, null, now, { contentStamp: shownStamp(formData) });
+    return 'sondage-retire';
+  });
+}
+
+/** M4 : l'IA tire un sondage du texte du post. */
+export async function proposePollAction(postId: string, formData: FormData): Promise<void> {
+  await run(postId, formData, async (userId, now) => {
+    await proposePoll(database(), model(), userId, postId, now, usdToEur(), { contentStamp: shownStamp(formData) });
+    return 'sondage-propose';
   });
 }
 

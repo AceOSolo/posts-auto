@@ -23,6 +23,7 @@ import {
   renderAccountContext,
   renderAssistTask,
   renderHooksTask,
+  renderPollTask,
   renderVerifyTask,
   writePost,
 } from '@posts-auto/ai';
@@ -39,12 +40,14 @@ import { currentEditorialLine, offerItems } from '../editorial/editorial-line.ts
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { withActionLock } from '../guards.ts';
 import { assertContentUnchanged } from './content-stamp.ts';
+import { cleanPoll, setPostPoll } from './post-formats.ts';
 
 export const ASSIST_KINDS = Object.keys(ASSIST_INSTRUCTIONS) as AssistKind[];
 /** Les accroches proposées restent affichées une heure. */
 export const HOOKS_TTL_MINUTES = 60;
 
 const HooksSchema = z.object({ hooks: z.array(z.string()).describe('Trois accroches') });
+const PollSchema = z.object({ question: z.string().describe('Question du sondage'), options: z.array(z.string()).describe('2 à 4 réponses') });
 
 interface EditablePost {
   readonly id: string;
@@ -316,5 +319,36 @@ export async function applyHook(db: Database, userId: string, postId: string, in
       .returning('id')
       .executeTakeFirstOrThrow();
     await trx.updateTable('posts').set({ current_version_id: version.id }).where('id', '=', post.id).execute();
+  });
+}
+
+/**
+ * M4 : l'IA tire un sondage du post (question et 2 à 4 réponses, une semaine) ; le post devient
+ * un sondage, que la personne relit et peut modifier ou retirer avant de valider.
+ */
+export async function proposePoll(db: Database, model: TextModel, userId: string, postId: string, now: Date, usdToEur = 0.86, shown: { readonly contentStamp?: string } = {}): Promise<void> {
+  const post = await loadEditable(db, userId, postId, shown.contentStamp);
+  await assertAiAllowed(db, userId, post.workspace_id, now);
+  await withActionLock(db, `retouche:${post.id}`, now, async () => {
+    await consumeAssistBudget(db, userId, post, 'sondage', now);
+    const { context } = await asSystem(db, (trx) => contextFor(trx, post.workspace_id, post.account_id));
+    const result = await model.call({ purpose: 'rework', system: WRITER_SYSTEM, context, task: renderPollTask(post.body), schema: PollSchema, maxTokens: 1000 });
+    await asSystem(db, async (trx) => {
+      const run = await trx
+        .insertInto('generation_runs')
+        .values({ workspace_id: post.workspace_id, kind: 'on_demand', status: 'done', started_at: now, finished_at: now, model: model.model, prompt_version: PROMPT_VERSION, triggered_by: userId, report: JSON.stringify({ postId, kind: 'sondage' }) })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await recordAssistUsage(trx, post, run.id, [{ purpose: 'rework', provider: result.provider, model: result.model, usage: result.usage }], usdToEur, now);
+    });
+    // Une réponse trop longue est écartée plutôt que coupée au milieu d'un mot.
+    const options = result.value.options.map((o) => o.trim()).filter((o) => o !== '' && o.length <= 30).slice(0, 4);
+    let poll;
+    try {
+      poll = cleanPoll({ question: result.value.question.slice(0, 140), options, duration: 'SEVEN_DAYS' });
+    } catch {
+      throw new RefusedError('sondage_impossible', 'L’IA n’a pas trouvé de sondage qui tienne dans les limites de LinkedIn : écrivez-le vous-même.');
+    }
+    await setPostPoll(db, userId, postId, poll, now, shown);
   });
 }

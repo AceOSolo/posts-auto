@@ -640,6 +640,7 @@ export interface Posts {
   origin: string;
   original_scheduled_at: Timestamp | null;
   planning_cell_id: string | null;
+  poll: Json | null;
   publish_lease_until: Timestamp | null;
   publish_resume_until: Timestamp | null;
   publish_retries_left: Generated<number>;

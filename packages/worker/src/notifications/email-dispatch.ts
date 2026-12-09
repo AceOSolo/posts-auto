@@ -136,6 +136,8 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
           .innerJoin('media_assets as m', 'm.id', 'pm.asset_id')
           .select(['m.storage_key', 'm.mime'])
           .where('pm.post_id', '=', payload['postId'])
+          // M4 : une vidéo ne part pas en pièce jointe ; l'e-mail renvoie vers la page du post.
+          .where('m.mime', '<>', 'video/mp4')
           .orderBy('pm.position')
           .execute();
         const media = deps.media;

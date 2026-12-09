@@ -320,6 +320,14 @@ export function renderHooksTask(currentText: string): string {
   ].join('\n\n');
 }
 
+/** M4 : un sondage tiré du post ; le texte du post reste celui qui accompagne le sondage. */
+export function renderPollTask(currentText: string): string {
+  return [
+    'Propose un sondage LinkedIn qui prolonge le post ci-dessous : une question de 140 caractères au plus, posée au lecteur, et 2 à 4 réponses courtes de 30 caractères au plus chacune, distinctes et sans emoji. La question porte sur le sujet du post et n’ajoute aucun fait absent du texte.',
+    asDocument('texte_actuel', { id: 'texte-actuel' }, currentText),
+  ].join('\n\n');
+}
+
 /** Second essai après vérification : la liste des problèmes à corriger. */
 export function renderRewriteTask(task: string, draft: string, problems: readonly string[]): string {
   return [

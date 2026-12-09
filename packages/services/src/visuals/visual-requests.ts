@@ -12,6 +12,7 @@ import { sql } from 'kysely';
 import { audit } from '../audit.ts';
 import { assertAiAllowed } from '../billing/allowance.ts';
 import { RefusedError } from '../errors.ts';
+import { exclusiveFormatOf } from '../posts/post-formats.ts';
 import { MAX_PHOTOS_PER_POST, editablePost, withdrawValidationForNewVisual } from '../posts/post-media.ts';
 
 export type PhotoMode = 'keep' | 'new' | 'none';
@@ -47,6 +48,8 @@ export async function requestVisualRedo(
     if (status?.status === 'valide' && input.confirmRevalidation !== true) {
       throw new RefusedError('visuel_a_confirmer', 'Ce post est validé : confirmez que le nouveau visuel annule cette validation.');
     }
+    // M4 : une vidéo ou un sondage part sans visuel.
+    if ((await exclusiveFormatOf(trx, postId)) !== null) throw new RefusedError('visuel_sur_format', 'Ce post est une vidéo ou un sondage : il part sans visuel.');
     const wasValidated = status?.status === 'valide';
     const { post, access } = await editablePost(trx, userId, postId, now, 'Visuel demandé par une personne non déléguée : nouvelle validation nécessaire', input.contentStamp);
 

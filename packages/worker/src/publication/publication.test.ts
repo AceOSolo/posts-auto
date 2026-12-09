@@ -605,3 +605,45 @@ describe('relais d’un post de la page (M10)', () => {
     expect(row.last_error).toBe('Le post de la page n’est pas en ligne sur LinkedIn : ce relais ne peut pas partir.');
   });
 });
+
+describe('vidéo et sondage (M4)', () => {
+  async function attachVideo(s: Scene, postId: string): Promise<void> {
+    await asSystem(db, async (trx) => {
+      const key = `${s.workspaceId}/${postId}/video.mp4`;
+      await s.media.write(key, new Uint8Array([7, 7, 7]));
+      const asset = await trx.insertInto('media_assets').values({ workspace_id: s.workspaceId, kind: 'upload', storage_key: key, mime: 'video/mp4' }).returning('id').executeTakeFirstOrThrow();
+      await trx.insertInto('post_media').values({ workspace_id: s.workspaceId, post_id: postId, asset_id: asset.id, position: 1, alt_text: 'Chantier' }).execute();
+    });
+  }
+  const poll = { question: 'Quel réflexe oubliez-vous ?', options: ['Aérer', 'Ranger'], duration: 'THREE_DAYS' };
+
+  it('la vidéo part par l’API Videos, sans image ; le sondage part avec sa question et ses réponses', async () => {
+    const s = await scene();
+    const withVideo = await validatedPost(s);
+    await attachVideo(s, withVideo);
+    const withPoll = await validatedPost(s, { scheduled_at: minutes(30), poll: JSON.stringify(poll) });
+    await runPublicationTick(s.deps(() => minutes(1)));
+    await runPublicationTick(s.deps(() => minutes(31)));
+    expect(await postRow(withVideo)).toMatchObject({ status: 'publie' });
+    expect(await postRow(withPoll)).toMatchObject({ status: 'publie' });
+    expect(s.linkedin.published[0]?.request).toMatchObject({ images: [], video: { bytes: new Uint8Array([7, 7, 7]), title: 'Chantier' } });
+    expect(s.linkedin.published[1]?.request).toMatchObject({ images: [], poll });
+  });
+
+  it('scénario Make : vidéo ou sondage refusés avec un message clair, rien n’est envoyé', async () => {
+    const s = await scene('expired');
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('social_accounts').set({ publish_mode: 'webhook' }).where('id', '=', s.accountId).execute();
+      await trx.insertInto('account_webhooks').values({ account_id: s.accountId, workspace_id: s.workspaceId, url: 'https://hook.example.test/abc', secret_enc: cipher.encrypt('s', `webhook:${s.accountId}`) }).execute();
+    });
+    let sent = 0;
+    const hook = (async () => {
+      sent += 1;
+      return new Response('{}', { status: 200 });
+    }) as unknown as typeof fetch;
+    const postId = await validatedPost(s, { poll: JSON.stringify(poll) });
+    await runPublicationTick({ ...s.deps(() => minutes(1)), fetch: hook });
+    expect(sent).toBe(0);
+    expect((await postRow(postId)).last_error).toBe('Une vidéo ou un sondage ne passe pas par un scénario Make : publiez ce post depuis LinkedIn.');
+  });
+});

@@ -23,6 +23,10 @@ import {
   declarePublishedAction,
   editTextAction,
   hooksAction,
+  clearPollAction,
+  removeVideoAction,
+  proposePollAction,
+  setPollAction,
   proposeReshareAction,
   movePhotoAction,
   redoVisualAction,
@@ -168,7 +172,10 @@ export default async function PostPage({
           : 'Visuel texte préparé à partir d’un modèle de l’espace.';
 
   // « Plus d'options » s'ouvre seul quand une de ses parties demande de l'attention ou vient de servir.
-  const showVisual = visual !== null || task !== null || post.actions.canRedoVisual;
+  // M4 : une vidéo ou un sondage part seul, sans photo ni visuel.
+  const video = post.media.find((item) => item.isVideo);
+  const exclusive = video !== undefined || post.poll !== null;
+  const showVisual = !exclusive && (visual !== null || task !== null || post.actions.canRedoVisual);
   // L'image à revoir : celui qui décide le voit au-dessus de sa décision, les autres dans « Visuel ».
   const visualReview = post.status === 'a_valider' && can.has('validate') ? post.visualReview : null;
   // Un nouveau visuel demandé écarte l'image actuelle : la décision attend, ou demande de la garder.
@@ -180,9 +187,10 @@ export default async function PostPage({
     messageCode.startsWith('carrousel');
   const assistOpen = hooks.length > 0 || messageCode.startsWith('accroche');
   const photosOpen = messageCode.startsWith('photo');
+  const formatOpen = messageCode.startsWith('video') || messageCode.startsWith('sondage');
   const commentOpen = post.firstCommentStatus === 'failed' || post.firstCommentHasMarkers || messageCode.startsWith('commentaire');
   const mentionOpen = mention !== null || messageCode.startsWith('mention');
-  const moreOpen = (showVisual && visualOpen) || assistOpen || photosOpen || commentOpen || mentionOpen;
+  const moreOpen = (showVisual && visualOpen) || assistOpen || photosOpen || formatOpen || commentOpen || mentionOpen;
   // Toute écriture porte la version affichée : un onglet resté ouvert ne remplace rien.
   const shown = <input type="hidden" name="contenu" value={post.contentStamp} />;
   const currentRevision = post.versions[0]?.revision ?? null;
@@ -239,7 +247,7 @@ export default async function PostPage({
               : le texte ci-dessous l’accompagne. « {post.reshareOf.excerpt} »
             </p>
           )}
-          <PostPreview accountName={post.accountName} accountKind={post.accountKind} avatarUrl={post.accountAvatarUrl} body={post.body} media={post.media} firstComment={post.firstComment} expanded />
+          <PostPreview accountName={post.accountName} accountKind={post.accountKind} avatarUrl={post.accountAvatarUrl} body={post.body} media={post.media} firstComment={post.firstComment} poll={post.poll} expanded />
           <p className="origin">
             Origine : <strong>{post.origin.label}</strong>
             {post.origin.detail && <> · {post.origin.href ? <Link href={post.origin.href}>{post.origin.detail}</Link> : post.origin.detail}</>}
@@ -661,7 +669,7 @@ export default async function PostPage({
             </details>
           )}
 
-          {post.actions.canEdit && (
+          {post.actions.canEdit && !exclusive && (
             <details className="photos" open={photosOpen}>
               <summary>Photos ({post.media.length}/9)</summary>
               {post.media.length > 0 && (
@@ -695,6 +703,67 @@ export default async function PostPage({
               )}
               {carousel && <p className="hint">Ce post est un carrousel PDF : retirez-le pour ajouter des photos.</p>}
               {post.media.length < 9 && !carousel && <PostPhotosForm action={addPhotosAction.bind(null, post.id)} maxFiles={9 - post.media.length} stamp={post.contentStamp} />}
+            </details>
+          )}
+
+          {/* M4 : vidéo du client ou sondage, à la place des images. */}
+          {post.actions.canEdit && post.reshareOf === null && (
+            <details id="format" open={formatOpen}>
+              <summary>{video !== undefined ? 'Vidéo' : post.poll !== null ? 'Sondage' : 'Vidéo ou sondage'}</summary>
+              {video !== undefined && (
+                <form action={removeVideoAction.bind(null, post.id, video.assetId)} className="stack">
+                  {shown}
+                  <p>Ce post part avec la vidéo affichée dans l’aperçu{video.altText ? ` (« ${video.altText} »)` : ''}.</p>
+                  <SubmitButton>Retirer la vidéo</SubmitButton>
+                </form>
+              )}
+              {post.poll === null && (
+                <form action={`/posts/${post.id}/video`} method="post" encType="multipart/form-data" className="stack">
+                  {shown}
+                  <label htmlFor="video">{video === undefined ? 'Ajouter une vidéo' : 'Remplacer la vidéo'}</label>
+                  <input id="video" name="video" type="file" accept="video/mp4" required />
+                  <label htmlFor="titre-video">Titre de la vidéo (facultatif)</label>
+                  <input id="titre-video" name="titre" type="text" maxLength={200} />
+                  <p className="hint">MP4, de 3 secondes à 30 minutes, 200 Mo au plus. La vidéo remplace les images du post.</p>
+                  <SubmitOnce>Envoyer la vidéo</SubmitOnce>
+                </form>
+              )}
+              {video === undefined && (
+                <>
+                  <form action={setPollAction.bind(null, post.id)} className="stack">
+                    {shown}
+                    <label htmlFor="question">{post.poll === null ? 'Ou faire un sondage : question' : 'Question du sondage'}</label>
+                    <input id="question" name="question" type="text" maxLength={140} required defaultValue={post.poll?.question ?? ''} />
+                    {[1, 2, 3, 4].map((n) => (
+                      <div key={n} className="stack">
+                        <label htmlFor={`reponse${n}`}>Réponse {n}{n > 2 ? ' (facultative)' : ''}</label>
+                        <input id={`reponse${n}`} name={`reponse${n}`} type="text" maxLength={30} required={n <= 2} defaultValue={post.poll?.options[n - 1] ?? ''} />
+                      </div>
+                    ))}
+                    <label htmlFor="duree">Durée</label>
+                    <select id="duree" name="duree" defaultValue={post.poll?.duration ?? 'SEVEN_DAYS'}>
+                      <option value="ONE_DAY">1 jour</option>
+                      <option value="THREE_DAYS">3 jours</option>
+                      <option value="SEVEN_DAYS">1 semaine</option>
+                      <option value="FOURTEEN_DAYS">2 semaines</option>
+                    </select>
+                    {post.poll === null && <p className="hint">Le sondage remplace les images du post ; le texte l’accompagne.</p>}
+                    <SubmitButton>{post.poll === null ? 'Faire un sondage' : 'Enregistrer le sondage'}</SubmitButton>
+                  </form>
+                  {post.poll === null && aiPause === null && (
+                    <form action={proposePollAction.bind(null, post.id)}>
+                      {shown}
+                      <SubmitOnce>Proposer un sondage avec l’IA</SubmitOnce>
+                    </form>
+                  )}
+                  {post.poll !== null && (
+                    <form action={clearPollAction.bind(null, post.id)}>
+                      {shown}
+                      <SubmitButton>Retirer le sondage</SubmitButton>
+                    </form>
+                  )}
+                </>
+              )}
             </details>
           )}
 
