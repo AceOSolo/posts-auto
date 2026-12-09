@@ -130,6 +130,13 @@ export const MEDIA_MISSING_CODE = 'MEDIA_NOT_FOUND';
 export const MEDIA_MISSING_MESSAGE = 'Une image de ce post est introuvable : retirez-la ou remplacez-la, puis réessayez la publication.';
 /** Le stockage des images ne répond pas : LinkedIn n'y est pour rien, un nouvel essai a du sens. */
 export const MEDIA_UNAVAILABLE_CODE = 'MEDIA_UNAVAILABLE';
+/** M10 : le post de la page à relayer n'est pas en ligne, ou le compte ne publie pas par l'API. */
+export const RESHARE_PARENT_MISSING_CODE = 'RESHARE_PARENT_MISSING';
+export const RESHARE_NEEDS_API_CODE = 'RESHARE_NEEDS_API';
+const RESHARE_MESSAGES: Record<string, string> = {
+  [RESHARE_PARENT_MISSING_CODE]: 'Le post de la page n’est pas en ligne sur LinkedIn : ce relais ne peut pas partir.',
+  [RESHARE_NEEDS_API_CODE]: 'Un relais ne passe pas par un scénario Make : repartagez le post de la page depuis LinkedIn.',
+};
 
 /** Les quotas de LinkedIn repartent à minuit UTC : premier essai utile après une limite d'appels. */
 export function afterRateLimitReset(at: Date): Date {
@@ -164,6 +171,7 @@ export function describeForUser(error: LinkedInError): string {
     return 'Publication incertaine : LinkedIn n’a pas confirmé la création du post. Vérifiez sur LinkedIn avant de réessayer, pour éviter un doublon.';
   }
   if (error.code === MEDIA_MISSING_CODE) return MEDIA_MISSING_MESSAGE;
+  if (error.code !== null && error.code !== undefined && RESHARE_MESSAGES[error.code] !== undefined) return RESHARE_MESSAGES[error.code] as string;
   if (error.code === MEDIA_UNAVAILABLE_CODE) return 'Les images de ce post sont momentanément inaccessibles : nouvel essai plus tard.';
   switch (error.kind) {
     case 'auth':

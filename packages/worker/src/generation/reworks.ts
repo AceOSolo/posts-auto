@@ -35,6 +35,7 @@ import { loadPreviousVisual, openVisualSession, photoPlan, tryPrepareVisual } fr
 import { activeAiHold } from './ai-guard.ts';
 import { runGrouped } from './dispatcher.ts';
 import { type SubjectInfo, loadAccounts, loadGenerationData, loadOccupied, loadOtherPosts, loadSettings, subjectKey } from './load.ts';
+import { loadReshareParent, reshareRules } from './reshare.ts';
 import { type PostSource, accountContext, insertGeneratedPost, recordUsage, slotLabel } from './store.ts';
 import type { GenerationDeps } from './weekly.ts';
 
@@ -72,6 +73,7 @@ interface ReworkPost {
   readonly idea_id: string | null;
   readonly event_id: string | null;
   readonly request_id: string | null;
+  readonly reshare_of_post_id: string | null;
   readonly rework_attempts: number;
   readonly current_version_id: string | null;
   readonly body: string;
@@ -209,6 +211,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
         'p.idea_id',
         'p.event_id',
         'p.request_id',
+        'p.reshare_of_post_id',
         'p.rework_attempts',
         'p.current_version_id',
         'v.body',
@@ -227,6 +230,21 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
   const settings = await asSystem(db, (trx) => loadSettings(trx, workspaceId));
   const [account] = await asSystem(db, (trx) => loadAccounts(trx, workspaceId, now, [post.account_id]));
   const accountName = account?.profile.displayName ?? 'Compte';
+
+  // M10 : un relais refusé ne se remplace pas par un autre sujet ; le titulaire ne relaie pas.
+  if (post.reshare_of_post_id !== null && post.status === 'refuse') {
+    await asSystem(db, async (trx) => {
+      const result = applyPostCommand({ status: post.status, hasBlockingMarkers: false }, { type: 'abandon', reason: 'relais_decline' }, { kind: 'system' }, now);
+      if (!result.ok) return;
+      await trx.updateTable('posts').set({ status: result.status, rework_lease_until: null }).where('id', '=', post.id).execute();
+      await trx
+        .insertInto('post_status_history')
+        .values({ workspace_id: workspaceId, post_id: post.id, from_status: post.status, to_status: result.status, actor_kind: 'system', reason: ABANDON_REASONS.relais_decline, at: now })
+        .execute();
+    });
+    return 'abandoned';
+  }
+  const parent = post.reshare_of_post_id === null ? null : await asSystem(db, (trx) => loadReshareParent(trx, post.reshare_of_post_id as string));
 
   if (post.version_no >= 1 + MAX_REWORKS || account === undefined) {
     await asSystem(db, (trx) => abandon(trx, post, account === undefined ? 'compte_deconnecte' : 'trop_de_reprises', now, accountName));
@@ -255,6 +273,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
     ...(post.idea_id && { ideaId: post.idea_id }),
     ...(post.event_id && { eventId: post.event_id }),
     ...(post.request_id && { requestId: post.request_id }),
+    ...(parent !== null && { reshareOfPostId: parent.postId }),
   };
   let summary = post.source_note ?? 'Reprise';
   let mustPublishBy = post.must_publish_by;
@@ -265,7 +284,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
   const refusal = post.status === 'refuse' ? refusalLabel(post.decision_note) : null;
 
   if (post.status === 'modif') {
-    const original = await asSystem(db, (trx) => sourceOf(trx, post));
+    const original = parent !== null ? { documents: [{ type: 'post_relaye' as const, id: 'post-relaye', content: parent.text }], links: [] } : await asSystem(db, (trx) => sourceOf(trx, post));
     documents = original.documents;
     // GEN-13 : le titre d'un article externe reste une donnée, dans son bloc.
     const external = post.origin === 'external_source';
@@ -276,6 +295,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
       subject: external ? 'celui du texte précédent (voir le document « sujet-origine »)' : summary,
       documents,
       links: original.links,
+      ...(parent !== null && { reshareOfPage: parent.pageName }),
     };
     task = renderReworkBrief(brief, post.body, post.decision_note ?? '');
     allowedLinks = [...original.links, ...extractLinks(post.body), ...extractLinks(post.decision_note ?? ''), ...documents.flatMap((d) => (d.type === 'article' ? (d.link ? [d.link] : []) : [...(d.link ? [d.link] : []), ...extractLinks(d.content)]))];
@@ -326,13 +346,15 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
 
   try {
     const editorial = await asSystem(db, (trx) => currentEditorialLine(trx, workspaceId));
+    // M10 : un relais est un commentaire court, sans question imposée.
+    const rules = parent === null ? editorial.rules : reshareRules(editorial.rules);
     const offer = await asSystem(db, (trx) => offerItems(trx, workspaceId));
     const otherPosts = (await asSystem(db, (trx) => loadOtherPosts(trx, workspaceId, now))).filter((p) => p.postId !== post.id);
     const outcome = await writePost(model, {
-      context: accountContext(settings.name, editorial, editorial.rules, offer, account),
+      context: accountContext(settings.name, editorial, rules, offer, account),
       task,
       purpose: 'rework',
-      rules: editorial.rules,
+      rules,
       bannedPhrases: editorial.bannedPhrases,
       externalContents: [...documents.map((d) => d.content), ...(post.status === 'modif' ? [post.decision_note ?? ''] : []), ...(post.origin === 'external_source' ? [post.source_note ?? ''] : [])],
       otherPosts,
@@ -344,7 +366,7 @@ async function reworkPost(deps: GenerationDeps, postId: string, clock: () => Dat
     // 1c : reprise « à modifier » → le visuel reprend les nouveaux mots, avec sa photo et son
     // modèle (aucune nouvelle image) ; reprise après refus → autre sujet, nouveau visuel.
     const previous = post.status === 'modif' ? await asSystem(db, (trx) => loadPreviousVisual(trx, post.id)) : null;
-    const visuals = post.status === 'modif' && previous === null ? null : await openVisualSession(deps, workspaceId, [post.account_id], now);
+    const visuals = parent !== null || (post.status === 'modif' && previous === null) ? null : await openVisualSession(deps, workspaceId, [post.account_id], now);
     const visual =
       visuals === null
         ? null

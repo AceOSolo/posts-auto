@@ -584,3 +584,24 @@ describe('carrousel PDF (VIS-10)', () => {
     expect(s.linkedin.published[0]?.request).toMatchObject({ images: [], document: { title: 'Trois réflexes' } });
   });
 });
+
+describe('relais d’un post de la page (M10)', () => {
+  it('part comme repartage du post de la page, sans média ; page publiée à la main : le relais échoue clairement', async () => {
+    const s = await scene();
+    const pageId = await createAccount(db, s.workspaceId, { display_name: 'Secutop', kind: 'page' });
+    const parent = await createPost(db, s.workspaceId, pageId, { status: 'publie', scheduled_at: minutes(-60), published_at: minutes(-60), external_post_urn: 'urn:li:share:7000' });
+    const reshare = await validatedPost(s, { body: 'Fier de ce que l’équipe a monté.', reshare_of_post_id: parent });
+    await runPublicationTick(s.deps(() => minutes(1)));
+    expect(await postRow(reshare)).toMatchObject({ status: 'publie' });
+    expect(s.linkedin.published.at(-1)?.request).toMatchObject({ text: 'Fier de ce que l’équipe a monté.', images: [], reshareOf: 'urn:li:share:7000' });
+
+    const manual = await createPost(db, s.workspaceId, pageId, { status: 'publie', scheduled_at: minutes(-30), published_at: minutes(-30), published_manually: true });
+    const orphan = await validatedPost(s, { scheduled_at: minutes(2), reshare_of_post_id: manual });
+    const count = s.linkedin.published.length;
+    await runPublicationTick(s.deps(() => minutes(3)));
+    expect(s.linkedin.published).toHaveLength(count);
+    const row = await postRow(orphan);
+    expect(row.status).not.toBe('publie');
+    expect(row.last_error).toBe('Le post de la page n’est pas en ligne sur LinkedIn : ce relais ne peut pas partir.');
+  });
+});

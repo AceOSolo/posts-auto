@@ -1,5 +1,5 @@
 import { REFUSAL_REASONS, frenchDateTime, markerQuestions } from '@posts-auto/core';
-import { CONTENT_REPORT_DELAY, NotFoundError, aiPauseFor, getPostDetail, listMyPosts, pendingHooks } from '@posts-auto/services';
+import { CONTENT_REPORT_DELAY, NotFoundError, aiPauseFor, getPostDetail, listMyPosts, pendingHooks, reshareOptions } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -23,6 +23,7 @@ import {
   declarePublishedAction,
   editTextAction,
   hooksAction,
+  proposeReshareAction,
   movePhotoAction,
   redoVisualAction,
   refuseAction,
@@ -128,6 +129,8 @@ export default async function PostPage({
   const hooks = post.actions.canEdit && post.status === 'a_valider' ? await pendingHooks(database(), userId, post.id, now) : [];
   // Essai terminé, résiliation ou suspension : les boutons d'IA laissent place à l'explication.
   const aiPause = await aiPauseFor(database(), userId, post.workspaceId, now);
+  // M10 : un post publié par la page peut être proposé en relais aux collègues.
+  const reshare = post.status === 'publie' && post.accountKind === 'page' ? await reshareOptions(database(), userId, post.workspaceId, post.id) : null;
 
   // Les posts qui attendent encore une décision, pour enchaîner sans repasser par la liste.
   const queue = (await listMyPosts(database(), userId, now)).filter((item) => item.status === 'a_valider');
@@ -220,6 +223,22 @@ export default async function PostPage({
 
       <div className={styles.layout}>
         <div className={styles.post}>
+          {post.reshareOf !== null && (
+            <p className="hint">
+              Relais du post de <strong>{post.reshareOf.pageName}</strong>
+              {post.reshareOf.url !== null && (
+                <>
+                  {' '}
+                  (
+                  <a href={post.reshareOf.url} target="_blank" rel="noopener noreferrer">
+                    voir sur LinkedIn
+                  </a>
+                  )
+                </>
+              )}{' '}
+              : le texte ci-dessous l’accompagne. « {post.reshareOf.excerpt} »
+            </p>
+          )}
           <PostPreview accountName={post.accountName} accountKind={post.accountKind} avatarUrl={post.accountAvatarUrl} body={post.body} media={post.media} firstComment={post.firstComment} expanded />
           <p className="origin">
             Origine : <strong>{post.origin.label}</strong>
@@ -289,6 +308,15 @@ export default async function PostPage({
                 Voir le post sur LinkedIn
               </a>
             </p>
+          )}
+          {reshare !== null && reshare.alreadyProposedTo !== null && <p className="hint">Proposé en relais à {reshare.alreadyProposedTo === 1 ? 'un collègue' : `${reshare.alreadyProposedTo} collègues`}.</p>}
+          {reshare !== null && reshare.possible && (
+            <form action={proposeReshareAction.bind(null, post.id, post.workspaceId)} className="stack">
+              <p className="hint">
+                {reshare.profiles.map((profile) => profile.name).join(', ')} : chacun reçoit un court commentaire dans sa voix, à valider avant le repartage.
+              </p>
+              <SubmitOnce>Proposer en relais aux collègues</SubmitOnce>
+            </form>
           )}
           {/* PUB-09 : post envoyé par e-mail pour publication manuelle. */}
           {post.publishedManually && !post.publishedDeclared && post.status === 'publie' && <p className="hint">Envoyé par e-mail au titulaire pour publication manuelle.</p>}
@@ -422,6 +450,7 @@ export default async function PostPage({
               <h3>Pourquoi refuser ce sujet ?</h3>
               <GuardedForm action={refuseAction.bind(null, post.id)} className={decision.reasons}>
                 {shown}
+                {post.reshareOf !== null && <input type="hidden" name="relais" value="1" />}
                 {Object.entries(REFUSAL_REASONS)
                   .filter(([value]) => value !== 'autre')
                   .map(([value, label]) => (
@@ -432,6 +461,7 @@ export default async function PostPage({
               </GuardedForm>
               <GuardedForm action={refuseAction.bind(null, post.id)} className="stack">
                 {shown}
+                {post.reshareOf !== null && <input type="hidden" name="relais" value="1" />}
                 <input type="hidden" name="motif" value="autre" />
                 <label htmlFor="precision">Autre raison</label>
                 <textarea id="precision" name="precision" rows={2} required />

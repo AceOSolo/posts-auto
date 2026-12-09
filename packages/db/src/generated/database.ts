@@ -601,6 +601,7 @@ export interface PostRequests {
   processed_at: Timestamp | null;
   raw_text: string | null;
   requester_label: string | null;
+  reshare_of_post_id: string | null;
   retry_at: Timestamp | null;
   status: Generated<string>;
   title: string | null;
@@ -649,6 +650,7 @@ export interface Posts {
   replaces_post_id: string | null;
   request_id: string | null;
   reschedule_count: Generated<number>;
+  reshare_of_post_id: string | null;
   rework_attempts: Generated<number>;
   rework_lease_until: Timestamp | null;
   rework_retry_at: Timestamp | null;

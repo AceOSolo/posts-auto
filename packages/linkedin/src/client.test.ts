@@ -133,6 +133,16 @@ describe('traitement des médias par LinkedIn', () => {
     expect(calls.filter((c) => c.method === 'GET')).toHaveLength(0);
   });
 
+  it('relais (M10) : reshareContext vers le post parent, sans média', async () => {
+    const { calls, client } = fakeServer(() => created('urn:li:share:13'));
+    await client.publish('TOKEN', { ...request(0), reshareOf: 'urn:li:share:7000' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.body).toMatchObject({ reshareContext: { parent: 'urn:li:share:7000' } });
+    expect((calls[0]?.body as Record<string, unknown>)['content']).toBeUndefined();
+    expect((await failureOf(client.publish('TOKEN', { ...request(1), reshareOf: 'urn:li:share:7000' }))).kind).toBe('invalid');
+    expect((await failureOf(client.publish('TOKEN', { ...request(0), reshareOf: 'https://linkedin.com/x' }))).kind).toBe('invalid');
+  });
+
   it('état illisible (403) : la publication continue', async () => {
     const { calls, client } = fakeServer(initDocument(), uploaded, json(403, { message: 'forbidden' }), () => created('urn:li:share:12'));
     await expect(client.publish('TOKEN', documentRequest())).resolves.toMatchObject({ postUrn: 'urn:li:share:12' });

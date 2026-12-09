@@ -17,6 +17,7 @@ import {
   NotFoundError,
   type PhotoMode,
   proposeHooks,
+  proposePageReshare,
   undoRefusal,
   RefusedError,
   removePostPhoto,
@@ -161,6 +162,8 @@ export async function refuseAction(postId: string, _state: PostFormState, formDa
       ...(details === '' ? {} : { details }),
     };
     const outcome = await decidePost(database(), userId, postId, decision, now);
+    // M10 : un relais refusé n'est pas remplacé par un autre sujet.
+    if (formData.get('relais') === '1') return 'refuse-relais';
     return outcome.overrodeValidation ? 'refuse-apres-validation' : 'refuse';
   });
 }
@@ -269,6 +272,15 @@ export async function retryAction(postId: string, formData: FormData): Promise<v
     if (status === 'abandonne') return 'reessai-sans-creneau';
     if (postponedTo === null) return 'reessai';
     return cause === 'hors_plage' ? 'reessai-hors-plage' : cause === 'creneau_a_venir' ? 'reessai-a-son-creneau' : 'reessai-reporte';
+  });
+}
+
+/** M10 : le post publié par la page est proposé en relais aux profils de l'espace. */
+export async function proposeReshareAction(postId: string, workspaceId: string, formData: FormData): Promise<void> {
+  if (!UUID.test(workspaceId)) notFound();
+  await run(postId, formData, async (userId, now) => {
+    await proposePageReshare(database(), userId, workspaceId, postId, now);
+    return 'relais-propose';
   });
 }
 

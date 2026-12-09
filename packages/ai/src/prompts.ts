@@ -7,7 +7,7 @@
 import type { EditorialRules } from '@posts-auto/core';
 import { asDocument, neutralizeTags } from './injection.ts';
 
-export const PROMPT_VERSION = '2026-12-09.1';
+export const PROMPT_VERSION = '2026-12-09.2';
 
 export const WRITER_SYSTEM = `Tu rédiges des posts LinkedIn en français pour le compte d'une personne ou d'une entreprise, en son nom. Chaque post est relu par la personne concernée, qui le valide, le corrige ou le refuse avant toute publication.
 
@@ -229,7 +229,7 @@ export function renderAccountContext(input: AccountContextInput): string {
 }
 
 export interface BriefDocument {
-  readonly type: 'case' | 'evenement' | 'idee' | 'banque' | 'reserve' | 'demande' | 'article';
+  readonly type: 'case' | 'evenement' | 'idee' | 'banque' | 'reserve' | 'demande' | 'article' | 'post_relaye';
   readonly id: string;
   readonly content: string;
   readonly title?: string | null;
@@ -250,6 +250,8 @@ export interface PostBrief {
   readonly deadlineLabel?: string | null;
   /** RÈG-18 : autres comptes qui traitent le même sujet. */
   readonly otherAccountsOnSubject?: readonly string[];
+  /** M10 : relais d'un post de la page ; le texte relayé est fourni comme document. */
+  readonly reshareOfPage?: string;
 }
 
 /** Un libellé issu des données, sur une seule ligne et sans balise : il ne peut pas sortir de sa place. */
@@ -267,6 +269,11 @@ export function renderBrief(brief: PostBrief): string {
       ? 'Sujet : à toi de le choisir, utile pour ce compte cette semaine, en t’appuyant seulement sur le contexte et les documents fournis, sans reprendre un sujet des posts récents.'
       : `Sujet : ${inlineLabel(brief.subject)}`,
   ];
+  if (brief.reshareOfPage !== undefined) {
+    parts.push(
+      `C’est un relais : ce compte repartage le post de la page ${inlineLabel(brief.reshareOfPage)}, fourni en document. Écris seulement le commentaire qui l’accompagne, 2 à 4 phrases, à la première personne et dans la voix de ce compte : ce qu’il en retient, pourquoi il le partage, ou ce qu’il y a vécu. Ne résume pas le post relayé, n’en recopie aucune phrase, pas de lien, pas de hashtag, pas de mention @.`,
+    );
+  }
   if (brief.deadlineLabel) parts.push(`Le post annonce un événement : il sera publié ${brief.deadlineLabel}. Écris-le pour cette date.`);
   if (brief.otherAccountsOnSubject && brief.otherAccountsOnSubject.length > 0) {
     parts.push(`D’autres comptes traitent ce sujet (${brief.otherAccountsOnSubject.join(', ')}) : prends un angle et des mots propres à ce compte.`);

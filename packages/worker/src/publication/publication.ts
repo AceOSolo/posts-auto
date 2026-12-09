@@ -37,6 +37,8 @@ import {
   LinkedInError,
   MEDIA_MISSING_CODE,
   MEDIA_UNAVAILABLE_CODE,
+  RESHARE_NEEDS_API_CODE,
+  RESHARE_PARENT_MISSING_CODE,
   afterRateLimitReset,
   describeFinalFailure,
   describeForUser,
@@ -968,6 +970,8 @@ interface ClaimedAttempt {
   /** Le premier commentaire validé, lu sous le verrou de la tentative. */
   readonly firstComment: string | null;
   readonly media: readonly { storage_key: string; mime: string; alt_text: string | null }[];
+  /** M10 : relais d'un post de la page. `missing` : ce post n'est pas (ou plus) en ligne. */
+  readonly reshare: { readonly urn: string } | { readonly missing: true } | null;
 }
 
 async function claimNextAttempt(deps: PublicationDeps, now: Date, report: PublicationReport): Promise<ClaimedAttempt | { readonly manualPostId: string } | { readonly heldPostId: string } | null> {
@@ -993,6 +997,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
         visualNeedsReviewSql.as('visual_needs_review'),
         visualRequestOpenSql.as('visual_request_open'),
         'a.publish_mode as account_mode',
+        'p.reshare_of_post_id',
         'a.display_name as account_display_name',
         'a.holder_user_id',
         'cv.body as current_body',
@@ -1068,6 +1073,11 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
       .where('pm.post_id', '=', post.id)
       .orderBy('pm.position')
       .execute();
+    const parent =
+      post.reshare_of_post_id === null
+        ? null
+        : await trx.selectFrom('posts').select(['status', 'external_post_urn']).where('id', '=', post.reshare_of_post_id).executeTakeFirst();
+    const reshare = post.reshare_of_post_id === null ? null : parent?.status === 'publie' && parent.external_post_urn !== null ? { urn: parent.external_post_urn } : { missing: true as const };
 
     return {
       attemptId: attemptRow.id,
@@ -1080,6 +1090,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
       body: version?.body ?? null,
       firstComment: post.first_comment,
       media,
+      reshare,
     };
   });
 }
@@ -1114,7 +1125,16 @@ async function processNextAttempt(deps: PublicationDeps, clock: () => Date, repo
 
   let outcome: { ok: true; postUrn: string | null; url: string | null } | { ok: false; error: LinkedInError };
   const prepared = claimed.webhook === null ? await prepare(deps, claimed) : await prepareWebhook(deps, claimed);
-  if (!prepared.ok) {
+  if (claimed.reshare !== null && ('missing' in claimed.reshare || claimed.webhook !== null)) {
+    // M10 : un relais part seulement par l'API, et seulement si le post de la page est en ligne.
+    outcome = {
+      ok: false,
+      error:
+        'missing' in claimed.reshare
+          ? localFailure('Post de la page à relayer absent de LinkedIn', false, 'invalid', RESHARE_PARENT_MISSING_CODE)
+          : localFailure('Relais impossible par un webhook', false, 'invalid', RESHARE_NEEDS_API_CODE),
+    };
+  } else if (!prepared.ok) {
     outcome = prepared;
   } else if (claimed.webhook !== null) {
     outcome = await sendToWebhook(deps, claimed, claimed.webhook, prepared.text, prepared.images, clock());
@@ -1125,6 +1145,7 @@ async function processNextAttempt(deps: PublicationDeps, clock: () => Date, repo
         text: prepared.text,
         images: prepared.images,
         ...('document' in prepared && prepared.document !== undefined && { document: prepared.document as { bytes: Uint8Array; title: string } }),
+        ...(claimed.reshare !== null && 'urn' in claimed.reshare && { reshareOf: claimed.reshare.urn }),
       });
       outcome = { ok: true, ...result };
     } catch (error) {

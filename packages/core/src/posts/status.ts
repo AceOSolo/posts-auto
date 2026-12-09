@@ -57,6 +57,7 @@ export const ABANDON_REASONS = {
   plus_de_creneau: 'Aucun créneau libre disponible',
   compte_deconnecte: 'Compte LinkedIn déconnecté',
   manuel: 'Abandon décidé par un administrateur',
+  relais_decline: 'Relais refusé par le titulaire',
 } as const;
 
 export type AbandonReason = keyof typeof ABANDON_REASONS;

@@ -14,6 +14,8 @@ export interface PostSource {
   readonly ideaId?: string;
   readonly eventId?: string;
   readonly requestId?: string;
+  /** M10 : post de la page relayé par ce post. */
+  readonly reshareOfPostId?: string;
 }
 
 export interface NewPost {
@@ -55,6 +57,7 @@ export async function insertGeneratedPost(trx: Tx, post: NewPost, now: Date): Pr
       idea_id: post.source.ideaId ?? null,
       event_id: post.source.eventId ?? null,
       request_id: post.source.requestId ?? null,
+      reshare_of_post_id: post.source.reshareOfPostId ?? null,
       generation_run_id: post.runId,
       source_note: post.summary.slice(0, 300),
       replaces_post_id: post.replacesPostId ?? null,

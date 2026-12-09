@@ -27,6 +27,8 @@ export interface PublishRequest {
   readonly textOptions?: LittleTextOptions;
   /** VIS-10 : carrousel (document PDF) ; remplace les images. */
   readonly document?: { readonly bytes: Uint8Array; readonly title: string };
+  /** M10 : relais d'un post existant (urn:li:share:… ou urn:li:ugcPost:…), avec un commentaire ; sans média. */
+  readonly reshareOf?: string;
 }
 
 export interface PublishedPost {
@@ -122,6 +124,7 @@ export class LinkedInHttpClient implements LinkedInPublisher {
     if (imageIds.length === 1) body['content'] = { media: imageIds[0] };
     if (imageIds.length > 1) body['content'] = { multiImage: { images: imageIds } };
     if (request.document !== undefined && documentId !== null) body['content'] = { media: { id: documentId, title: request.document.title.slice(0, 200) } };
+    if (request.reshareOf !== undefined) body['reshareContext'] = { parent: request.reshareOf };
 
     const hasMedia = imageIds.length > 0 || documentId !== null;
     const response = await this.#call('post_create', `${this.#baseUrl}/posts`, {
@@ -261,4 +264,8 @@ function validate(request: PublishRequest): void {
   if (request.images.length > MAX_IMAGES_PER_POST) throw reject(`Au plus ${MAX_IMAGES_PER_POST} images par post`);
   if (request.document !== undefined && request.images.length > 0) throw reject('Un carrousel PDF ne s’accompagne pas d’images');
   if (request.document !== undefined && request.document.bytes.length > 100 * 1024 * 1024) throw reject('Document de plus de 100 Mo');
+  if (request.reshareOf !== undefined) {
+    if (!/^urn:li:(share|ugcPost):[\w-]+$/.test(request.reshareOf)) throw reject('Post relayé invalide');
+    if (request.images.length > 0 || request.document !== undefined) throw reject('Un relais ne s’accompagne pas de média');
+  }
 }

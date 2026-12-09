@@ -416,6 +416,8 @@ export interface PostDetail extends PostCard {
   readonly canUndoRefusal: boolean;
   /** X2-06 : à valider par d'autres personnes, nommées ici ; null si la personne décide elle-même. */
   readonly waitingFor: readonly string[] | null;
+  /** M10 : ce post relaie un post de la page ; le texte affiché est le commentaire du relais. */
+  readonly reshareOf: { readonly pageName: string; readonly excerpt: string; readonly url: string | null } | null;
 }
 
 /**
@@ -448,13 +450,27 @@ export async function getPostDetail(db: Database, userId: string, postId: string
   const read = await readPostDetail(db, userId, postId, now);
   // Lu en contexte système, après la vérification d'accès : le destinataire peut être hors de vue.
   const recipient = read.uncertain ? await uncertainOrderRecipient(db, postId) : null;
-  const detail = { ...read, uncertainRecipient: recipient === null ? null : { name: recipient.name, isMe: recipient.userId === userId } };
+  // M10 : le post de la page relayé, que le titulaire d'un profil ne voit pas forcément.
+  const reshareOf = await asSystem(db, async (trx) => {
+    const parent = await trx
+      .selectFrom('posts as child')
+      .innerJoin('posts as p', 'p.id', 'child.reshare_of_post_id')
+      .innerJoin('social_accounts as a', 'a.id', 'p.account_id')
+      .leftJoin('post_versions as v', 'v.id', 'p.current_version_id')
+      .select(['a.display_name', 'v.body', 'p.external_post_url'])
+      .where('child.id', '=', postId)
+      .executeTakeFirst();
+    if (parent === undefined) return null;
+    const text = (parent.body ?? '').replace(/\s+/g, ' ').trim();
+    return { pageName: parent.display_name ?? 'la page', excerpt: text.length > 280 ? `${text.slice(0, 280)}…` : text, url: parent.external_post_url };
+  });
+  const detail = { ...read, reshareOf, uncertainRecipient: recipient === null ? null : { name: recipient.name, isMe: recipient.userId === userId } };
   if (detail.waitingFor === null) return detail;
   const people = (await accountDeciderNames(db, [detail.accountId])).get(detail.accountId) ?? [];
   return { ...detail, waitingFor: people.map((person) => person.name) };
 }
 
-async function readPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<Omit<PostDetail, 'uncertainRecipient'>> {
+async function readPostDetail(db: Database, userId: string, postId: string, now: Date): Promise<Omit<PostDetail, 'uncertainRecipient' | 'reshareOf'>> {
   return asUser(db, userId, async (trx) => {
     const row = await baseQuery(trx)
       .leftJoin('users as decider', 'decider.id', 'p.decided_by')

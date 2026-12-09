@@ -21,6 +21,7 @@ import { openVisualSession, photoPlan, tryPrepareVisual } from '../visuals/sessi
 import { activeAiHold } from './ai-guard.ts';
 import { BoundedDispatcher, runGrouped } from './dispatcher.ts';
 import { loadAccounts, loadOccupied, loadOtherPosts, loadSettings } from './load.ts';
+import { loadReshareParent, reshareRules } from './reshare.ts';
 import { accountContext, insertGeneratedPost, recordUsage, slotLabel } from './store.ts';
 import type { GenerationDeps } from './weekly.ts';
 
@@ -124,7 +125,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
     const r = await trx
       .selectFrom('post_requests as r')
       .leftJoin('users as u', 'u.id', 'r.created_by')
-      .select(['r.id', 'r.workspace_id', 'r.raw_text', 'r.title', 'r.details', 'r.links', 'r.wished_at', 'r.attempts', 'r.created_by', 'r.requester_label', 'u.full_name', 'u.email'])
+      .select(['r.id', 'r.workspace_id', 'r.raw_text', 'r.title', 'r.details', 'r.links', 'r.wished_at', 'r.attempts', 'r.created_by', 'r.requester_label', 'r.reshare_of_post_id', 'u.full_name', 'u.email'])
       .where('r.id', '=', requestId)
       .executeTakeFirstOrThrow();
     const accountIds = (await trx.selectFrom('request_accounts').select('account_id').where('request_id', '=', requestId).execute()).map((a) => a.account_id);
@@ -154,9 +155,18 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
     return 'impossible';
   }
 
+  // M10 : relais d'un post de la page ; il ne part que si ce post existe encore.
+  const parent = request.reshare_of_post_id === null ? null : await asSystem(db, (trx) => loadReshareParent(trx, request.reshare_of_post_id as string));
+  if (request.reshare_of_post_id !== null && parent === null) {
+    await finish('impossible', 'Le post de la page à relayer n’existe plus.', null);
+    return 'impossible';
+  }
+
   const text = [request.raw_text, request.details].filter((t): t is string => t !== null && t.trim() !== '').join('\n\n');
   const subject = (request.title ?? text.split(/\r?\n/)[0] ?? 'Demande de post').trim().slice(0, 160);
   const editorial = await asSystem(db, (trx) => currentEditorialLine(trx, workspaceId));
+  // M10 : un relais est un commentaire court, sans question imposée.
+  const rules = parent === null ? editorial.rules : reshareRules(editorial.rules);
   const offer = await asSystem(db, (trx) => offerItems(trx, workspaceId));
   const otherPosts = await asSystem(db, (trx) => loadOtherPosts(trx, workspaceId, now));
   const followups: string[] = request.existing.map((p) => `Post déjà rédigé pour le ${slotLabel(p.scheduled_at, settings.calendar.timeZone)}.`);
@@ -171,7 +181,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
   const reportPosts: Record<string, unknown>[] = [];
   let trialBlocked = false;
   // Les photos de la demande font le visuel ; sans photo, un visuel est préparé (1c).
-  const visuals = request.photos.length > 0 ? null : await openVisualSession(deps, workspaceId, accounts.map((a) => a.profile.accountId), now);
+  const visuals = request.photos.length > 0 || parent !== null ? null : await openVisualSession(deps, workspaceId, accounts.map((a) => a.profile.accountId), now);
   try {
     for (const account of accounts) {
       const accountId = account.profile.accountId;
@@ -213,19 +223,23 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
         scheduledAtLabel: label,
         originLabel: `demande ponctuelle de ${author}`,
         subject,
-        documents: [{ type: 'demande' as const, id: `demande-${requestId.slice(0, 8)}`, content: text }],
-        links: request.links,
+        documents:
+          parent === null
+            ? [{ type: 'demande' as const, id: `demande-${requestId.slice(0, 8)}`, content: text }]
+            : [{ type: 'post_relaye' as const, id: 'post-relaye', content: parent.text }],
+        links: parent === null ? request.links : [],
         otherAccountsOnSubject: accounts.filter((a) => a !== account).map((a) => a.profile.displayName ?? 'Compte'),
+        ...(parent !== null && { reshareOfPage: parent.pageName }),
       };
       const outcome = await writePost(model, {
-        context: accountContext(settings.name, editorial, editorial.rules, offer, account),
+        context: accountContext(settings.name, editorial, rules, offer, account),
         task: renderBrief(brief),
         purpose: 'write',
-        rules: editorial.rules,
+        rules,
         bannedPhrases: editorial.bannedPhrases,
-        externalContents: [text],
+        externalContents: parent === null ? [text] : [parent.text],
         otherPosts,
-        allowedLinks: [...request.links, ...extractLinks(text)],
+        allowedLinks: parent === null ? [...request.links, ...extractLinks(text)] : [],
         ownWriting: account.ownWriting ?? [],
       });
       const visual =
@@ -248,7 +262,7 @@ async function processRequest(deps: GenerationDeps, requestId: string, clock: ()
             mustPublishBy: null,
             isOptional: false,
             origin: 'request',
-            source: { requestId },
+            source: { requestId, ...(parent !== null && { reshareOfPostId: parent.postId }) },
             runId: run.id,
             body: outcome.body,
             summary: subject,
