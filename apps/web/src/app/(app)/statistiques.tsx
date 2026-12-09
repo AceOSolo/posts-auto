@@ -1,7 +1,9 @@
 import { isManagedByAgency, monthlyOverview, valueSummary } from '@posts-auto/services';
 import Link from 'next/link';
+import { Suspense } from 'react';
 import { database } from '../../server/context.ts';
 import styles from './accueil.module.css';
+import { ProfileTotals } from './profile-figures.tsx';
 import { reportEmailAction } from './tableau/[workspaceId]/actions.ts';
 
 const number = new Intl.NumberFormat('fr-FR');
@@ -53,7 +55,7 @@ export async function MonthlyStats({ userId, workspaceId, workspaceName, now }: 
           )}
         </p>
       ) : totals.withStats === 0 ? (
-        <p className="muted">{profilesUnavailable ? 'Les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.' : 'Pas encore de statistiques ce mois-ci : elles arrivent quelques jours après la publication.'}</p>
+        <p className="muted">{profilesUnavailable ? 'Pas de statistiques de page ce mois-ci. Les chiffres des profils sont lus en direct sur LinkedIn, ci-dessous.' : 'Pas encore de statistiques ce mois-ci : elles arrivent quelques jours après la publication.'}</p>
       ) : (
         <ul className={styles.stats}>
           <li>
@@ -70,7 +72,13 @@ export async function MonthlyStats({ userId, workspaceId, workspaceName, now }: 
           </li>
         </ul>
       )}
-      {totals.withStats > 0 && profilesUnavailable && <p className="hint">Ces chiffres portent sur les pages : les statistiques des profils ne sont pas disponibles pour le moment.</p>}
+      {totals.withStats > 0 && profilesUnavailable && <p className="hint">Ces chiffres portent sur les pages. Ceux des profils sont lus en direct sur LinkedIn, ci-dessous.</p>}
+      {/* M5 (D1) : chiffres des profils lus en direct, sans faire attendre l'accueil. */}
+      {monthly.statsIncluded && !agencyContact && (
+        <Suspense fallback={<p className="hint">Lecture des chiffres de LinkedIn…</p>}>
+          <ProfileTotals userId={userId} workspaceId={workspaceId} />
+        </Suspense>
+      )}
       {monthly.followers.map((f) => (
         <p key={f.name}>
           Abonnés de {f.name} : {f.start} → {f.end}

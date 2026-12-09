@@ -6,6 +6,7 @@ import {
   TIME_BANDS,
   WEEKDAY_NAMES,
   accountAvatar,
+  canSeeProfileFigures,
   connectionApproval,
   getAccountProfile,
   getLearnedPreferences,
@@ -18,6 +19,7 @@ import {
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
+import { Suspense } from 'react';
 import { Flash } from '../../../../../../components/flash.tsx';
 import { PageHeader } from '../../../../../../components/page-header.tsx';
 import { SubmitButton } from '../../../../../../components/submit-button.tsx';
@@ -25,6 +27,7 @@ import { database } from '../../../../../../server/context.ts';
 import { messageFor } from '../../../../../../server/messages.ts';
 import { requireUserId } from '../../../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../../../server/workspace-members.ts';
+import { ProfileFigures } from '../../../../profile-figures.tsx';
 import { AccountSettings } from '../../account-settings.tsx';
 import { addExampleAction, addSuggestedSlotAction, declareAvatarAction, deleteExampleAction, revokeAvatarAction, savePreferencesAction, saveProfileAction } from '../../../fiche-actions.ts';
 import { SLOT_ROWS } from '../../../fiche-constants.ts';
@@ -74,6 +77,7 @@ export default async function AccountProfilePage({
   const canEditExamples = rights.canEditAll || rights.canEditOwn;
   const lockAll = !rights.canEditAll;
   const moments = await postingTimesAdvice(db, userId, accountId, new Date(), profile.usualSlots);
+  const showFigures = profile.kind === 'profile' && (await canSeeProfileFigures(db, userId, accountId));
   const unit = moments.metric === 'taux' ? 'interactions pour 1 000 impressions' : 'interactions par post';
   const canEditProfile = rights.canEditAll || rights.canEditOwn;
   const perWeek = (count: number) => `${count} post${count > 1 ? 's' : ''} par semaine`;
@@ -193,6 +197,16 @@ export default async function AccountProfilePage({
       </section>
 
       {account !== undefined && <AccountSettings workspaceId={workspaceId} account={account} members={members} delegates={delegates} canManage={canManage} canResume={canResume} billedHere={billedHere} />}
+
+      {/* M5 (D1) : résultats du profil lus en direct sur LinkedIn, pour le titulaire et ses délégués. */}
+      {showFigures && (
+        <section aria-labelledby="resultats-titre" id="resultats">
+          <h2 id="resultats-titre">Résultats des posts</h2>
+          <Suspense fallback={<p className="hint">Lecture des chiffres de LinkedIn…</p>}>
+            <ProfileFigures userId={userId} accountId={accountId} managedByAgency={!billedHere} />
+          </Suspense>
+        </section>
+      )}
 
       <section aria-labelledby="moments-titre" id="moments">
         <h2 id="moments-titre">Meilleurs moments pour publier</h2>

@@ -89,6 +89,7 @@ export * from './reporting/monthly.ts';
 export * from './reporting/posting-times.ts';
 export * from './reporting/value.ts';
 export * from './reporting/team.ts';
+export * from './reporting/profile-stats.ts';
 export * from './visuals/avatars.ts';
 export * from './visuals/branding.ts';
 export * from './visuals/canva.ts';

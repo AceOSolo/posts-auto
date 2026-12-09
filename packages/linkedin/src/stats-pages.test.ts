@@ -47,10 +47,37 @@ describe('statistiques LinkedIn (SUI-03)', () => {
     await expect(offline.followers({ accessToken: 't', organizationUrn: 'urn:li:organization:9' })).rejects.toMatchObject({ kind: 'network' });
   });
 
+  it('M5 : chiffres d’un post de profil lus en direct (impressions, réactions)', async () => {
+    const counts: Record<string, number> = { IMPRESSION: 640, REACTION: 9 };
+    const f = fetcher((url) => json({ elements: [{ count: counts[/queryType=(\w+)/.exec(url)?.[1] ?? ''] }] }));
+    const stats = new LinkedInStatsClient({ apiVersion: '202610', fetch: f.impl });
+    expect(await stats.memberPostFigures({ accessToken: 't', postUrn: 'urn:li:ugcPost:7' })).toEqual({ impressions: 640, reactions: 9 });
+    expect(f.urls).toHaveLength(2);
+    expect(f.urls[0]).toContain('/rest/memberCreatorPostAnalytics?q=entity&entity=(ugc:urn%3Ali%3AugcPost%3A7)');
+    expect(f.urls.join(' ')).toContain('aggregation=TOTAL');
+    const forbidden = new LinkedInStatsClient({ apiVersion: '202610', fetch: fetcher(() => json({}, 403)).impl });
+    expect(await forbidden.memberPostFigures({ accessToken: 't', postUrn: 'urn:li:share:7' })).toBeNull();
+  });
+
+  it('M5 : total du profil sur une période (q=me) ; éléments additionnés, liste vide = 0', async () => {
+    const f = fetcher((url) => (url.includes('MEMBERS_REACHED') ? json({ elements: [] }) : json({ elements: [{ count: 300 }, { count: 45 }] })));
+    const stats = new LinkedInStatsClient({ apiVersion: '202610', fetch: f.impl });
+    const totals = await stats.memberTotals({ accessToken: 't', from: new Date('2026-11-09T00:00:00Z'), to: new Date('2026-12-09T00:00:00Z') });
+    expect(totals).toEqual({ impressions: 345, membersReached: 0 });
+    expect(f.urls[0]).toContain('q=me&queryType=IMPRESSION&aggregation=TOTAL&dateRange=(start:(day:9,month:11,year:2026),end:(day:9,month:12,year:2026))');
+    const forbidden = new LinkedInStatsClient({ apiVersion: '202610', fetch: fetcher(() => json({}, 401)).impl });
+    expect(await forbidden.memberTotals({ accessToken: 't', from: new Date(), to: new Date() })).toBeNull();
+  });
+
   it('statistiques simulées : stables pour un même post', async () => {
     const fake = new FakeLinkedInStats();
     expect(await fake.postStats({ postUrn: 'urn:li:share:1' })).toEqual(await fake.postStats({ postUrn: 'urn:li:share:1' }));
     expect(await fake.followers({ organizationUrn: 'urn:li:organization:1' })).toBeGreaterThanOrEqual(500);
+    const from = new Date('2026-11-09T00:00:00Z');
+    const to = new Date('2026-12-09T00:00:00Z');
+    const totals = await fake.memberTotals({ accessToken: 'a', from, to });
+    expect(totals).toEqual(await fake.memberTotals({ accessToken: 'a', from, to }));
+    expect(totals.membersReached).toBeLessThan(totals.impressions ?? 0);
   });
 });
 
@@ -81,7 +108,7 @@ describe('pages d’entreprise (LNK-02, PUB-08)', () => {
 
   it('une seule liste de permissions, sans celle réservée à la publicité', () => {
     expect(connectionScopes(false)).toEqual(['openid', 'profile', 'w_member_social']);
-    expect(connectionScopes(true)).toEqual(['openid', 'profile', 'w_member_social', 'w_organization_social', 'r_organization_social', 'rw_organization_admin']);
+    expect(connectionScopes(true)).toEqual(['openid', 'profile', 'w_member_social', 'w_organization_social', 'r_organization_social', 'rw_organization_admin', 'r_member_postAnalytics']);
     expect(connectionScopes(true)).not.toContain('r_organization_admin');
   });
 

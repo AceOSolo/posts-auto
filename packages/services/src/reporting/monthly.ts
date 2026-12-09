@@ -358,9 +358,9 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
     w.text(
       `Sur ${data.totals.withStats} post${data.totals.withStats > 1 ? 's' : ''} mesuré${data.totals.withStats > 1 ? 's' : ''} : ${nf(data.totals.impressions)} impressions, ${nf(data.totals.reactions)} réactions, ${nf(data.totals.comments)} commentaire${data.totals.comments > 1 ? 's' : ''}, ${nf(data.totals.shares)} partage${data.totals.shares > 1 ? 's' : ''}.`,
     );
-    if ((data.totals.profilesUnavailable ?? 0) > 0) w.text('Ces chiffres portent sur les pages : les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.');
+    if ((data.totals.profilesUnavailable ?? 0) > 0) w.text('Ces chiffres portent sur les pages. LinkedIn n’autorise pas à conserver ceux des profils : ils se consultent en direct dans Rostra.');
   } else if ((data.totals.profilesUnavailable ?? 0) > 0) {
-    w.text('Les statistiques des profils LinkedIn ne sont pas disponibles pour le moment.');
+    w.text('LinkedIn n’autorise pas à conserver les statistiques des profils : elles se consultent en direct dans Rostra.');
   } else {
     w.text('Statistiques LinkedIn non disponibles pour ce mois (permission de lecture des statistiques non accordée, ou posts trop récents).');
   }

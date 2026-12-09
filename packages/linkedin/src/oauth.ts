@@ -178,7 +178,7 @@ export class FakeLinkedInOAuth implements LinkedInOAuth {
 
   async exchangeCode(code: string, now: Date): Promise<TokenSet> {
     if (!code.startsWith('fake-')) throw authError('Code inconnu');
-    const scopes = code.startsWith('fake-p-') ? [...PROFILE_SCOPES, 'w_organization_social', 'r_organization_social', 'rw_organization_admin'] : [...PROFILE_SCOPES];
+    const scopes = code.startsWith('fake-p-') ? [...PROFILE_SCOPES, 'w_organization_social', 'r_organization_social', 'rw_organization_admin', 'r_member_postAnalytics'] : [...PROFILE_SCOPES];
     return { accessToken: `token-${code}`, expiresAt: new Date(now.getTime() + 60 * 86_400_000), refreshToken: null, refreshExpiresAt: null, scopes };
   }
 

@@ -6,12 +6,18 @@
  * - GET /rest/organizations/{id} : nom de chaque page.
  * Permissions de la Community Management API : w_organization_social (publier),
  * r_organization_social (lire les posts de la page), rw_organization_admin (rôles et
- * statistiques). Elles ne sont accordées qu'après validation de l'accès par LinkedIn (8.2).
+ * statistiques), et r_member_postAnalytics (statistiques des posts d'un profil, M5). Elles ne
+ * sont accordées qu'après validation de l'accès par LinkedIn (8.2).
  */
 import { LinkedInError } from './errors.ts';
 import { PROFILE_SCOPES } from './oauth.ts';
 
-export const PAGE_SCOPES = [...PROFILE_SCOPES, 'w_organization_social', 'r_organization_social', 'rw_organization_admin'] as const;
+/**
+ * r_member_postAnalytics (M5, décision D1) : statistiques des posts du profil, lues en direct,
+ * jamais conservées. Elle relève aussi de la Community Management API et se demande avec elle.
+ */
+export const MEMBER_ANALYTICS_SCOPE = 'r_member_postAnalytics';
+export const PAGE_SCOPES = [...PROFILE_SCOPES, 'w_organization_social', 'r_organization_social', 'rw_organization_admin', MEMBER_ANALYTICS_SCOPE] as const;
 export const PAGE_PUBLISH_SCOPE = 'w_organization_social';
 /** Rôles LinkedIn autorisés à publier au nom d'une page. */
 const PUBLISHING_ROLES = new Set(['ADMINISTRATOR', 'CONTENT_ADMIN', 'DIRECT_SPONSORED_CONTENT_POSTER']);

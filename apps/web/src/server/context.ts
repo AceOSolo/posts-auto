@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { type TextModel, modelFromEnv } from '@posts-auto/ai';
 import { DEFAULT_DATABASE_URL, type Database, createDatabase } from '@posts-auto/db';
-import { FakeLinkedInOAuth, FakeLinkedInPages, type LinkedInOAuth, LinkedInOAuthClient, type LinkedInPages, LinkedInPagesClient } from '@posts-auto/linkedin';
+import { FakeLinkedInOAuth, FakeLinkedInPages, FakeLinkedInStats, type LinkedInOAuth, LinkedInOAuthClient, type LinkedInPages, LinkedInPagesClient, type LinkedInStats, LinkedInStatsClient } from '@posts-auto/linkedin';
 import { FileMediaStore, type MediaStore, TokenCipher } from '@posts-auto/worker';
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi } from '@posts-auto/visuals';
 import { type BillingProvider, FakeBilling, FakeSsoProvider, type Mailer, type SsoProvider, StripeBilling, googleProvider, mailerFromEnv, microsoftProvider } from '@posts-auto/services';
@@ -63,6 +63,12 @@ export function linkedinOAuth(): LinkedInOAuth | null {
 export function linkedinPages(): LinkedInPages {
   if (process.env['LINKEDIN_MODE'] === 'fake') return new FakeLinkedInPages();
   return new LinkedInPagesClient({ apiVersion: process.env['LINKEDIN_API_VERSION'] ?? '202610' });
+}
+
+/** M5 : statistiques des profils, lues en direct à l'ouverture de l'écran (simulées en LINKEDIN_MODE=fake). */
+export function linkedinStats(): LinkedInStats {
+  if (process.env['LINKEDIN_MODE'] === 'fake') return new FakeLinkedInStats();
+  return new LinkedInStatsClient({ apiVersion: process.env['LINKEDIN_API_VERSION'] ?? '202610' });
 }
 
 /**
