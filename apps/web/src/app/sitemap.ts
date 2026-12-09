@@ -14,6 +14,6 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     (identity) => identity.final,
     () => false,
   );
-  const pages = ['', '/tarifs', '/pme-eti', '/agences', '/confiance', '/testeur-post-linkedin', '/aide', ...HELP_ARTICLES.map((a) => `/aide/${a.slug}`), '/statut', '/en', '/comment-fonctionne-la-redaction', ...(final ? legal : [])];
+  const pages = ['', '/tarifs', '/pme-eti', '/agences', '/confiance', '/testeur-post-linkedin', '/exemple-de-post-linkedin', '/aide', ...HELP_ARTICLES.map((a) => `/aide/${a.slug}`), '/statut', '/en', '/comment-fonctionne-la-redaction', ...(final ? legal : [])];
   return pages.map((path) => ({ url: `${base}${path || '/'}`, changeFrequency: path === '' ? 'weekly' : 'monthly', priority: path === '' ? 1 : 0.5 }));
 }

@@ -52,6 +52,16 @@ export function renderSamplePostTask(input: SamplePostInput): string {
   ].join('\n\n');
 }
 
+/** Lignes faites uniquement de hashtags, retirées : la règle par défaut de Rostra n'en met aucun. */
+export function withoutHashtagLines(body: string): string {
+  return body
+    .split('\n')
+    .filter((line) => !/^\s*(#[\p{L}\p{N}_]+\s*)+$/u.test(line))
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export async function writeSamplePost(model: TextModel, input: SamplePostInput): Promise<{ draft: SamplePostDraft; call: UsageRecord }> {
   const result = await model.call({
     purpose: 'write',
@@ -65,7 +75,7 @@ export async function writeSamplePost(model: TextModel, input: SamplePostInput):
   return {
     call: { purpose: 'write', provider: result.provider, model: result.model, usage: result.usage },
     draft: {
-      body: v.body.trim().slice(0, 3000),
+      body: withoutHashtagLines(v.body).slice(0, 3000),
       summary: v.summary.replace(/\s+/g, ' ').trim().slice(0, 300),
       suspiciousInstructions: [...new Set([...detectInjection(input.pages.map((p) => p.text).join('\n')), ...v.ignoredInstructions])],
     },

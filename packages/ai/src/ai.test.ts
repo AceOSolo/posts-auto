@@ -567,3 +567,11 @@ describe('langue des posts (M18)', () => {
     expect(renderAccountContext(base)).not.toContain('Langue des posts');
   });
 });
+
+describe('post d’exemple sans hashtag (M16)', () => {
+  it('retire les lignes faites uniquement de hashtags, pas un # dans une phrase', async () => {
+    const { withoutHashtagLines } = await import('./sample-post.ts');
+    expect(withoutHashtagLines('Un post utile.\n\nUne question ?\n\n#DUERP #QHSE')).toBe('Un post utile.\n\nUne question ?');
+    expect(withoutHashtagLines('Je code en C# depuis 10 ans.')).toBe('Je code en C# depuis 10 ans.');
+  });
+});

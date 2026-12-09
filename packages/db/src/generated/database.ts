@@ -698,6 +698,16 @@ export interface PostVersions {
   workspace_id: string;
 }
 
+export interface PublicSampleRuns {
+  body: string;
+  company: string | null;
+  cost_usd: Generated<Numeric>;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  ip_hash: string;
+  website: string;
+}
+
 export interface PublishAttempts {
   attempt: number;
   error_code: string | null;
@@ -1144,6 +1154,7 @@ export interface DB {
   post_status_history: PostStatusHistory;
   post_versions: PostVersions;
   posts: Posts;
+  public_sample_runs: PublicSampleRuns;
   publish_attempts: PublishAttempts;
   push_subscriptions: PushSubscriptions;
   quota_pack_offers: QuotaPackOffers;
