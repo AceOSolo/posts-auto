@@ -29,8 +29,17 @@ export interface PublishRequest {
   readonly textOptions?: LittleTextOptions;
   /** VIS-10 : carrousel (document PDF) ; remplace les images. */
   readonly document?: { readonly bytes: Uint8Array; readonly title: string };
-  /** M4 : vidéo MP4 fournie par le client ; remplace images et document. */
-  readonly video?: { readonly bytes: Uint8Array; readonly title?: string };
+  /**
+   * M4 : vidéo MP4 fournie par le client ; remplace images et document. `uploaded` : la même
+   * vidéo déjà envoyée par un essai précédent (identifiant LinkedIn et heure d'envoi), qui
+   * n'est pas renvoyée ; `onUploaded` garde l'identifiant d'un nouvel envoi pour les essais suivants.
+   */
+  readonly video?: {
+    readonly bytes: Uint8Array;
+    readonly title?: string;
+    readonly uploaded?: { readonly urn: string; readonly at: Date };
+    readonly onUploaded?: (urn: string) => Promise<void>;
+  };
   /** M4 : sondage ; un post-sondage ne porte aucun média. */
   readonly poll?: PublishPoll;
   /** M10 : relais d'un post existant (urn:li:share:… ou urn:li:ugcPost:…), avec un commentaire ; sans média. */
@@ -80,15 +89,28 @@ export interface LinkedInHttpClientOptions {
   readonly baseUrl?: string;
   /** Attente maximale du traitement d'un média par LinkedIn. */
   readonly mediaWaitMs?: number;
+  /** Attente maximale du traitement d'une vidéo pendant un essai. */
+  readonly videoWaitMs?: number;
   /** Pour les tests. */
   readonly sleep?: (ms: number) => Promise<void>;
+  /** Pour les tests : l'heure, en millisecondes. */
+  readonly now?: () => number;
 }
 
 /** Intervalle entre deux lectures de l'état d'un média. */
 const MEDIA_POLL_MS = 1_500;
 const MEDIA_WAIT_MS = 45_000;
-/** Une vidéo se traite en minutes ; l'attente reste sous le verrou d'envoi (15 min). */
-const VIDEO_WAIT_MS = 8 * 60_000;
+/**
+ * Une vidéo se traite en minutes : un essai attend au plus 90 s, puis rend la main (MEDIA_PROCESSING)
+ * pour ne pas bloquer les autres publications ; l'essai suivant reprend la vidéo déjà envoyée.
+ */
+const VIDEO_WAIT_MS = 90_000;
+/** Vidéo déjà envoyée réutilisée par les essais suivants pendant ce délai. */
+export const VIDEO_REUSE_MS = 12 * 60 * 60_000;
+/** Jeton de profil : l'état de la vidéo est illisible, on laisse ce délai de traitement avant de créer le post. */
+export const VIDEO_BLIND_WAIT_MS = 3 * 60_000;
+/** Code de l'erreur « média encore en traitement » : le post n'est pas créé, un essai suivant suffit. */
+export const MEDIA_PROCESSING_CODE = 'MEDIA_PROCESSING';
 const MEDIA_STATUS_TIMEOUT_MS = 5_000;
 /** État illisible (un jeton de profil ne peut pas relire ses images) : court délai de traitement. */
 const UNVERIFIABLE_MEDIA_PAUSE_MS = 3_000;
@@ -111,6 +133,8 @@ export class LinkedInHttpClient implements LinkedInPublisher {
   readonly #baseUrl: string;
   readonly #mediaWaitMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #videoWaitMs: number;
+  readonly #now: () => number;
 
   constructor(options: LinkedInHttpClientOptions) {
     if (!/^\d{6}$/.test(options.apiVersion)) throw new Error('apiVersion doit être au format AAAAMM');
@@ -120,6 +144,8 @@ export class LinkedInHttpClient implements LinkedInPublisher {
     this.#baseUrl = options.baseUrl ?? LINKEDIN_API_BASE;
     this.#mediaWaitMs = options.mediaWaitMs ?? MEDIA_WAIT_MS;
     this.#sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.#videoWaitMs = options.videoWaitMs ?? VIDEO_WAIT_MS;
+    this.#now = options.now ?? Date.now;
   }
 
   async publish(accessToken: string, request: PublishRequest): Promise<PublishedPost> {
@@ -134,8 +160,7 @@ export class LinkedInHttpClient implements LinkedInPublisher {
     else await this.#awaitMedia(accessToken, 'images', imageIds.map((image) => image.id));
     const documentId = request.document === undefined ? null : await this.#uploadDocument(accessToken, request.authorUrn, request.document.bytes);
     if (documentId !== null) await this.#awaitMedia(accessToken, 'documents', [documentId]);
-    const videoId = request.video === undefined ? null : await this.#uploadVideo(accessToken, request.authorUrn, request.video.bytes);
-    if (videoId !== null) await this.#awaitMedia(accessToken, 'videos', [videoId], Math.max(this.#mediaWaitMs, VIDEO_WAIT_MS));
+    const videoId = request.video === undefined ? null : await this.#videoOf(accessToken, request.authorUrn, request.video);
 
     const body: Record<string, unknown> = {
       author: request.authorUrn,
@@ -183,6 +208,39 @@ export class LinkedInHttpClient implements LinkedInPublisher {
       headers: this.#headers(accessToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ actor: request.actorUrn, object: request.postUrn, message: { text: request.text } }),
     });
+  }
+
+  /**
+   * M4 : identifiant de la vidéo, prête chez LinkedIn. Une vidéo déjà envoyée par un essai
+   * précédent n'est pas renvoyée. Encore en traitement après l'attente, ou état illisible (jeton
+   * de profil) trop tôt après l'envoi : MEDIA_PROCESSING, le post n'est pas créé.
+   */
+  async #videoOf(accessToken: string, authorUrn: string, video: NonNullable<PublishRequest['video']>): Promise<string> {
+    const reusable = video.uploaded !== undefined && this.#now() - video.uploaded.at.getTime() < VIDEO_REUSE_MS;
+    const urn = reusable ? (video.uploaded as { urn: string }).urn : await this.#uploadVideo(accessToken, authorUrn, video.bytes);
+    const uploadedAt = reusable ? (video.uploaded as { at: Date }).at.getTime() : this.#now();
+    if (!reusable) await video.onUploaded?.(urn);
+    const deadline = this.#now() + this.#videoWaitMs;
+    for (;;) {
+      let status: unknown;
+      try {
+        const response = await this.#call('image_upload', `${this.#baseUrl}/videos/${encodeURIComponent(urn)}`, { headers: this.#headers(accessToken, {}) }, MEDIA_STATUS_TIMEOUT_MS);
+        status = ((await response.json()) as { status?: unknown }).status;
+      } catch {
+        status = undefined;
+      }
+      if (status === 'AVAILABLE') return urn;
+      if (status === 'PROCESSING_FAILED') {
+        throw new LinkedInError({ kind: 'invalid', phase: 'image_upload', outcome: 'not_created', code: 'PROCESSING_FAILED', message: 'LinkedIn n’a pas pu traiter cette vidéo' });
+      }
+      const unreadable = status !== 'PROCESSING' && status !== 'WAITING_UPLOAD';
+      // État illisible : seul le temps écoulé depuis l'envoi dit si la vidéo a pu être traitée.
+      if (unreadable && this.#now() - uploadedAt >= VIDEO_BLIND_WAIT_MS) return urn;
+      if (unreadable || this.#now() >= deadline) {
+        throw new LinkedInError({ kind: 'server', phase: 'image_upload', outcome: 'not_created', code: MEDIA_PROCESSING_CODE, message: 'Vidéo encore en cours de traitement chez LinkedIn' });
+      }
+      await this.#sleep(MEDIA_POLL_MS);
+    }
   }
 
   /**

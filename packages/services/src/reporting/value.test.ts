@@ -12,6 +12,10 @@ describe('série de semaines publiées (M7)', () => {
   it('le lundi de la semaine', () => {
     expect(weekKey(NOW)).toBe('2026-11-30');
     expect(weekKey(new Date('2026-11-30T00:00:00Z'))).toBe('2026-11-30');
+    // Lundi 0 h 30 à Paris, encore dimanche en UTC : déjà la nouvelle semaine.
+    expect(weekKey(new Date('2026-11-29T23:30:00Z'))).toBe('2026-11-30');
+    // Dimanche 23 h 30 à Paris : encore la semaine précédente.
+    expect(weekKey(new Date('2026-11-29T22:30:00Z'))).toBe('2026-11-23');
   });
 
   it('compte les semaines d’affilée ; la semaine en cours sans post ne casse pas la série', () => {

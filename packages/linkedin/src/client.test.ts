@@ -3,7 +3,7 @@
  * requêtes, et classification des pannes selon que le post a pu être créé ou non.
  */
 import { describe, expect, it } from 'vitest';
-import { type PublishRequest, LinkedInHttpClient } from './client.ts';
+import { type PublishRequest, LinkedInHttpClient, MEDIA_PROCESSING_CODE } from './client.ts';
 import { LinkedInError, describeForUser } from './errors.ts';
 
 interface Recorded {
@@ -27,7 +27,7 @@ function fakeServer(...handlers: Handler[]) {
     if (handler === undefined) throw new Error(`Appel inattendu : ${call.method} ${call.url}`);
     return typeof handler === 'function' ? handler(call) : handler;
   }) as typeof fetch;
-  return { calls, client: new LinkedInHttpClient({ apiVersion: '202610', fetch: fetchImpl, sleep: async () => {}, mediaWaitMs: 50 }) };
+  return { calls, fetchImpl, client: new LinkedInHttpClient({ apiVersion: '202610', fetch: fetchImpl, sleep: async () => {}, mediaWaitMs: 50 }) };
 }
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -164,6 +164,46 @@ describe('traitement des médias par LinkedIn', () => {
     expect(calls[3]?.body).toEqual({ finalizeUploadRequest: { video: 'urn:li:video:V1', uploadToken: 'TOK', uploadedPartIds: ['"e1"', '"e2"'] } });
     expect(calls[4]?.url).toBe('https://api.linkedin.com/rest/videos/urn%3Ali%3Avideo%3AV1');
     expect(calls[6]?.body).toMatchObject({ content: { media: { id: 'urn:li:video:V1', title: 'Chantier de Lyon' } } });
+  });
+
+  describe('vidéo : renvoi évité, attente bornée (revue du 10/12)', () => {
+    const bytes = new Uint8Array(200 * 1024);
+    const initVideo = () =>
+      json(200, { value: { video: 'urn:li:video:V2', uploadToken: 'TOK', uploadInstructions: [{ uploadUrl: 'https://upload.example/v', firstByte: 0, lastByte: bytes.length - 1 }] } });
+    const part = () => new Response(null, { status: 200, headers: { etag: '"e"' } });
+    // Horloge simulée : chaque pause avance le temps.
+    const clocked = (fetchImpl: typeof fetch, start = 1_000_000) => {
+      let t = start;
+      return new LinkedInHttpClient({ apiVersion: '202610', fetch: fetchImpl, mediaWaitMs: 50, videoWaitMs: 90_000, now: () => t, sleep: async (ms) => void (t += ms) });
+    };
+
+    it('toujours en traitement après 90 s : le post n’est pas créé, l’identifiant est gardé pour l’essai suivant', async () => {
+      const processing = () => json(200, { status: 'PROCESSING' });
+      const { calls, fetchImpl } = fakeServer(initVideo(), part(), json(200, {}), ...Array.from({ length: 80 }, processing));
+      const kept: string[] = [];
+      const error = await failureOf(clocked(fetchImpl).publish('TOKEN', { ...request(0), video: { bytes, onUploaded: async (urn) => void kept.push(urn) } }));
+      expect(error).toMatchObject({ code: MEDIA_PROCESSING_CODE, outcome: 'not_created' });
+      expect(error.retryable).toBe(true);
+      expect(kept).toEqual(['urn:li:video:V2']);
+      expect(calls.some((c) => c.url.endsWith('/posts'))).toBe(false);
+    });
+
+    it('essai suivant : la vidéo déjà envoyée n’est pas renvoyée', async () => {
+      const { calls, fetchImpl } = fakeServer(json(200, { status: 'AVAILABLE' }), () => created('urn:li:share:21'));
+      const client = clocked(fetchImpl);
+      await client.publish('TOKEN', { ...request(0), video: { bytes, uploaded: { urn: 'urn:li:video:V2', at: new Date(1_000_000 - 60_000) } } });
+      expect(calls.map((c) => c.url)).toEqual(['https://api.linkedin.com/rest/videos/urn%3Ali%3Avideo%3AV2', 'https://api.linkedin.com/rest/posts']);
+    });
+
+    it('profil (état illisible) : pas de post juste après l’envoi, puis créé trois minutes après', async () => {
+      const { calls, fetchImpl } = fakeServer(initVideo(), part(), json(200, {}), json(403, { message: 'Not enough permissions' }));
+      expect((await failureOf(clocked(fetchImpl).publish('TOKEN', { ...request(0), video: { bytes } }))).code).toBe(MEDIA_PROCESSING_CODE);
+      expect(calls.some((c) => c.url.endsWith('/posts'))).toBe(false);
+
+      const later = fakeServer(json(403, { message: 'Not enough permissions' }), () => created('urn:li:share:22'));
+      await clocked(later.fetchImpl).publish('TOKEN', { ...request(0), video: { bytes, uploaded: { urn: 'urn:li:video:V2', at: new Date(1_000_000 - 4 * 60_000) } } });
+      expect(later.calls.at(-1)?.url).toBe('https://api.linkedin.com/rest/posts');
+    });
   });
 
   it('vidéo trop petite, ou avec des images : refusée avant tout appel', async () => {

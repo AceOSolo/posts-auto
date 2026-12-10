@@ -636,6 +636,8 @@ export interface PostMedia {
   asset_id: string;
   created_at: Generated<Timestamp>;
   id: Generated<string>;
+  linkedin_urn: string | null;
+  linkedin_urn_at: Timestamp | null;
   position: number;
   post_id: string;
   visual_kept_version_id: string | null;

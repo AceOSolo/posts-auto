@@ -21,9 +21,14 @@ export interface ValueSummary {
   readonly minutesPerPost: number;
 }
 
-/** Lundi (UTC) de la semaine d'une date, en AAAA-MM-JJ. */
+const parisDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+/**
+ * Lundi de la semaine d'une date, à l'heure de Paris, en AAAA-MM-JJ : une réponse envoyée le
+ * lundi à 0 h 30 compte pour la nouvelle semaine, pas pour la précédente.
+ */
 export function weekKey(date: Date): string {
-  const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  const day = new Date(`${parisDay.format(date)}T00:00:00Z`);
   day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
   return day.toISOString().slice(0, 10);
 }

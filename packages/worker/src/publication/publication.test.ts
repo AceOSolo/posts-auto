@@ -13,7 +13,7 @@ import {
   createUser,
   openTestDatabase,
 } from '@posts-auto/db/testing';
-import { FakeLinkedIn, linkedInFailures } from '@posts-auto/linkedin';
+import { FakeLinkedIn, LinkedInError, MEDIA_PROCESSING_CODE, type PublishRequest, linkedInFailures } from '@posts-auto/linkedin';
 import { ConsoleMailer, MailError, type Mailer, retryPublication } from '@posts-auto/services';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -21,7 +21,7 @@ import { runTokenCheck } from '../accounts/token-check.ts';
 import { MemoryMediaStore } from '../media/media-store.ts';
 import { runEmailDispatch } from '../notifications/email-dispatch.ts';
 import { TokenCipher } from '../secrets/token-cipher.ts';
-import { type PublicationDeps, runPublicationTick } from './publication.ts';
+import { type PublicationDeps, RETRY_DELAYS_MINUTES, runPublicationTick } from './publication.ts';
 
 let db: Database;
 const cipher = new TokenCipher(new Map([['k1', randomBytes(32)]]), 'k1');
@@ -628,6 +628,28 @@ describe('vidéo et sondage (M4)', () => {
     expect(await postRow(withPoll)).toMatchObject({ status: 'publie' });
     expect(s.linkedin.published[0]?.request).toMatchObject({ images: [], video: { bytes: new Uint8Array([7, 7, 7]), title: 'Chantier' } });
     expect(s.linkedin.published[1]?.request).toMatchObject({ images: [], poll });
+  });
+
+  it('vidéo encore en traitement chez LinkedIn : nouvel essai deux minutes après, sans renvoi ni relance entamée', async () => {
+    const s = await scene();
+    const postId = await validatedPost(s);
+    await attachVideo(s, postId);
+    const seen: (PublishRequest['video'] | undefined)[] = [];
+    const publish = s.linkedin.publish.bind(s.linkedin);
+    s.linkedin.publish = async (token, request) => {
+      seen.push(request.video);
+      if (seen.length === 1) {
+        await request.video?.onUploaded?.('urn:li:video:V9');
+        throw new LinkedInError({ kind: 'server', phase: 'image_upload', outcome: 'not_created', code: MEDIA_PROCESSING_CODE, message: 'Vidéo encore en cours de traitement chez LinkedIn' });
+      }
+      return publish(token, request);
+    };
+    await runPublicationTick(s.deps(() => minutes(1)));
+    const waiting = await asSystem(db, (trx) => trx.selectFrom('posts').select(['status', 'publish_retries_left', 'next_publish_attempt_at', 'last_error']).where('id', '=', postId).executeTakeFirstOrThrow());
+    expect(waiting).toMatchObject({ status: 'en_publication', publish_retries_left: RETRY_DELAYS_MINUTES.length, next_publish_attempt_at: minutes(3), last_error: null });
+    await runPublicationTick(s.deps(() => minutes(3)));
+    expect(await postRow(postId)).toMatchObject({ status: 'publie' });
+    expect(seen[1]?.uploaded).toEqual({ urn: 'urn:li:video:V9', at: minutes(1) });
   });
 
   it('scénario Make : vidéo ou sondage refusés avec un message clair, rien n’est envoyé', async () => {

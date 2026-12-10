@@ -38,6 +38,8 @@ import {
   FORMAT_NEEDS_API_CODE,
   MEDIA_MISSING_CODE,
   MEDIA_UNAVAILABLE_CODE,
+  MEDIA_PROCESSING_CODE,
+  type PublishRequest,
   type PublishPoll,
   RESHARE_NEEDS_API_CODE,
   RESHARE_PARENT_MISSING_CODE,
@@ -55,6 +57,10 @@ import type { TokenCipher } from '../secrets/token-cipher.ts';
 
 /** PUB-04 : 3 nouvelles tentatives, à 1, 5 puis 15 minutes. */
 export const RETRY_DELAYS_MINUTES = [1, 5, 15] as const;
+/** M4 : nouvel essai d'une vidéo en traitement chez LinkedIn, sans entamer les relances. */
+export const VIDEO_PROCESSING_RETRY_MINUTES = 2;
+/** Au-delà, le traitement n'est plus normal : les relances ordinaires prennent le relais. */
+export const VIDEO_PROCESSING_MAX_MINUTES = 45;
 /** Après ces essais, un échec certain repart seul chaque heure, pendant cette durée au plus. */
 export const RECOVERY_WINDOW_HOURS = PUBLISH_RECOVERY_WINDOW_HOURS;
 const RECOVERY_EVERY_MINUTES = 60;
@@ -984,7 +990,7 @@ interface ClaimedAttempt {
   readonly body: string | null;
   /** Le premier commentaire validé, lu sous le verrou de la tentative. */
   readonly firstComment: string | null;
-  readonly media: readonly { storage_key: string; mime: string; alt_text: string | null }[];
+  readonly media: readonly { asset_id: string; storage_key: string; mime: string; alt_text: string | null; linkedin_urn: string | null; linkedin_urn_at: Date | null }[];
   /** M4 : sondage du post. */
   readonly poll: PublishPoll | null;
   /** M10 : relais d'un post de la page. `missing` : ce post n'est pas (ou plus) en ligne. */
@@ -1087,7 +1093,7 @@ async function claimNextAttempt(deps: PublicationDeps, now: Date, report: Public
     const media = await trx
       .selectFrom('post_media as pm')
       .innerJoin('media_assets as m', 'm.id', 'pm.asset_id')
-      .select(['m.storage_key', 'm.mime', 'pm.alt_text'])
+      .select(['pm.asset_id', 'm.storage_key', 'm.mime', 'pm.alt_text', 'pm.linkedin_urn', 'pm.linkedin_urn_at'])
       .where('pm.post_id', '=', post.id)
       .orderBy('pm.position')
       .execute();
@@ -1169,7 +1175,7 @@ async function processNextAttempt(deps: PublicationDeps, clock: () => Date, repo
         images: prepared.images,
         ...('document' in prepared && prepared.document !== undefined && { document: prepared.document as { bytes: Uint8Array; title: string } }),
         ...(claimed.reshare !== null && 'urn' in claimed.reshare && { reshareOf: claimed.reshare.urn }),
-        ...('video' in prepared && prepared.video !== undefined && { video: prepared.video as { bytes: Uint8Array; title?: string } }),
+        ...('video' in prepared && prepared.video !== undefined && { video: prepared.video as NonNullable<PublishRequest['video']> }),
         ...(claimed.poll !== null && { poll: claimed.poll }),
       });
       outcome = { ok: true, ...result };
@@ -1243,7 +1249,7 @@ async function prepare(
   deps: PublicationDeps,
   claimed: ClaimedAttempt,
 ): Promise<
-  { ok: true; token: string; text: string; images: PublishImage[]; document?: { bytes: Uint8Array; title: string }; video?: { bytes: Uint8Array; title?: string } } | { ok: false; error: LinkedInError }
+  { ok: true; token: string; text: string; images: PublishImage[]; document?: { bytes: Uint8Array; title: string }; video?: NonNullable<PublishRequest['video']> } | { ok: false; error: LinkedInError }
 > {
   if (claimed.encryptedToken === null) {
     return { ok: false, error: localFailure('Aucune connexion LinkedIn enregistrée pour ce compte', false, 'auth') };
@@ -1258,13 +1264,22 @@ async function prepare(
 
   const images: PublishImage[] = [];
   let document: { bytes: Uint8Array; title: string } | undefined;
-  let video: { bytes: Uint8Array; title?: string } | undefined;
+  let video: NonNullable<PublishRequest['video']> | undefined;
   try {
     for (const item of claimed.media) {
       const bytes = await deps.media.read(item.storage_key);
       // M4 : vidéo du client, seule sur le post.
       if (item.mime === 'video/mp4') {
-        video = { bytes, ...(item.alt_text !== null && { title: item.alt_text }) };
+        // Déjà envoyée par un essai précédent : LinkedIn la garde, elle n'est pas renvoyée.
+        const keep = async (urn: string) => {
+          await asSystem(deps.db, (trx) => trx.updateTable('post_media').set({ linkedin_urn: urn, linkedin_urn_at: (deps.clock ?? (() => new Date()))() }).where('post_id', '=', claimed.post.id).where('asset_id', '=', item.asset_id).execute());
+        };
+        video = {
+          bytes,
+          ...(item.alt_text !== null && { title: item.alt_text }),
+          ...(item.linkedin_urn !== null && item.linkedin_urn_at !== null && { uploaded: { urn: item.linkedin_urn, at: item.linkedin_urn_at } }),
+          onUploaded: keep,
+        };
         continue;
       }
       // VIS-10 : carrousel PDF, publié comme document.
@@ -1432,6 +1447,20 @@ async function recordFailure(
       }
       report.withdrawn.push(current.id);
       return;
+    }
+
+    // M4 : vidéo encore en traitement chez LinkedIn, rien de créé : l'essai revient dans deux
+    // minutes avec la vidéo déjà envoyée, sans entamer les relances ni prévenir personne, tant
+    // que le traitement reste dans des durées normales.
+    if (error.code === MEDIA_PROCESSING_CODE && error.outcome === 'not_created') {
+      const video = await trx.selectFrom('post_media').select('linkedin_urn_at').where('post_id', '=', current.id).where('linkedin_urn_at', 'is not', null).executeTakeFirst();
+      const next = addMinutes(at, VIDEO_PROCESSING_RETRY_MINUTES);
+      const inTime = current.must_publish_by === null || next.getTime() <= current.must_publish_by.getTime();
+      if (video?.linkedin_urn_at != null && at.getTime() - video.linkedin_urn_at.getTime() < VIDEO_PROCESSING_MAX_MINUTES * 60_000 && inTime) {
+        await trx.updateTable('posts').set({ next_publish_attempt_at: next, publish_lease_until: null }).where('id', '=', current.id).execute();
+        report.retryScheduled.push(current.id);
+        return;
+      }
     }
 
     // Limite d'appels : les quotas repartent à minuit UTC, inutile d'insister avant.
