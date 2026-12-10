@@ -47,6 +47,9 @@ export class FakeModel implements TextModel {
     if (request.task.startsWith('Propose un sondage')) {
       return { question: 'Question de démonstration (sans IA) : qu’en pensez-vous ?', options: ['Tout à fait', 'Pas vraiment', 'Ça dépend'] };
     }
+    if (request.task.startsWith('Rédige trois posts LinkedIn d')) {
+      return { posts: [1, 2, 3].map((n) => demoDraft(request.context, `Sujet : exemple n°${n} tiré du site`, n)), ignoredInstructions: [] };
+    }
     if (request.task.startsWith('Propose trois accroches')) {
       return { hooks: [1, 2, 3].map((n) => `Accroche de démonstration n°${n} (sans IA)`) };
     }

@@ -9,16 +9,18 @@
  * la fermeture de l'assistant est enregistrée.
  */
 import { type IsoWeekday, type UsualSlot, type WorkspaceCalendar, minutesOfDay } from '@posts-auto/core';
-import { type Database, type Tx, asUser, calendarOf } from '@posts-auto/db';
+import { type Database, type Tx, asSystem, asUser, calendarOf } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit, cleanText } from '../audit.ts';
+import { allowanceForWorkspace, canUseAi } from '../billing/allowance.ts';
 import { parseUsualSlots, saveAccountProfile } from '../editorial/account-profiles.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { type Invited, inviteMember } from '../workspaces/members.ts';
 import { configureGeneration, generationProgress, requestGeneration } from '../planning/generation.ts';
 import { accountDeciderNames } from '../posts/post-queries.ts';
 import { type SamplePost, parseSamplePost } from './sample-post.ts';
+import { type StarterSample, parseStarterSamples } from './starter-samples.ts';
 
 export const COMPANY_SIZES = ['1-9', '10-49', '50-249', '250+'] as const;
 export type CompanySize = (typeof COMPANY_SIZES)[number];
@@ -79,6 +81,11 @@ export interface Onboarding {
   readonly canManage: boolean;
   /** Dernier post d'exemple rédigé à partir du site (jamais publié). */
   readonly samplePost: SamplePost | null;
+  /**
+   * Trois posts d'exemple rédigés par le worker dès que le site est connu ; « writing » tant
+   * qu'ils sont attendus, « adopted » une fois devenus des demandes à la connexion d'un compte.
+   */
+  readonly starterSamples: { readonly posts: readonly StarterSample[]; readonly writing: boolean; readonly adopted: boolean };
   /** Une ligne éditoriale attend sa relecture : on la rouvre sans rappeler l'IA. */
   readonly hasEditorialDraft: boolean;
   /** Peut désigner les personnes qui valident (propriétaire et administrateurs). */
@@ -160,7 +167,7 @@ async function computeSteps(trx: Tx, workspaceId: string, now: Date) {
   const ws = encodeURIComponent(workspaceId);
   const workspace = await trx
     .selectFrom('workspaces')
-    .select(['name', 'website', 'sector', 'company_size', 'branding', 'onboarding_done_at', 'sample_post', 'generation_requested_at', 'auto_generation', 'editorial_draft', 'timezone', 'allowed_hours', 'holidays_calendar', 'slot_step_minutes', 'min_gap_minutes', 'max_posts_per_account_per_day', 'max_posts_per_slot'])
+    .select(['name', 'website', 'sector', 'company_size', 'branding', 'onboarding_done_at', 'sample_post', 'sample_posts', 'sample_posts_tried_at', 'sample_posts_adopted_at', 'generation_requested_at', 'auto_generation', 'editorial_draft', 'timezone', 'allowed_hours', 'holidays_calendar', 'slot_step_minutes', 'min_gap_minutes', 'max_posts_per_account_per_day', 'max_posts_per_slot'])
     .where('id', '=', workspaceId)
     .executeTakeFirstOrThrow();
   const accounts = await trx
@@ -289,6 +296,8 @@ async function computeSteps(trx: Tx, workspaceId: string, now: Date) {
 }
 
 export async function getOnboarding(db: Database, userId: string, workspaceId: string, now: Date = new Date()): Promise<Onboarding> {
+  // Les exemples ne s'écrivent qu'avec l'IA disponible : sinon, rien n'est annoncé.
+  const aiAvailable = await asSystem(db, async (trx) => canUseAi(await allowanceForWorkspace(trx, workspaceId, now))).catch(() => false);
   return asUser(db, userId, async (trx) => {
     const role = await requireRole(trx, userId, workspaceId);
     const { steps, workspace, generation, generationRetryAt, generationPosts, accountsToFinish } = await computeSteps(trx, workspaceId, now);
@@ -333,6 +342,11 @@ export async function getOnboarding(db: Database, userId: string, workspaceId: s
       closed: workspace.onboarding_done_at !== null,
       canManage: canManageContent(role),
       samplePost: parseSamplePost(workspace.sample_post),
+      starterSamples: {
+        posts: parseStarterSamples(workspace.sample_posts) ?? [],
+        writing: aiAvailable && workspace.sample_posts === null && workspace.sample_posts_tried_at === null && workspace.website !== null && workspace.onboarding_done_at === null && !steps.some((step) => step.key === 'comptes' && step.done),
+        adopted: workspace.sample_posts_adopted_at !== null,
+      },
       hasEditorialDraft: workspace.editorial_draft !== null,
       canAssignValidators: role === 'owner' || role === 'admin',
       validatorCandidates: role === 'owner' || role === 'admin' ? members.filter((m) => m.role !== 'viewer').map((m) => ({ id: m.user_id, name: nameOf(m) })) : [],

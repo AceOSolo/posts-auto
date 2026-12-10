@@ -28,6 +28,7 @@ import {
   validateMyselfAction,
   writeLineMyselfAction,
 } from '../actions.ts';
+import { AutoRefresh } from './auto-refresh.tsx';
 import styles from './demarrage.module.css';
 
 export const metadata: Metadata = { title: 'Démarrage' };
@@ -144,6 +145,33 @@ function ClientAccountsStep({ onboarding }: { onboarding: Onboarding }) {
         </ul>
       </details>
     </>
+  );
+}
+
+/** Les trois posts d'exemple rédigés à partir du site, qui attendent la connexion. */
+function StarterSamples({ onboarding }: { onboarding: Onboarding }) {
+  const { company, starterSamples } = onboarding;
+  if (starterSamples.adopted) return null;
+  if (starterSamples.posts.length === 0) {
+    return starterSamples.writing ? (
+      <div className={styles.starter} role="status">
+        <p className="hint">Rostra rédige trois posts d’exemple à partir de votre site.</p>
+        <AutoRefresh seconds={10} />
+      </div>
+    ) : null;
+  }
+  return (
+    <div className={styles.starter}>
+      <h3>Vos trois premiers posts sont prêts</h3>
+      <p className="hint">Rédigés à partir de votre site. Dès que le compte est connecté, ils passent en validation, repris dans sa voix.</p>
+      <ol className={styles.starterList}>
+        {starterSamples.posts.map((post, index) => (
+          <li key={index}>
+            <PostPreview accountName={company.name} accountKind="page" body={post.body} media={[]} />
+          </li>
+        ))}
+      </ol>
+    </div>
   );
 }
 
@@ -406,6 +434,7 @@ function DoneStep({ onboarding, stepKey }: { onboarding: Onboarding; stepKey: On
         <span aria-hidden="true">✓ </span>
         {step.detail}
       </p>
+      {stepKey === 'comptes' && onboarding.starterSamples.adopted && <p className="hint">Les trois posts d’exemple sont repris pour ce compte : ils arrivent en validation.</p>}
       <Link href={`/demarrage/${workspaceId}`} className="button primary">
         Continuer
       </Link>
@@ -499,7 +528,7 @@ function SampleAndOptions({ onboarding, step, aiPause }: { onboarding: Onboardin
   const { workspaceId, company, samplePost, canManage, closed, current, brandDone } = onboarding;
   return (
     <div className={styles.extras}>
-      {canManage && company.website !== null && (
+      {canManage && company.website !== null && onboarding.starterSamples.posts.length === 0 && (
         <details id="exemple" className={styles.extra} open={samplePost !== null}>
           <summary>Un exemple tout de suite</summary>
           {samplePost === null ? (
@@ -616,7 +645,10 @@ export default async function OnboardingPage({
             ) : activeStep.key === 'entreprise' ? (
               <CompanyStep onboarding={onboarding} />
             ) : activeStep.key === 'comptes' ? (
-              onboarding.agencyClient ? <ClientAccountsStep onboarding={onboarding} /> : <AccountsStep workspaceId={workspaceId} />
+              <>
+                {onboarding.agencyClient ? <ClientAccountsStep onboarding={onboarding} /> : <AccountsStep workspaceId={workspaceId} />}
+                <StarterSamples onboarding={onboarding} />
+              </>
             ) : activeStep.key === 'ligne' ? (
               <LineStep onboarding={onboarding} siteUnreadable={message === 'site_illisible'} withoutSite={sansSite === '1'} aiPause={aiPause} />
             ) : activeStep.key === 'creneaux' ? (

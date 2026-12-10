@@ -1146,6 +1146,9 @@ export interface Workspaces {
   onboarding_done_at: Timestamp | null;
   org_id: string;
   sample_post: Json | null;
+  sample_posts: Json | null;
+  sample_posts_adopted_at: Timestamp | null;
+  sample_posts_tried_at: Timestamp | null;
   sector: string | null;
   slot_step_minutes: Generated<number>;
   status: Generated<string>;

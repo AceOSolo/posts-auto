@@ -81,3 +81,52 @@ export async function writeSamplePost(model: TextModel, input: SamplePostInput):
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Trois posts d'exemple avant la connexion à LinkedIn (recette client du 04/12, étape 2)
+// ---------------------------------------------------------------------------
+
+export const STARTER_SAMPLE_COUNT = 3;
+
+export const SamplePostsSchema = z.object({
+  posts: z.array(z.object({ body: z.string(), summary: z.string() })).min(1).max(STARTER_SAMPLE_COUNT),
+  ignoredInstructions: z.array(z.string()),
+});
+
+export interface SamplePostsDraft {
+  readonly posts: readonly { readonly body: string; readonly summary: string }[];
+  readonly suspiciousInstructions: readonly string[];
+}
+
+export function renderSamplePostsTask(input: SamplePostInput): string {
+  return [
+    `Rédige trois posts LinkedIn d'exemple pour ${input.companyName}, sur trois sujets différents tirés du site :`,
+    '1. l’offre ou le savoir-faire le plus concret qu’il décrit ;',
+    '2. un conseil pratique utile aux clients de l’entreprise ;',
+    '3. la façon de travailler de l’équipe, vue de l’intérieur.',
+    'Chaque post se lit seul : ni « dans notre précédent post », ni numérotation. Réponds avec posts, une entrée par post (body, summary), dans cet ordre ; un ou deux marqueurs au plus par post.',
+    ...input.pages.map((page, i) => asDocument('page_du_site', { id: `page-${i + 1}`, adresse: page.url }, page.text)),
+  ].join('\n\n');
+}
+
+/** Un seul appel pour les trois : moins cher, et des sujets qui ne se recoupent pas. */
+export async function writeSamplePosts(model: TextModel, input: SamplePostInput): Promise<{ draft: SamplePostsDraft; call: UsageRecord }> {
+  const result = await model.call({
+    purpose: 'write',
+    system: SAMPLE_POST_SYSTEM,
+    context: renderSamplePostContext(input),
+    task: renderSamplePostsTask(input),
+    schema: SamplePostsSchema,
+    maxTokens: 6000,
+  });
+  const v = result.value;
+  return {
+    call: { purpose: 'write', provider: result.provider, model: result.model, usage: result.usage },
+    draft: {
+      posts: v.posts
+        .map((p) => ({ body: withoutHashtagLines(p.body).slice(0, 3000), summary: p.summary.replace(/\s+/g, ' ').trim().slice(0, 300) }))
+        .filter((p) => p.body.length > 0),
+      suspiciousInstructions: [...new Set([...detectInjection(input.pages.map((p) => p.text).join('\n')), ...v.ignoredInstructions])],
+    },
+  };
+}

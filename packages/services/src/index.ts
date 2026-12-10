@@ -81,6 +81,7 @@ export * from './onboarding/editorial-draft.ts';
 export * from './onboarding/editorial-proposal.ts';
 export * from './onboarding/onboarding.ts';
 export * from './onboarding/sample-post.ts';
+export * from './onboarding/starter-samples.ts';
 export * from './notifications/team-chat.ts';
 export * from './requests/repurpose.ts';
 export * from './requests/reshare.ts';

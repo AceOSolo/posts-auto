@@ -50,7 +50,7 @@ import {
   type LinkedInStats,
   LinkedInStatsClient,
 } from '@posts-auto/linkedin';
-import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleError, assertLeastPrivilegeDatabase, assertProductionConfig, inboundConfigFromEnv, mailerFromEnv, recordHeartbeat } from '@posts-auto/services';
+import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleError, assertLeastPrivilegeDatabase, adoptStarterSamples, assertProductionConfig, inboundConfigFromEnv, mailerFromEnv, recordHeartbeat, writeStarterSamples } from '@posts-auto/services';
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi, imageGeneratorFromEnv } from '@posts-auto/visuals';
 import { runTokenCheck } from '../accounts/token-check.ts';
 import { runBillingTick } from '../billing/billing-job.ts';
@@ -184,6 +184,15 @@ const scheduler = startScheduler(
           { name: 'reprises', intervalMs: 60_000, run: () => runReworkTick(writing) },
           { name: 'visuels', intervalMs: 60_000, run: () => runVisualTick(writing) },
           { name: 'apprentissage', intervalMs: 24 * 3_600_000, run: () => runLearningTick({ db, model, usdToEur }) },
+          // Démarrage : trois posts d'exemple dès que le site est connu, puis des demandes à la connexion.
+          {
+            name: 'posts-exemple',
+            intervalMs: 60_000,
+            run: async () => {
+              const now = new Date();
+              return { ...(await adoptStarterSamples(db, media, now)), ...(await writeStarterSamples(db, model, now, { usdToEur })) };
+            },
+          },
         ]
       : []),
     { name: 'facturation', intervalMs: 60 * 60_000, run: () => runBillingTick({ db, provider: billing, media }) },
