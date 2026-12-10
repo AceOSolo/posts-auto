@@ -59,7 +59,7 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
   // M9 : par e-mail seulement ; le client règle ces conseils comme les autres e-mails (NOT-01).
   const nudges = await dueTrialNudges(db, now);
   for (const nudge of nudges) {
-    await asSystem(db, (trx) => notify(trx, nudge.ownerIds, nudge.workspaceId, 'essai_relance', { step: nudge.step, workspaceId: nudge.workspaceId, postUrl: nudge.postUrl }, ['email']));
+    await asSystem(db, (trx) => notify(trx, nudge.ownerIds, nudge.workspaceId, 'essai_relance', { step: nudge.step, workspaceId: nudge.workspaceId, postUrl: nudge.postUrl, hasWebsite: nudge.hasWebsite, samples: nudge.samples }, ['email']));
   }
 
   // M15 : un parrainage est qualifié au premier paiement de l'organisation parrainée.

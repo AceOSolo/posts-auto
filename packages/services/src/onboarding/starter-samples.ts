@@ -17,11 +17,9 @@ import type { MediaWriter } from '../exchange/exchange.ts';
 import { SafeFetchError } from '../net/safe-fetch.ts';
 import { createPostRequest } from '../requests/ideas-requests.ts';
 import { type PageFetcher, fetchPage, pageText } from './editorial-proposal.ts';
+import { type StarterSample, parseStarterSamples } from './starter-sample-data.ts';
 
-export interface StarterSample {
-  readonly body: string;
-  readonly summary: string;
-}
+export { type StarterSample, parseStarterSamples };
 
 /** Au-delà, un espace qui n'a pas connecté de compte ne reçoit plus d'exemples. */
 const STARTER_WINDOW_DAYS = 30;
@@ -36,12 +34,6 @@ async function systemAudit(trx: Tx, workspaceId: string, action: string, details
     .insertInto('audit_log')
     .values({ org_id, workspace_id: workspaceId, actor_user_id: null, actor_kind: 'system', action, entity: 'workspace', entity_id: workspaceId, details: JSON.stringify(details), at })
     .execute();
-}
-
-export function parseStarterSamples(value: unknown): StarterSample[] | null {
-  if (!Array.isArray(value)) return null;
-  const posts = value.filter((p): p is StarterSample => typeof p === 'object' && p !== null && typeof (p as StarterSample).body === 'string' && typeof (p as StarterSample).summary === 'string');
-  return posts.length > 0 ? posts : null;
 }
 
 export interface StarterSamplesReport {

@@ -16,6 +16,7 @@ import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { sql } from 'kysely';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { NotFoundError } from '../errors.ts';
+import { parseStarterSamples } from '../onboarding/starter-sample-data.ts';
 import { orgRecipients } from '../rgpd/closure.ts';
 
 export const TRIAL_MAX_ACCOUNTS = 3;
@@ -267,6 +268,21 @@ export interface TrialNudge {
   readonly ownerIds: readonly string[];
   /** Premier post publié : son lien, s'il est connu. */
   readonly postUrl: string | null;
+  /** Démarrage et connexion : le site est-il déjà indiqué ? */
+  readonly hasWebsite: boolean;
+  /** Démarrage et connexion : le début des posts d'exemple rédigés à partir du site, à montrer dans l'e-mail. */
+  readonly samples: readonly { readonly summary: string; readonly excerpt: string }[];
+}
+
+/** Assez pour donner envie de lire la suite, sans recopier le post dans l'e-mail. */
+const SAMPLE_EXCERPT_CHARS = 280;
+
+export function sampleExcerpt(body: string): string {
+  const text = body.trim();
+  if (text.length <= SAMPLE_EXCERPT_CHARS) return text;
+  const cut = text.slice(0, SAMPLE_EXCERPT_CHARS);
+  const space = cut.search(/\s\S*$/);
+  return `${(space > SAMPLE_EXCERPT_CHARS / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
 /** Relances dues ; l'appelant envoie les messages. */
@@ -305,11 +321,20 @@ export async function dueTrialNudges(db: Database, now: Date): Promise<TrialNudg
       else if (org.accounts === 0 && hours >= TRIAL_NUDGE_AFTER_HOURS.connexion && !already('connexion')) step = 'connexion';
       else if (org.accounts > 0 && org.members <= 1 && hours >= TRIAL_NUDGE_AFTER_HOURS.equipe && !already('equipe')) step = 'equipe';
       if (step === null) continue;
-      const workspace = await trx.selectFrom('workspaces').select('id').where('org_id', '=', org.id).orderBy('created_at').executeTakeFirst();
+      const workspace = await trx.selectFrom('workspaces').select(['id', 'website', 'sample_posts']).where('org_id', '=', org.id).orderBy('created_at').executeTakeFirst();
       if (workspace === undefined) continue;
       await trx.updateTable('organizations').set({ trial_reminders_sent: [...sent, `relance:${step}|${now.toISOString()}`] }).where('id', '=', org.id).execute();
       const owners = await trx.selectFrom('org_members').select('user_id').where('org_id', '=', org.id).where('role', '=', 'owner').execute();
-      nudges.push({ orgId: org.id, workspaceId: workspace.id, step, ownerIds: owners.map((o) => o.user_id), postUrl: step === 'premier_post' ? org.first_post_url : null });
+      const waiting = step === 'demarrage' || step === 'connexion';
+      nudges.push({
+        orgId: org.id,
+        workspaceId: workspace.id,
+        step,
+        ownerIds: owners.map((o) => o.user_id),
+        postUrl: step === 'premier_post' ? org.first_post_url : null,
+        hasWebsite: workspace.website !== null,
+        samples: waiting ? (parseStarterSamples(workspace.sample_posts) ?? []).map((sample) => ({ summary: sample.summary, excerpt: sampleExcerpt(sample.body) })) : [],
+      });
     }
     return nudges;
   });

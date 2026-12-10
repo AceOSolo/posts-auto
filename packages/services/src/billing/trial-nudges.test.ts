@@ -3,7 +3,7 @@ import { addMember, closeTestDatabase, createAccount, createPost, createUser, op
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { notificationMail } from '../mail/templates.ts';
 import { confirmSignup, requestSignup } from '../onboarding/signup.ts';
-import { dueTrialNudges } from './trial.ts';
+import { dueTrialNudges, sampleExcerpt } from './trial.ts';
 
 let db: Database;
 let owner: string;
@@ -73,5 +73,66 @@ describe('relances pendant l’essai (M9)', () => {
     expect(mail('equipe')?.subject).toBe('Et si vos collègues publiaient aussi ?');
     expect(mail('equipe')?.text).toContain('https://app.exemple.fr/espace/ws-1');
     expect(mail('inconnu')).toBeNull();
+  });
+});
+
+describe('relances avec les posts d’exemple du démarrage', () => {
+  const LONG = `Travailler en hauteur sans risque, ça s’apprend. ${'Nos formations préparent vos équipes au terrain. '.repeat(10)}Et chez vous ?`;
+
+  it('« démarrage » montre le début des exemples déjà rédigés à partir du site', async () => {
+    const request = await requestSignup(db, { termsAccepted: true, email: 'relance-exemples@exemple.fr', fullName: 'Exemples', orgName: 'Exemples SARL', orgKind: 'entreprise' }, START);
+    if (request.kind !== 'confirm') throw new Error(request.kind);
+    const outcome = await confirmSignup(db, request.token, START);
+    if (!outcome.ok) throw new Error('inscription');
+    const ws = outcome.workspaceId;
+    const org = (await asSystem(db, (trx) => trx.selectFrom('workspaces').select('org_id').where('id', '=', ws).executeTakeFirstOrThrow())).org_id;
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('organizations').set({ created_at: START, trial_ends_at: at(14 * 24) }).where('id', '=', org).execute();
+      await trx
+        .updateTable('workspaces')
+        .set({ website: 'atelier-sur.example', sample_posts: JSON.stringify([{ body: LONG, summary: 'Travail en hauteur' }, { body: 'Court et net.', summary: 'Conseil' }]) })
+        .where('id', '=', ws)
+        .execute();
+    });
+    const [nudge] = (await dueTrialNudges(db, at(25))).filter((n) => n.orgId === org);
+    expect(nudge).toMatchObject({ step: 'demarrage', hasWebsite: true });
+    expect(nudge?.samples).toEqual([
+      { summary: 'Travail en hauteur', excerpt: sampleExcerpt(LONG) },
+      { summary: 'Conseil', excerpt: 'Court et net.' },
+    ]);
+    const [later] = (await dueTrialNudges(db, at(50))).filter((n) => n.orgId === org);
+    expect(later).toMatchObject({ step: 'connexion' });
+    expect(later?.samples).toHaveLength(2);
+  });
+
+  it('l’extrait s’arrête sur un mot, avec des points de suspension', () => {
+    const excerpt = sampleExcerpt(LONG);
+    expect(excerpt.length).toBeLessThanOrEqual(281);
+    expect(excerpt.endsWith('…')).toBe(true);
+    expect(LONG.startsWith(excerpt.slice(0, -1))).toBe(true);
+    expect(LONG.charAt(excerpt.length - 1)).toMatch(/\s/);
+    expect(sampleExcerpt('  Court.  ')).toBe('Court.');
+  });
+
+  it('les e-mails citent les exemples ; sans exemples, le texte suit l’état du démarrage', () => {
+    const ctx = { appUrl: 'https://app.exemple.fr', recipientName: 'Relance' };
+    const samples = [{ summary: 'Travail <en> hauteur', excerpt: 'Première ligne\nDeuxième ligne…' }];
+    const start = notificationMail('essai_relance', { step: 'demarrage', workspaceId: 'ws-1', hasWebsite: true, samples }, ctx);
+    expect(start?.subject).toBe('Vos trois premiers posts sont prêts');
+    expect(start?.text).toContain('Travail <en> hauteur\n  Première ligne\n  Deuxième ligne…');
+    expect(start?.text).toContain('https://app.exemple.fr/demarrage/ws-1?etape=comptes');
+    expect(start?.html).toContain('Travail &lt;en&gt; hauteur');
+    expect(start?.html).not.toContain('<en>');
+
+    const connect = notificationMail('essai_relance', { step: 'connexion', workspaceId: 'ws-1', samples }, ctx);
+    expect(connect?.text).toContain('Vos posts d’exemple sont prêts');
+    expect(connect?.text).toContain('Première ligne');
+
+    const withSite = notificationMail('essai_relance', { step: 'demarrage', workspaceId: 'ws-1', hasWebsite: true, samples: [] }, ctx);
+    expect(withSite?.text).not.toContain('Indiquez l’adresse de votre site');
+    expect(withSite?.text).toContain('connecter votre compte LinkedIn');
+    // Une charge abîmée n'est pas citée.
+    const broken = notificationMail('essai_relance', { step: 'connexion', workspaceId: 'ws-1', samples: [{ summary: 3 }, 'texte'] }, ctx);
+    expect(broken?.text).toContain('Rostra ne peut rien publier tant qu’aucun compte LinkedIn n’est connecté.');
   });
 });

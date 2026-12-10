@@ -20,7 +20,7 @@ import { type Invited, inviteMember } from '../workspaces/members.ts';
 import { configureGeneration, generationProgress, requestGeneration } from '../planning/generation.ts';
 import { accountDeciderNames } from '../posts/post-queries.ts';
 import { type SamplePost, parseSamplePost } from './sample-post.ts';
-import { type StarterSample, parseStarterSamples } from './starter-samples.ts';
+import { type StarterSample, parseStarterSamples } from './starter-sample-data.ts';
 
 export const COMPANY_SIZES = ['1-9', '10-49', '50-249', '250+'] as const;
 export type CompanySize = (typeof COMPANY_SIZES)[number];

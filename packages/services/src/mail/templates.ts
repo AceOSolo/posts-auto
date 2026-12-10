@@ -67,22 +67,32 @@ interface MailAction {
 }
 
 /** Assemble un e-mail : mêmes paragraphes en texte brut et en HTML échappé, des boutons facultatifs. */
+/** Un extrait cité dans l'e-mail (début d'un post d'exemple), avec son titre. */
+interface MailQuote {
+  readonly title: string;
+  readonly body: string;
+}
+
 function compose(
   ctx: TemplateContext,
   subject: string,
-  paragraphs: readonly string[],
+  paragraphs: readonly (string | MailQuote)[],
   action: MailAction | readonly MailAction[] | null,
   footer: string | null,
 ): RenderedMail {
   const actions: readonly MailAction[] = action === null ? [] : Array.isArray(action) ? action : [action as MailAction];
   const greeting = ctx.recipientName ? `Bonjour ${ctx.recipientName},` : 'Bonjour,';
-  const text = [greeting, '', ...paragraphs.flatMap((p) => [p, '']), ...actions.flatMap((a) => [`${a.label} : ${a.url}`, '']), ...(footer ? ['—', footer] : [])].join('\n');
+  const text = [greeting, '', ...paragraphs.flatMap((p) => (typeof p === 'string' ? [p, ''] : [p.title, ...p.body.split('\n').map((line) => `  ${line}`), ''])), ...actions.flatMap((a) => [`${a.label} : ${a.url}`, '']), ...(footer ? ['—', footer] : [])].join('\n');
   const button = (a: MailAction, primary: boolean) =>
     `<a href="${escapeHtml(a.url)}" style="display:inline-block;margin:0 8px 8px 0;background:${primary ? '#df1c60' : '#ffffff'};color:${primary ? '#ffffff' : '#df1c60'};border:2px solid #df1c60;padding:10px 18px;border-radius:999px;text-decoration:none;font-weight:600">${escapeHtml(a.label)}</a>`;
   const html = [
     '<!doctype html><html lang="fr"><body style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1e1a45;line-height:1.5;max-width:560px;margin:0 auto;padding:16px">',
     `<p>${escapeHtml(greeting)}</p>`,
-    ...paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`),
+    ...paragraphs.map((p) =>
+      typeof p === 'string'
+        ? `<p>${escapeHtml(p)}</p>`
+        : `<div style="margin:0 0 14px;padding:10px 14px;border-left:3px solid #df1c60;background:#faf6ef"><p style="margin:0 0 6px;font-weight:600">${escapeHtml(p.title)}</p><p style="margin:0">${escapeHtml(p.body).replace(/\n/g, '<br>')}</p></div>`,
+    ),
     actions.length > 0 ? `<p>${actions.map((a, index) => button(a, index === 0)).join('')}</p>` : '',
     footer ? `<hr style="border:none;border-top:1px solid #eadcc3"><p style="font-size:13px;color:#4d4870">${escapeHtml(footer)}</p>` : '',
     '</body></html>',
@@ -500,15 +510,35 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
     case 'essai_relance': {
       // M9 : une relance par étape, seulement si l'action attendue n'est pas faite.
       const ws = encodeURIComponent(workspaceId);
+      const samples: MailQuote[] = (Array.isArray(payload['samples']) ? payload['samples'] : [])
+        .filter((sample): sample is { summary: string; excerpt: string } => typeof sample === 'object' && sample !== null && typeof sample.summary === 'string' && typeof sample.excerpt === 'string')
+        .slice(0, 3)
+        .map((sample) => ({ title: sample.summary, body: sample.excerpt }));
       switch (payload['step']) {
         case 'demarrage':
+          // Les posts d'exemple déjà rédigés à partir du site valent mieux qu'une consigne.
+          if (samples.length > 0) {
+            return compose(
+              ctx,
+              'Vos trois premiers posts sont prêts',
+              [
+                'Rostra a lu votre site et rédigé des posts d’exemple pour votre entreprise. En voici le début :',
+                ...samples,
+                'Connectez votre compte LinkedIn : ils passent en validation, repris dans votre voix. Rien ne part sans votre accord.',
+              ],
+              { label: 'Voir les posts et connecter LinkedIn', url: `${ctx.appUrl}/demarrage/${ws}?etape=comptes` },
+              footer,
+            );
+          }
           return compose(
             ctx,
             'Plus que quelques minutes avant vos premiers posts',
-            [
-              'Votre espace Rostra est ouvert, mais la ligne éditoriale n’est pas encore enregistrée.',
-              'Indiquez l’adresse de votre site : Rostra en tire une proposition de ligne éditoriale et un post d’exemple, que vous relisez avant de continuer.',
-            ],
+            payload['hasWebsite'] === true
+              ? ['Votre espace Rostra est ouvert, mais le démarrage n’est pas terminé.', 'Il reste à connecter votre compte LinkedIn et à relire la ligne éditoriale proposée à partir de votre site.']
+              : [
+                  'Votre espace Rostra est ouvert, mais la ligne éditoriale n’est pas encore enregistrée.',
+                  'Indiquez l’adresse de votre site : Rostra en tire une proposition de ligne éditoriale et un post d’exemple, que vous relisez avant de continuer.',
+                ],
             { label: 'Reprendre le démarrage', url: `${ctx.appUrl}/demarrage/${ws}` },
             footer,
           );
@@ -517,7 +547,8 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
             ctx,
             'Connectez LinkedIn pour que vos posts partent',
             [
-              'Rostra ne peut rien publier tant qu’aucun compte LinkedIn n’est connecté.',
+              samples.length > 0 ? 'Vos posts d’exemple sont prêts, mais Rostra ne peut rien publier tant qu’aucun compte LinkedIn n’est connecté :' : 'Rostra ne peut rien publier tant qu’aucun compte LinkedIn n’est connecté.',
+              ...samples,
               'La connexion prend deux minutes : vous vous identifiez sur LinkedIn, puis vous revenez dans Rostra. Rien ne part sans votre validation.',
             ],
             { label: 'Connecter LinkedIn', url: `${ctx.appUrl}/comptes/${ws}/connecter` },
