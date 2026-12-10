@@ -36,4 +36,14 @@ describe('stockage sur disque', () => {
     await store.write('ws-1/posts/p1/1.png', new Uint8Array([9]));
     expect(new Uint8Array(await store.read('ws-1/posts/p1/1.png'))).toEqual(new Uint8Array([9]));
   });
+
+  it('donne la taille et lit un intervalle en flux, sans charger le fichier', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'posts-auto-media-'));
+    dirs.push(root);
+    const store = new FileMediaStore(root);
+    await store.write('ws-1/video.mp4', new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]));
+    expect(await store.size('ws-1/video.mp4')).toBe(8);
+    expect([...new Uint8Array(await new Response(store.stream('ws-1/video.mp4', { start: 2, end: 4 })).arrayBuffer())]).toEqual([2, 3, 4]);
+    await expect(store.size('ws-1/absente.mp4')).rejects.toMatchObject({ name: 'MediaNotFoundError' });
+  });
 });

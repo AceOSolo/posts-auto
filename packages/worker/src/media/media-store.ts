@@ -3,14 +3,20 @@
  * (en production, le volume Docker « media » du serveur, copié chaque nuit par la sauvegarde) ;
  * en test : la mémoire.
  */
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 
 export interface MediaStore {
   read(storageKey: string): Promise<Uint8Array>;
   write(storageKey: string, bytes: Uint8Array): Promise<void>;
   /** Supprime le fichier ; sans effet s'il n'existe pas. */
   remove(storageKey: string): Promise<void>;
+  /** Taille en octets, sans lire le fichier (vidéo servie par morceaux). */
+  size?(storageKey: string): Promise<number>;
+  /** Lecture en flux d'un intervalle d'octets, bornes comprises : la vidéo n'est jamais chargée entière. */
+  stream?(storageKey: string, range: { readonly start: number; readonly end: number }): ReadableStream<Uint8Array>;
 }
 
 /** Le fichier n'existe plus : à distinguer d'une panne du stockage, qu'un nouvel essai résout. */
@@ -80,5 +86,18 @@ export class FileMediaStore implements MediaStore {
 
   async remove(storageKey: string): Promise<void> {
     await rm(this.#pathOf(storageKey), { force: true });
+  }
+
+  async size(storageKey: string): Promise<number> {
+    try {
+      return (await stat(this.#pathOf(storageKey))).size;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new MediaNotFoundError(storageKey, { cause: error });
+      throw error;
+    }
+  }
+
+  stream(storageKey: string, range: { readonly start: number; readonly end: number }): ReadableStream<Uint8Array> {
+    return Readable.toWeb(createReadStream(this.#pathOf(storageKey), { start: range.start, end: range.end })) as unknown as ReadableStream<Uint8Array>;
   }
 }

@@ -19,6 +19,10 @@ import { hashToken } from '../auth/auth.ts';
 export const MCP_CODE_TTL_MINUTES = 10;
 export const MCP_ACCESS_TTL_MINUTES = 60;
 export const MCP_REFRESH_TTL_DAYS = 30;
+/** Durée de vie maximale d'une connexion d'assistant, renouvellements compris : ensuite, on reconnecte. */
+export const MCP_GRANT_MAX_DAYS = 365;
+/** Un ancien jeton présenté juste après son remplacement : double envoi, pas une fuite. */
+const REFRESH_REUSE_GRACE_MS = 2 * 60_000;
 /** Une écriture de « dernier usage » au plus toutes les 5 minutes. */
 const LAST_USED_STEP_MS = 5 * 60_000;
 
@@ -304,20 +308,32 @@ export async function exchangeCode(
 export async function refreshGrant(db: Database, credentials: ClientCredentials, refreshToken: string | undefined, now: Date): Promise<TokenResponse> {
   const clientId = await authenticateClient(db, credentials);
   if (refreshToken === undefined) throw new OAuthError('invalid_request', 'refresh_token est obligatoire.');
-  return asSystem(db, async (trx) => {
+  const presented = hashToken(refreshToken);
+  const outcome = await asSystem(db, async (trx) => {
     const grant = await trx
       .selectFrom('mcp_grants')
-      .select(['id', 'client_id', 'refresh_expires_at', 'revoked_at'])
-      .where('refresh_hash', '=', hashToken(refreshToken))
+      .select(['id', 'client_id', 'refresh_expires_at', 'revoked_at', 'created_at'])
+      .where('refresh_hash', '=', presented)
       .forUpdate()
       .executeTakeFirst();
-    if (grant === undefined || grant.client_id !== clientId || grant.revoked_at !== null || grant.refresh_expires_at.getTime() <= now.getTime()) {
-      throw new OAuthError('invalid_grant', 'Jeton de renouvellement invalide ou expiré : reconnectez l’assistant.');
+    if (grant === undefined) {
+      // Jeton déjà remplacé : quelqu'un d'autre a pu le copier. L'accès est retiré, sauf double
+      // envoi dans la foulée du renouvellement. Le retrait est enregistré avant l'erreur.
+      const reused = await trx.selectFrom('mcp_grants').select(['id', 'refreshed_at']).where('previous_refresh_hash', '=', presented).where('revoked_at', 'is', null).forUpdate().executeTakeFirst();
+      if (reused !== undefined && (reused.refreshed_at === null || now.getTime() - reused.refreshed_at.getTime() > REFRESH_REUSE_GRACE_MS)) {
+        await trx.updateTable('mcp_grants').set({ revoked_at: now }).where('id', '=', reused.id).execute();
+      }
+      return 'invalid' as const;
     }
+    if (grant.client_id !== clientId || grant.revoked_at !== null || grant.refresh_expires_at.getTime() <= now.getTime()) return 'invalid' as const;
     const pair = newPair(now);
-    await trx.updateTable('mcp_grants').set(pair.values).where('id', '=', grant.id).execute();
+    const cap = grant.created_at.getTime() + MCP_GRANT_MAX_DAYS * 86_400_000;
+    const values = { ...pair.values, refresh_expires_at: new Date(Math.min(pair.values.refresh_expires_at.getTime(), cap)), previous_refresh_hash: presented, refreshed_at: now };
+    await trx.updateTable('mcp_grants').set(values).where('id', '=', grant.id).execute();
     return response(pair);
   });
+  if (outcome === 'invalid') throw new OAuthError('invalid_grant', 'Jeton de renouvellement invalide ou expiré : reconnectez l’assistant.');
+  return outcome;
 }
 
 export interface McpPrincipal {

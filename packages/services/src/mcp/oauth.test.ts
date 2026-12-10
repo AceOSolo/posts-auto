@@ -175,6 +175,30 @@ describe('échange du code et jetons', () => {
     await expect(refreshGrant(db, credentials, second.refresh_token, later(50 + 31 * 24 * 60))).rejects.toMatchObject({ error: 'invalid_grant' });
   });
 
+  it('un ancien jeton de renouvellement qui revient retire l’accès ; un double envoi immédiat, non', async () => {
+    const client = await newClient();
+    const credentials = { clientId: client.client_id, clientSecret: undefined };
+    const first = await tokensFor(client.client_id);
+    const second = await refreshGrant(db, credentials, first.refresh_token, later(50));
+    // Double envoi dans la minute : refusé, sans conséquence.
+    await expect(refreshGrant(db, credentials, first.refresh_token, later(51))).rejects.toMatchObject({ error: 'invalid_grant' });
+    expect(await authenticateAccessToken(db, second.access_token, later(51))).not.toBeNull();
+    // Le même ancien jeton une heure plus tard : fuite probable, l'assistant est déconnecté.
+    await expect(refreshGrant(db, credentials, first.refresh_token, later(110))).rejects.toMatchObject({ error: 'invalid_grant' });
+    expect(await authenticateAccessToken(db, second.access_token, later(111))).toBeNull();
+    await expect(refreshGrant(db, credentials, second.refresh_token, later(112))).rejects.toMatchObject({ error: 'invalid_grant' });
+  });
+
+  it('une connexion ne se renouvelle pas au-delà d’un an', async () => {
+    const client = await newClient();
+    const credentials = { clientId: client.client_id, clientSecret: undefined };
+    let tokens = await tokensFor(client.client_id);
+    const day = 24 * 60;
+    for (let d = 25; d < 365; d += 25) tokens = await refreshGrant(db, credentials, tokens.refresh_token, later(d * day));
+    const grant = await asSystem(db, (trx) => trx.selectFrom('mcp_grants').select('refresh_expires_at').where('client_id', '=', client.client_id).executeTakeFirstOrThrow());
+    expect(grant.refresh_expires_at.getTime()).toBe(NOW.getTime() + 365 * 86_400_000);
+  });
+
   it('espace en pause : le jeton ne sert plus', async () => {
     const org = await createOrganization(db);
     const ws = org.workspaceIds[0] as string;

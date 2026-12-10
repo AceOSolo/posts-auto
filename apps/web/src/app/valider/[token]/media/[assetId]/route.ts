@@ -3,8 +3,7 @@
  * validation fait foi : uniquement les images de ce post, tant que le lien est valable.
  */
 import { approvalLinkMedia } from '@posts-auto/services';
-import { database, readMediaIfPresent } from '../../../../../server/context.ts';
-import { mediaResponse } from '../../../../../server/media-response.ts';
+import { database, mediaFileResponse } from '../../../../../server/context.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,9 +15,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ toke
   if (!TOKEN.test(token) || !UUID.test(assetId)) return new Response('Introuvable', { status: 404 });
   const media = await approvalLinkMedia(database(), token, assetId, new Date());
   if (media === null) return new Response('Introuvable', { status: 404 });
-  const bytes = await readMediaIfPresent(media.storageKey);
-  if (bytes === null) return new Response('Introuvable', { status: 404 });
-  return mediaResponse(request, bytes, {
+  return mediaFileResponse(request, media.storageKey, {
     'Content-Type': media.mime,
     'Cache-Control': 'private, no-store',
     'Content-Security-Policy': "default-src 'none'",

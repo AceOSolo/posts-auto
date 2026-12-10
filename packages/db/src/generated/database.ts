@@ -414,8 +414,10 @@ export interface McpGrants {
   created_at: Generated<Timestamp>;
   id: Generated<string>;
   last_used_at: Timestamp | null;
+  previous_refresh_hash: string | null;
   refresh_expires_at: Timestamp;
   refresh_hash: string;
+  refreshed_at: Timestamp | null;
   revoked_at: Timestamp | null;
   user_id: string;
   workspace_id: string;

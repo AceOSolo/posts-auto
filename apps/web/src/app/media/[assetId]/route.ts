@@ -3,10 +3,9 @@
  * jamais d'adresse publique (SEC-07 : URL privées).
  */
 import { findMediaForUser } from '@posts-auto/services';
-import { database, readMediaIfPresent } from '../../../server/context.ts';
+import { database, mediaFileResponse } from '../../../server/context.ts';
 import { logDeniedAccess } from '../../../server/security-log.ts';
 import { currentUserId } from '../../../server/session.ts';
-import { mediaResponse } from '../../../server/media-response.ts';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,9 +20,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ asse
     logDeniedAccess({ userId, resource: 'media', id: assetId });
     return new Response('Introuvable', { status: 404 });
   }
-  const bytes = await readMediaIfPresent(media.storageKey);
-  if (bytes === null) return new Response('Introuvable', { status: 404 });
-  return mediaResponse(request, bytes, {
+  return mediaFileResponse(request, media.storageKey, {
     'Content-Type': media.mime,
     'Cache-Control': 'private, max-age=3600',
     'Content-Security-Policy': "default-src 'none'",

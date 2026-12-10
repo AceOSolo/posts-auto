@@ -8,6 +8,7 @@ import { DEFAULT_DATABASE_URL, type Database, createDatabase } from '@posts-auto
 import { FakeLinkedInOAuth, FakeLinkedInPages, FakeLinkedInStats, type LinkedInOAuth, LinkedInOAuthClient, type LinkedInPages, LinkedInPagesClient, type LinkedInStats, LinkedInStatsClient } from '@posts-auto/linkedin';
 import { FileMediaStore, type MediaStore, TokenCipher } from '@posts-auto/worker';
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi } from '@posts-auto/visuals';
+import { mediaResponse, streamedMediaResponse } from './media-response.ts';
 import { type BillingProvider, FakeBilling, FakeSsoProvider, type Mailer, type SsoProvider, StripeBilling, googleProvider, mailerFromEnv, microsoftProvider } from '@posts-auto/services';
 
 interface ServerResources {
@@ -38,6 +39,28 @@ export async function readMediaIfPresent(storageKey: string): Promise<Uint8Array
     if (error instanceof Error && error.name === 'MediaNotFoundError') return null;
     throw error;
   }
+}
+
+/**
+ * Réponse HTTP d'un média privé, après contrôle d'accès : lu en flux par intervalles quand le
+ * stockage le permet (vidéo), en entier sinon ; 404 si son fichier a disparu.
+ */
+export async function mediaFileResponse(request: Request, storageKey: string, headers: Record<string, string>): Promise<Response> {
+  const store = mediaStore();
+  if (store.size !== undefined && store.stream !== undefined) {
+    let size: number;
+    try {
+      size = await store.size(storageKey);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'MediaNotFoundError') return new Response('Introuvable', { status: 404 });
+      throw error;
+    }
+    const stream = store.stream.bind(store);
+    return streamedMediaResponse(request, size, (range) => stream(storageKey, range), headers);
+  }
+  const bytes = await readMediaIfPresent(storageKey);
+  if (bytes === null) return new Response('Introuvable', { status: 404 });
+  return mediaResponse(request, bytes, headers);
 }
 
 export function mailer(): Mailer {
