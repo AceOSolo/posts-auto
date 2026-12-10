@@ -25,6 +25,10 @@ describe('menu en cinq rubriques', () => {
     expect(locate(sections, `/espace/${WORKSPACE}`).tab?.label).toBe('Membres');
   });
 
+  it('M14 : un lecteur a aussi l’onglet Support, pour écrire au support', () => {
+    expect(tabs(buildSections({ ...context, role: 'viewer' }), 'compte')).toEqual(['Données et sécurité', 'Support', 'Notifications']);
+  });
+
   it('sans espace, Mon compte garde ses pages personnelles', () => {
     expect(tabs(buildSections({ ...context, workspaceId: null }), 'compte')).toEqual(['Données et sécurité', 'Notifications']);
   });

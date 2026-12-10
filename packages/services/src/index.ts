@@ -17,6 +17,7 @@ export * from './admin/interventions.ts';
 export * from './admin/supervision.ts';
 export * from './admin/suspension.ts';
 export * from './admin/support.ts';
+export * from './admin/support-requests.ts';
 export * from './errors.ts';
 export * from './guards.ts';
 export * from './exchange/api-keys.ts';

@@ -166,6 +166,18 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
       'Seul le propriétaire de l’organisation peut résilier.',
     ],
   },
+  {
+    slug: 'contacter-le-support',
+    title: 'Contacter le support',
+    summary: 'Poser une question ou signaler un problème depuis l’application.',
+    theme: 'Compte et abonnement',
+    steps: ['Ouvrez Mon compte › Support.', 'Dans « Écrire au support », choisissez le sujet et écrivez votre message.', 'Touchez « Envoyer » : la réponse arrive par e-mail.'],
+    paragraphs: [
+      'Pour un problème, dites sur quel écran il apparaît et ce que vous avez fait juste avant.',
+      'Si votre espace est géré par une agence, le message part à votre agence.',
+      'Sur la même page, le propriétaire ou un administrateur peut accorder au support un accès limité dans le temps, pour qu’il voie l’espace comme vous.',
+    ],
+  },
 ];
 
 export function helpArticle(slug: string): HelpArticle | null {

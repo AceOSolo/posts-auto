@@ -14,6 +14,8 @@ import {
   removeMember,
   removeTeamChat,
   revokeSupportAccess,
+  sendSupportRequest,
+  supportRequestEmail,
   setAccountPaused,
   askHolderToReconnect,
   getTeamChat,
@@ -27,7 +29,7 @@ import {
 import { asUser } from '@posts-auto/db';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
-import { database, tokenCipher } from '../../../server/context.ts';
+import { appUrl, database, mailer, tokenCipher } from '../../../server/context.ts';
 import { sendInvitation } from '../../../server/invitations.ts';
 import { requireUserId } from '../../../server/session.ts';
 
@@ -141,6 +143,24 @@ export async function grantSupportAction(workspaceId: string, formData: FormData
   await run(workspaceId, async (userId, now) => {
     await grantSupportAccess(database(), userId, workspaceId, { hours: Number.parseInt(String(formData.get('heures') ?? ''), 10), reason: String(formData.get('motif') ?? '') }, now);
     return 'support-accorde';
+  }, INTEGRATIONS);
+}
+
+/**
+ * M14 : message au support depuis Mon compte › Support. Il part au support de Rostra, ou à
+ * l'agence pour le contact d'un client d'agence ; une réponse va directement à la personne.
+ */
+export async function contactSupportAction(workspaceId: string, formData: FormData): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    const receipt = await sendSupportRequest(database(), userId, workspaceId, { topic: String(formData.get('sujet') ?? ''), message: String(formData.get('message') ?? '') }, now);
+    const mail = supportRequestEmail(receipt, appUrl());
+    const support = process.env['SUPPORT_EMAIL']?.trim() || 'support@exemple.invalid';
+    // Une agence sans propriétaire joignable : la demande revient au support de Rostra.
+    const recipients = receipt.agencyEmails.length > 0 ? receipt.agencyEmails : [support];
+    for (const email of recipients) {
+      await mailer().send({ to: { email }, ...mail, tag: 'support', replyTo: { email: receipt.fromEmail, name: receipt.fromName } });
+    }
+    return receipt.routedTo === 'agence' ? 'message-agence-envoye' : 'message-support-envoye';
   }, INTEGRATIONS);
 }
 

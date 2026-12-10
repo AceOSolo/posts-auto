@@ -14,6 +14,8 @@ export interface MailMessage {
   readonly attachments?: readonly { readonly name: string; readonly content: Uint8Array }[];
   /** M12 : nom d'expéditeur propre à ce message (marque blanche d'une agence). */
   readonly senderName?: string;
+  /** M14 : une réponse à ce message va à cette adresse (demande de support). */
+  readonly replyTo?: { readonly email: string; readonly name?: string | null };
 }
 
 export interface Mailer {
@@ -67,6 +69,7 @@ export class BrevoMailer implements Mailer {
           textContent: message.text,
           htmlContent: message.html,
           ...(message.tag ? { tags: [message.tag] } : {}),
+          ...(message.replyTo ? { replyTo: { email: message.replyTo.email, ...(message.replyTo.name ? { name: message.replyTo.name } : {}) } } : {}),
           ...(message.attachments && message.attachments.length > 0
             ? { attachment: message.attachments.map((a) => ({ name: a.name, content: Buffer.from(a.content).toString('base64') })) }
             : {}),

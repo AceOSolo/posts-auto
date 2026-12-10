@@ -913,6 +913,13 @@ try {
   await submitForm(integrationsPath, alexis, 'Retirer l’accès', {});
   check('ADM-02 : accès retiré, la session du support est fermée', (await get(`/comptes/${workspaceId}`, supportSession)).status === 307);
 
+  // M14 : formulaire de contact, puis la demande dans le back-office, classée.
+  const contacted = await submitForm(integrationsPath, alexis, 'La réponse arrive par e-mail', { sujet: 'question', message: 'Test de fumée : question au support' });
+  const supervisionHtml = await (await get('/admin/supervision', editor)).text();
+  check('M14 : message au support envoyé et visible dans Supervision', (contacted.headers.get('location') ?? '').includes('message-support-envoye') && supervisionHtml.includes('Test de fumée : question au support'), `HTTP ${contacted.status}`);
+  const filed = await submitForm('/admin/supervision', editor, 'Classer : réponse envoyée', {});
+  check('M14 : demande classée par le support', (filed.headers.get('location') ?? '').includes('demande-support-traitee'), `HTTP ${filed.status}`);
+
   // REC-01 : une personne d'un autre client ne voit ni le post ni l'image.
   await asSystem(db, (trx) =>
     trx

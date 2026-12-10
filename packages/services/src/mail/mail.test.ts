@@ -81,6 +81,9 @@ describe('envoi par Brevo', () => {
       htmlContent: '<p>Texte</p>',
       tags: ['rappel_validation'],
     });
+    // M14 : une demande de support se répond directement à la personne qui a écrit.
+    await mailer.send({ ...message, replyTo: { email: 'client@exemple.test', name: 'Claire' } });
+    expect(JSON.parse(String(calls[1]?.init.body)).replyTo).toEqual({ email: 'client@exemple.test', name: 'Claire' });
   });
 
   it.each([

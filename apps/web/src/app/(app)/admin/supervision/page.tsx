@@ -1,10 +1,10 @@
-import { listFailedGenerations, listPublicationsInError, supervision } from '@posts-auto/services';
+import { SUPPORT_TOPICS, listFailedGenerations, listOpenSupportRequests, listPublicationsInError, supervision } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Flash } from '../../../../components/flash.tsx';
 import { requireAdmin } from '../../../../server/admin.ts';
 import { database } from '../../../../server/context.ts';
-import { relaunchGenerationAction, retryPublicationAction } from '../actions.ts';
+import { markSupportRequestHandledAction, relaunchGenerationAction, retryPublicationAction } from '../actions.ts';
 
 export const metadata: Metadata = { title: 'Supervision' };
 export const dynamic = 'force-dynamic';
@@ -20,6 +20,7 @@ export default async function SupervisionPage({ searchParams }: { searchParams: 
   const s = await supervision(database(), adminId, now);
   const publications = await listPublicationsInError(database(), adminId, now);
   const generations = await listFailedGenerations(database(), adminId, now);
+  const requests = await listOpenSupportRequests(database(), adminId);
   return (
     <>
       <h1>Supervision</h1>
@@ -30,6 +31,29 @@ export default async function SupervisionPage({ searchParams }: { searchParams: 
           {date.format(s.aiHold.since)}. Prochain essai le {date.format(s.aiHold.until)}. Rien n’est perdu : tout repartira seul une fois le problème réglé.
         </p>
       )}
+
+      {/* M14 : messages du formulaire de contact. La réponse se fait par e-mail ; ici, on classe. */}
+      <section aria-labelledby="demandes-support">
+        <h2 id="demandes-support">Demandes de support</h2>
+        {requests.length === 0 ? (
+          <p className="muted">Aucune demande en attente.</p>
+        ) : (
+          <ul className="cards">
+            {requests.map((r) => (
+              <li key={r.id} className="card stack">
+                <p>
+                  <strong>{SUPPORT_TOPICS[r.topic]}</strong> · <Link href={`/admin/organisations/${r.orgId}`}>{r.orgName}</Link> · {r.workspaceName} · {r.fromName ?? r.fromEmail} (
+                  <a href={`mailto:${r.fromEmail}`}>{r.fromEmail}</a>) · {date.format(r.createdAt)}
+                </p>
+                <p style={{ whiteSpace: 'pre-wrap' }}>{r.message}</p>
+                <form action={markSupportRequestHandledAction.bind(null, r.id)} className="inline-fields">
+                  <button type="submit">Classer : réponse envoyée</button>
+                </form>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <section aria-labelledby="a-relancer">
         <h2 id="a-relancer">À relancer</h2>

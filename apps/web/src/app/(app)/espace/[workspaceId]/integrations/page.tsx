@@ -1,21 +1,22 @@
 import { frenchDateTime } from '@posts-auto/core';
-import { CHAT_EVENTS, CHAT_PROVIDERS, SUPPORT_MAX_HOURS, getTeamChat, listSupportGrants } from '@posts-auto/services';
+import { CHAT_EVENTS, CHAT_PROVIDERS, SUPPORT_MAX_HOURS, SUPPORT_MESSAGE_MAX, SUPPORT_TOPICS, getTeamChat, isManagedByAgency, listSupportGrants } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { Flash } from '../../../../../components/flash.tsx';
+import { SubmitButton } from '../../../../../components/submit-button.tsx';
 import Link from 'next/link';
 import { PageHeader } from '../../../../../components/page-header.tsx';
 import { database } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
 import { membersOrNotFound } from '../../../../../server/workspace-members.ts';
-import { grantSupportAction, removeTeamChatAction, revokeSupportAction, saveTeamChatAction, testTeamChatAction } from '../../actions.ts';
+import { contactSupportAction, grantSupportAction, removeTeamChatAction, revokeSupportAction, saveTeamChatAction, testTeamChatAction } from '../../actions.ts';
 
 export const metadata: Metadata = { title: 'Intégrations et support' };
 export const dynamic = 'force-dynamic';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Messagerie d'équipe (Slack ou Teams) et accès du support (ADM-02). */
+/** Support (M14) : aide et formulaire de contact pour tous ; messagerie d'équipe et accès du support (ADM-02) pour les administrateurs. */
 export default async function IntegrationsPage({
   params,
   searchParams,
@@ -30,26 +31,46 @@ export default async function IntegrationsPage({
   const db = database();
   const { members, canManage } = await membersOrNotFound(userId, workspaceId);
   if (members.length === 0 && !canManage) notFound();
-  if (!canManage) {
-    return (
-      <>
-        <h1>Intégrations et support</h1>
-        <p className="muted">Ces réglages sont réservés aux administrateurs de l’espace.</p>
-      </>
-    );
-  }
-  const supportGrants = await listSupportGrants(db, userId, workspaceId, new Date());
-  const teamChat = await getTeamChat(db, userId, workspaceId).catch(() => null);
+  const agencyContact = await isManagedByAgency(db, userId, workspaceId);
+  const supportGrants = canManage ? await listSupportGrants(db, userId, workspaceId, new Date()) : [];
+  const teamChat = canManage ? await getTeamChat(db, userId, workspaceId).catch(() => null) : null;
   const when = frenchDateTime({ timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
   return (
     <>
       <PageHeader title={teamChat === null ? 'Support' : 'Intégrations et support'} />
       <Flash code={message} />
-      {/* M14 : les réponses d'abord, puis l'accès du support. */}
+      {/* M14 : les réponses d'abord, puis le formulaire (D7), puis l'accès du support. */}
       <p>
         Une question ? Le <Link href="/aide">centre d’aide</Link> répond aux plus fréquentes. L’<Link href="/statut">état du service</Link> indique en direct si une fonction est perturbée.
       </p>
+
+      <section className="card stack" id="contact" aria-labelledby="contact-titre">
+        <h2 id="contact-titre">{agencyContact ? 'Écrire à votre agence' : 'Écrire au support'}</h2>
+        <form action={contactSupportAction.bind(null, workspaceId)} className="stack">
+          <label>
+            Sujet
+            <select name="sujet" required defaultValue="">
+              <option value="" disabled>
+                Choisir…
+              </option>
+              {Object.entries(SUPPORT_TOPICS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Message
+            <textarea name="message" rows={6} maxLength={SUPPORT_MESSAGE_MAX} required />
+          </label>
+          <p className="hint">La réponse arrive par e-mail. Si quelque chose ne marche pas, dites sur quel écran et ce que vous avez fait juste avant.</p>
+          <SubmitButton className="primary" pendingLabel="Envoi…">
+            Envoyer
+          </SubmitButton>
+        </form>
+      </section>
 
       {/* Aucun canal à créer ici. Un espace déjà relié garde ses annonces et ses réglages. */}
       {teamChat !== null && (
@@ -88,37 +109,39 @@ export default async function IntegrationsPage({
         </details>
       )}
 
-      <details id="support" open={supportGrants.length > 0}>
-        <summary>Accès du support</summary>
-        <p className="hint">
-          Pour qu’une personne du support puisse voir l’espace comme vous le voyez et vous aider, accordez-lui un accès limité dans le temps. Ses interventions sont inscrites au journal
-          d’audit ; vous pouvez retirer l’accès à tout moment.
-        </p>
-        {supportGrants.length > 0 && (
-          <ul>
-            {supportGrants.map((g) => (
-              <li key={g.id}>
-                Accordé par {g.grantedBy} jusqu’au {when.format(g.expiresAt)}
-                {g.reason && <> · « {g.reason} »</>}
-                <form action={revokeSupportAction.bind(null, workspaceId, g.id)} className="inline-fields">
-                  <button type="submit">Retirer l’accès</button>
-                </form>
-              </li>
-            ))}
-          </ul>
-        )}
-        <form action={grantSupportAction.bind(null, workspaceId)} className="stack">
-          <label>
-            Durée (heures, {SUPPORT_MAX_HOURS} au plus)
-            <input name="heures" type="number" min={1} max={SUPPORT_MAX_HOURS} defaultValue={24} required />
-          </label>
-          <label>
-            Motif (facultatif)
-            <input name="motif" maxLength={500} />
-          </label>
-          <button type="submit">Accorder l’accès au support</button>
-        </form>
-      </details>
+      {canManage && (
+        <details id="support" open={supportGrants.length > 0}>
+          <summary>Accès du support</summary>
+          <p className="hint">
+            Pour qu’une personne du support puisse voir l’espace comme vous le voyez et vous aider, accordez-lui un accès limité dans le temps. Ses interventions sont inscrites au journal
+            d’audit ; vous pouvez retirer l’accès à tout moment.
+          </p>
+          {supportGrants.length > 0 && (
+            <ul>
+              {supportGrants.map((g) => (
+                <li key={g.id}>
+                  Accordé par {g.grantedBy} jusqu’au {when.format(g.expiresAt)}
+                  {g.reason && <> · « {g.reason} »</>}
+                  <form action={revokeSupportAction.bind(null, workspaceId, g.id)} className="inline-fields">
+                    <button type="submit">Retirer l’accès</button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form action={grantSupportAction.bind(null, workspaceId)} className="stack">
+            <label>
+              Durée (heures, {SUPPORT_MAX_HOURS} au plus)
+              <input name="heures" type="number" min={1} max={SUPPORT_MAX_HOURS} defaultValue={24} required />
+            </label>
+            <label>
+              Motif (facultatif)
+              <input name="motif" maxLength={500} />
+            </label>
+            <button type="submit">Accorder l’accès au support</button>
+          </form>
+        </details>
+      )}
     </>
   );
 }

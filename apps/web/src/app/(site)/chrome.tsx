@@ -115,9 +115,10 @@ const FOOTER: Record<Locale, { signature: string; columns: readonly { id: string
           { href: '/#faq', label: 'Questions fréquentes' },
           { href: '/testeur-post-linkedin', label: 'Testeur de post LinkedIn' },
           { href: '/exemple-de-post-linkedin', label: 'Exemple de post pour votre entreprise' },
-          // M14 : centre d'aide et état du service.
+          // M14 : centre d'aide, état du service et nouveautés.
           { href: '/aide', label: 'Centre d’aide' },
           { href: '/statut', label: 'État du service' },
+          { href: '/nouveautes', label: 'Nouveautés' },
         ],
       },
       {

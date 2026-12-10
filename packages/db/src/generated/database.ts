@@ -958,6 +958,18 @@ export interface SupportGrants {
   workspace_id: string;
 }
 
+export interface SupportRequests {
+  created_at: Generated<Timestamp>;
+  handled_at: Timestamp | null;
+  handled_by: string | null;
+  id: Generated<string>;
+  message: string;
+  routed_to: string;
+  topic: string;
+  user_id: string;
+  workspace_id: string;
+}
+
 export interface SystemHeartbeats {
   beat_at: Timestamp;
   name: string;
@@ -1212,6 +1224,7 @@ export interface DB {
   subject_bank: SubjectBank;
   subscriptions: Subscriptions;
   support_grants: SupportGrants;
+  support_requests: SupportRequests;
   system_heartbeats: SystemHeartbeats;
   templates: Templates;
   terms_acceptances: TermsAcceptances;

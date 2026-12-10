@@ -109,7 +109,8 @@ export function buildSections({ workspaceId, role, owned, platformAdmin, billing
             href: `/espaces/${org.workspaceIds.includes(id) ? id : org.workspaceId}`,
             matches: (s: readonly string[]) => s[0] === 'espaces' && org.workspaceIds.includes(s[1] ?? ''),
           }))),
-      ...(id !== null && canManage ? [{ label: 'Support', href: `/espace/${id}/integrations`, matches: isIntegrations }] : []),
+      // M14 : tout membre peut écrire au support ; les réglages réservés restent dans la page.
+      ...(id !== null ? [{ label: 'Support', href: `/espace/${id}/integrations`, matches: isIntegrations }] : []),
       { label: 'Notifications', href: '/notifications', matches: under('notifications'), listed: false },
       ...(platformAdmin ? [{ label: 'Back-office', href: '/admin', matches: under('admin'), children: ADMIN_PAGES }] : []),
     ],

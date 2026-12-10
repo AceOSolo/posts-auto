@@ -6,6 +6,7 @@ import {
   endAnnouncement,
   extendTrial,
   markReferralCredited,
+  markSupportRequestHandled,
   openSupportSession,
   reactivateOrganization,
   relaunchGeneration,
@@ -172,6 +173,15 @@ export async function relaunchGenerationAction(workspaceId: string): Promise<voi
     if (!UUID.test(workspaceId)) throw new RefusedError('rien_a_relancer', 'Espace inconnu.');
     await relaunchGeneration(database(), adminId, workspaceId, now);
     return 'redaction-relancee';
+  });
+}
+
+/** M14 : la demande a reçu sa réponse par e-mail ; elle sort de la liste. */
+export async function markSupportRequestHandledAction(id: string): Promise<void> {
+  await run('/admin/supervision', async (adminId, now) => {
+    if (!UUID.test(id)) throw new RefusedError('demande_support_traitee', 'Demande inconnue.');
+    await markSupportRequestHandled(database(), adminId, id, now);
+    return 'demande-support-traitee';
   });
 }
 
