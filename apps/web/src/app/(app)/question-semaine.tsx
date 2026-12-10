@@ -1,11 +1,12 @@
 import { openWeeklyQuestions } from '@posts-auto/services';
 import { SubmitButton } from '../../components/submit-button.tsx';
 import { database } from '../../server/context.ts';
-import { weeklyQuestionAction } from './question-actions.ts';
+import { stopWeeklyQuestionsAction, weeklyQuestionAction } from './question-actions.ts';
 
 const MESSAGES: Readonly<Record<string, { tone: 'success' | 'error'; text: string }>> = {
   'question-repondue': { tone: 'success', text: 'Merci : votre réponse devient une idée pour vos prochains posts.' },
   'question-ecartee': { tone: 'success', text: 'D’accord : une nouvelle question arrivera lundi.' },
+  'question-arretee': { tone: 'success', text: 'Plus de question de la semaine. Pour la retrouver : Notifications, réglages des e-mails.' },
   reponse_trop_courte: { tone: 'error', text: 'Deux ou trois phrases suffisent, mais il en faut au moins une.' },
 };
 
@@ -42,7 +43,14 @@ export async function WeeklyQuestionCard({ userId, message, now }: { userId: str
           </p>
         </form>
       ))}
-      {questions.length > 0 && <p className="hint">Votre réponse sert de matière à un post écrit pour vous ; vous le validerez comme les autres.</p>}
+      {questions.length > 0 && (
+        <>
+          <p className="hint">Votre réponse sert de matière à un post écrit pour vous ; vous le validerez comme les autres.</p>
+          <form action={stopWeeklyQuestionsAction}>
+            <SubmitButton className="link">{questions.length > 1 ? 'Ne plus me poser de questions' : 'Ne plus me poser de question'}</SubmitButton>
+          </form>
+        </>
+      )}
     </section>
   );
 }

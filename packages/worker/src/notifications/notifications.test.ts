@@ -128,6 +128,14 @@ describe('envoi des e-mails', () => {
     await runEmailDispatch({ db, mailer: without, appUrl: 'https://app.example', clock: () => MONDAY_9H });
     expect(without.sent.every((m) => m.replyTo === undefined)).toBe(true);
     expect(without.sent.some((m) => m.text.includes('depuis l’Accueil : elles nourriront'))).toBe(true);
+
+    // « Ne plus me poser de question » : le récapitulatif suivant n'en contient plus.
+    await asSystem(db, (trx) => trx.insertInto('notification_prefs').values({ user_id: holderId, kind: 'question_semaine', email: false }).execute());
+    await createPost(db, workspaceId, accountId, { scheduled_at: new Date('2026-11-25T09:00:00Z') });
+    await runValidationReminders({ db, clock: () => new Date('2026-11-23T08:00:00Z') });
+    const next = (await notifications('recap_hebdo')).find((n) => n.user_id === holderId && (n.payload as { week?: string }).week === '2026-11-23');
+    expect(next?.payload).not.toHaveProperty('question');
+    await asSystem(db, (trx) => trx.deleteFrom('notification_prefs').where('user_id', '=', holderId).where('kind', '=', 'question_semaine').execute());
   });
 
   it('le rappel contient un lien « Valider maintenant » créé à l’envoi ; un post déjà validé ou déplacé n’est plus relancé (VAL-06, A2-22)', async () => {

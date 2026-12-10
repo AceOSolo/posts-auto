@@ -7,7 +7,7 @@
  * place en priorité (GEN-02, rang 3). La réponse est une donnée, jamais une consigne (GEN-13).
  */
 import { createHash } from 'node:crypto';
-import { type Database, asSystem, asUser } from '@posts-auto/db';
+import { type Database, type Tx, asSystem, asUser } from '@posts-auto/db';
 import { cleanText } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { weekKey } from '../reporting/value.ts';
@@ -39,6 +39,23 @@ export function questionFor(accountId: string, week: string): string {
   return WEEKLY_QUESTIONS[(weekIndex + offset) % WEEKLY_QUESTIONS.length] as string;
 }
 
+/** « Ne plus me poser de question » (réglage « Question de la semaine » des notifications). */
+export async function weeklyQuestionsWanted(trx: Tx, userId: string): Promise<boolean> {
+  const pref = await trx.selectFrom('notification_prefs').select('email').where('user_id', '=', userId).where('kind', '=', 'question_semaine').executeTakeFirst();
+  return pref?.email !== false;
+}
+
+/** Coupe la question de la semaine ; elle revient en recochant le réglage dans Notifications. */
+export async function stopWeeklyQuestions(db: Database, userId: string): Promise<void> {
+  await asUser(db, userId, (trx) =>
+    trx
+      .insertInto('notification_prefs')
+      .values({ user_id: userId, kind: 'question_semaine', email: false })
+      .onConflict((oc) => oc.columns(['user_id', 'kind']).doUpdateSet({ email: false }))
+      .execute(),
+  );
+}
+
 export interface WeeklyQuestion {
   readonly accountId: string;
   readonly accountName: string;
@@ -50,6 +67,7 @@ export interface WeeklyQuestion {
 export async function openWeeklyQuestions(db: Database, userId: string, now: Date): Promise<WeeklyQuestion[]> {
   const week = weekKey(now);
   return asUser(db, userId, async (trx) => {
+    if (!(await weeklyQuestionsWanted(trx, userId))) return [];
     const accounts = await trx
       .selectFrom('social_accounts as a')
       .leftJoin('weekly_prompts as w', (join) => join.onRef('w.account_id', '=', 'a.id').on('w.week', '=', week))

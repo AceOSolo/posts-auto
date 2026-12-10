@@ -28,6 +28,8 @@ export const NOTIFICATION_KINDS = {
   reprise_manuelle: 'Post à reprendre à la main après 3 reprises (équipe de rédaction)',
   compte_sans_validateur: 'Compte sans personne pour valider ses posts',
   essai_relance: 'Conseils pendant l’essai gratuit (étape suivante, premier post publié)',
+  // M3 : décoché, la question n'est plus posée, ni par e-mail ni sur l'Accueil.
+  question_semaine: 'Question de la semaine, sur l’Accueil et dans le récapitulatif du lundi',
 } as const;
 export type NotificationKind = keyof typeof NOTIFICATION_KINDS;
 

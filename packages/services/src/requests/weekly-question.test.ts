@@ -3,7 +3,8 @@ import { addMember, closeTestDatabase, createAccount, createOrganization, create
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../errors.ts';
 import { notificationMail } from '../mail/templates.ts';
-import { WEEKLY_QUESTIONS, answerWeeklyQuestion, dismissWeeklyQuestion, openWeeklyQuestions, questionFor } from './weekly-question.ts';
+import { getNotificationPreferences, setEmailPreferences } from '../notifications/notification-center.ts';
+import { WEEKLY_QUESTIONS, answerWeeklyQuestion, dismissWeeklyQuestion, openWeeklyQuestions, questionFor, stopWeeklyQuestions, weeklyQuestionsWanted } from './weekly-question.ts';
 
 let db: Database;
 let holder: string;
@@ -62,5 +63,18 @@ describe('question de la semaine (M3)', () => {
   it('le récapitulatif du lundi cite la question', () => {
     const mail = notificationMail('recap_hebdo', { week: '2026-11-30', count: 1, question: 'Quelle petite victoire de votre équipe mérite d’être racontée ?' }, { appUrl: 'https://app.exemple.fr', recipientName: 'Jean' });
     expect(mail?.text).toContain('Votre question de la semaine : « Quelle petite victoire');
+  });
+
+  it('« ne plus me poser de question » la coupe partout ; le réglage des notifications la rétablit', async () => {
+    const later = new Date('2026-12-14T09:00:00Z');
+    expect(await openWeeklyQuestions(db, other, later)).toEqual([]);
+    expect((await openWeeklyQuestions(db, holder, later)).length).toBe(2);
+    await stopWeeklyQuestions(db, holder);
+    expect(await openWeeklyQuestions(db, holder, later)).toEqual([]);
+    expect(await asSystem(db, (trx) => weeklyQuestionsWanted(trx, holder))).toBe(false);
+    const prefs = await getNotificationPreferences(db, holder);
+    expect(prefs.find((p) => p.kind === 'question_semaine')?.email).toBe(false);
+    await setEmailPreferences(db, holder, prefs.filter((p) => p.email || p.kind === 'question_semaine').map((p) => p.kind));
+    expect((await openWeeklyQuestions(db, holder, later)).length).toBe(2);
   });
 });

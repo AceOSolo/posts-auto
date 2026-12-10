@@ -1,6 +1,6 @@
 'use server';
 
-import { ForbiddenError, NotFoundError, RefusedError, answerWeeklyQuestion, dismissWeeklyQuestion } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, RefusedError, answerWeeklyQuestion, dismissWeeklyQuestion, stopWeeklyQuestions } from '@posts-auto/services';
 import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { database } from '../../server/context.ts';
@@ -29,4 +29,12 @@ export async function weeklyQuestionAction(accountId: string, form: FormData): P
   }
   revalidatePath('/');
   redirect(`/?question=${message}#question`);
+}
+
+/** M3 : « ne plus me poser de question », pour tous les profils de la personne. */
+export async function stopWeeklyQuestionsAction(): Promise<void> {
+  const userId = await requireUserId();
+  await stopWeeklyQuestions(database(), userId);
+  revalidatePath('/');
+  redirect('/?question=question-arretee#question');
 }
