@@ -153,6 +153,7 @@ export const HELP_ARTICLES: readonly HelpArticle[] = [
     paragraphs: [
       'Ouvrez Mon compte › Abonnement : votre lien personnel est dans « Parrainez une entreprise ». Partagez-le.',
       'L’entreprise qui s’inscrit avec ce lien reçoit un mois offert après son premier mois payé, et vous aussi.',
+      'Le mois offert est déduit de votre prochaine facture, TVA comprise. Si vous êtes encore en essai, il l’est de votre première facture.',
     ],
   },
   {

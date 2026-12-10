@@ -255,7 +255,7 @@ export default async function GrowthPage({ searchParams }: { searchParams: Promi
         )}
       </section>
 
-      {/* M15 : mois offerts à créditer à la main dans Stripe, aux deux organisations. */}
+      {/* M15 : mois offerts que la facturation n'a pas encore pu créditer dans Stripe. */}
       <section aria-labelledby="parrainages">
         <h2 id="parrainages">Parrainages à créditer</h2>
         {message === 'parrainage-credite' && (
@@ -267,11 +267,17 @@ export default async function GrowthPage({ searchParams }: { searchParams: Promi
           <p className="muted">Aucun mois offert en attente.</p>
         ) : (
           <>
-            <p className="hint">Dans Stripe, créditez un mois à chacune des deux organisations (solde client ou coupon d’un mois), puis marquez le parrainage comme crédité.</p>
+            <p className="hint">
+              Le mois offert est crédité tout seul dans Stripe, sur la prochaine facture, dès que l’organisation a un abonnement actif. Restent ici les parrainages dont un côté attend : parrain encore en
+              essai, abonnement suspendu ou refus de Stripe. Pour finir à la main, créditez dans Stripe le côté restant, puis marquez le parrainage comme crédité.
+            </p>
             <ul className="cards">
               {toCredit.map((r) => (
                 <li key={r.id} className="card">
                   <Link href={`/admin/organisations/${r.referrerOrgId}`}>{r.referrerName}</Link> a parrainé <Link href={`/admin/organisations/${r.referredOrgId}`}>{r.referredName}</Link>
+                  <p className="muted">
+                    Parrain : {r.referrerCredited ? 'crédité' : 'à créditer'} · Filleul : {r.referredCredited ? 'crédité' : 'à créditer'}
+                  </p>
                   <form action={markReferralCreditedAction.bind(null, r.id)}>
                     <button type="submit">Marquer comme crédité</button>
                   </form>

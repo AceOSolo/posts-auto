@@ -3,8 +3,10 @@
  *
  * Le propriétaire d'une organisation partage son lien (/inscription?parrain=<code>). L'entreprise
  * qui s'inscrit par ce lien est rattachée à son parrain ; quand elle paie son premier mois, le
- * parrainage est qualifié et un mois est offert aux deux. Au départ, l'éditeur crédite ce mois
- * dans Stripe à la main, depuis le back-office (page Croissance).
+ * parrainage est qualifié et un mois est offert aux deux : la tâche de facturation le crédite
+ * dans Stripe (coupon d'un mois sur la prochaine facture) dès que chaque côté a un abonnement
+ * actif. Ce qui ne peut pas l'être (parrain sans abonnement, refus de Stripe) reste visible dans
+ * le back-office (page Croissance), où l'éditeur peut le créditer à la main.
  *
  * Garde-fous : pas d'auto-parrainage (même organisation, ou même domaine d'e-mail professionnel),
  * un seul parrain par organisation, récompense seulement après un vrai paiement.
@@ -15,6 +17,7 @@ import { workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import { requirePlatformAdmin } from '../admin/platform.ts';
+import type { BillingProvider } from './stripe.ts';
 
 const CODE = /^[a-z0-9]{8}$/;
 const ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
@@ -96,6 +99,60 @@ export async function qualifyReferrals(db: Database, now: Date): Promise<number>
   });
 }
 
+const SIDES = [
+  { org: 'referrer_org_id', ref: 'referrer_credit_ref' },
+  { org: 'referred_org_id', ref: 'referred_credit_ref' },
+] as const;
+
+export interface ReferralCreditReport {
+  /** Côtés crédités pendant ce passage (un parrainage en compte deux). */
+  readonly granted: number;
+  /** Parrainages entièrement crédités pendant ce passage. */
+  readonly completed: number;
+  /** Côtés en échec chez le fournisseur ; repris au passage suivant. */
+  readonly failed: number;
+}
+
+/**
+ * Tâche de facturation : crédite le mois offert de chaque côté d'un parrainage qualifié, dès que
+ * l'organisation a un abonnement actif chez Stripe. Chaque côté est noté dès qu'il est crédité :
+ * une erreur sur l'autre ne le fait jamais créditer deux fois.
+ */
+export async function creditReferrals(db: Database, provider: BillingProvider, now: Date): Promise<ReferralCreditReport> {
+  if (provider.grantFreeMonth === undefined) return { granted: 0, completed: 0, failed: 0 };
+  const pending = await asSystem(db, (trx) =>
+    trx.selectFrom('referrals').select(['id', 'referrer_org_id', 'referred_org_id', 'referrer_credit_ref', 'referred_credit_ref']).where('qualified_at', 'is not', null).where('credited_at', 'is', null).orderBy('qualified_at').execute(),
+  );
+  let granted = 0;
+  let completed = 0;
+  let failed = 0;
+  for (const referral of pending) {
+    let done = 0;
+    for (const side of SIDES) {
+      if (referral[side.ref] !== null) {
+        done += 1;
+        continue;
+      }
+      const orgId = referral[side.org];
+      const sub = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select('stripe_subscription_id').where('org_id', '=', orgId).where('status', '=', 'active').executeTakeFirst());
+      if (sub?.stripe_subscription_id == null) continue;
+      try {
+        const ref = await provider.grantFreeMonth({ subscriptionId: sub.stripe_subscription_id, reference: `parrainage-${referral.id}-${side.org === 'referrer_org_id' ? 'parrain' : 'filleul'}` });
+        await asSystem(db, (trx) => trx.updateTable('referrals').set({ [side.ref]: ref }).where('id', '=', referral.id).execute());
+        granted += 1;
+        done += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+    if (done < SIDES.length) continue;
+    // Pas d'entrée au journal d'audit, réservé aux gestes d'une personne : la ligne garde les références.
+    const row = await asSystem(db, (trx) => trx.updateTable('referrals').set({ credited_at: now }).where('id', '=', referral.id).where('credited_at', 'is', null).returning('id').executeTakeFirst());
+    if (row !== undefined) completed += 1;
+  }
+  return { granted, completed, failed };
+}
+
 export interface ReferralToCredit {
   readonly id: string;
   readonly referrerOrgId: string;
@@ -103,6 +160,9 @@ export interface ReferralToCredit {
   readonly referredOrgId: string;
   readonly referredName: string;
   readonly qualifiedAt: Date;
+  /** Côtés déjà crédités automatiquement : il ne reste que l'autre à faire. */
+  readonly referrerCredited: boolean;
+  readonly referredCredited: boolean;
 }
 
 /** Back-office : parrainages qualifiés dont les mois offerts ne sont pas encore crédités. */
@@ -113,16 +173,25 @@ export async function referralsToCredit(db: Database, adminId: string): Promise<
       .selectFrom('referrals as r')
       .innerJoin('organizations as a', 'a.id', 'r.referrer_org_id')
       .innerJoin('organizations as b', 'b.id', 'r.referred_org_id')
-      .select(['r.id', 'r.referrer_org_id', 'a.name as referrer_name', 'r.referred_org_id', 'b.name as referred_name', 'r.qualified_at'])
+      .select(['r.id', 'r.referrer_org_id', 'a.name as referrer_name', 'r.referred_org_id', 'b.name as referred_name', 'r.qualified_at', 'r.referrer_credit_ref', 'r.referred_credit_ref'])
       .where('r.qualified_at', 'is not', null)
       .where('r.credited_at', 'is', null)
       .orderBy('r.qualified_at')
       .execute(),
   );
-  return rows.map((r) => ({ id: r.id, referrerOrgId: r.referrer_org_id, referrerName: r.referrer_name, referredOrgId: r.referred_org_id, referredName: r.referred_name, qualifiedAt: r.qualified_at as Date }));
+  return rows.map((r) => ({
+    id: r.id,
+    referrerOrgId: r.referrer_org_id,
+    referrerName: r.referrer_name,
+    referredOrgId: r.referred_org_id,
+    referredName: r.referred_name,
+    qualifiedAt: r.qualified_at as Date,
+    referrerCredited: r.referrer_credit_ref !== null,
+    referredCredited: r.referred_credit_ref !== null,
+  }));
 }
 
-/** Back-office : les mois offerts ont été crédités aux deux organisations dans Stripe. */
+/** Back-office : les mois offerts restants ont été crédités à la main dans Stripe. */
 export async function markReferralCredited(db: Database, adminId: string, referralId: string, now: Date): Promise<void> {
   await requirePlatformAdmin(db, adminId);
   const row = await asSystem(db, (trx) =>

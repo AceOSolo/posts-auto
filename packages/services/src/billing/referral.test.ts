@@ -3,7 +3,8 @@ import { addMember, closeTestDatabase, createOrganization, createUser, openTestD
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../errors.ts';
 import { confirmSignup, requestSignup } from '../onboarding/signup.ts';
-import { cleanReferralCode, markReferralCredited, qualifyReferrals, referralOverview, referralsToCredit } from './referral.ts';
+import { cleanReferralCode, creditReferrals, markReferralCredited, qualifyReferrals, referralOverview, referralsToCredit } from './referral.ts';
+import { BillingError, FakeBilling } from './stripe.ts';
 
 let db: Database;
 let owner: string;
@@ -71,5 +72,42 @@ describe('parrainage (M15)', () => {
     await markReferralCredited(db, admin, referred.id, NOW);
     expect(await referralsToCredit(db, admin)).toEqual([]);
     await expect(markReferralCredited(db, admin, referred.id, NOW)).rejects.toMatchObject({ code: 'parrainage_inconnu' });
+  });
+
+  it('mois offert crédité tout seul dans Stripe, chaque côté une seule fois', async () => {
+    const referredOrg = await signUp('paul@filleul2.fr', code);
+    const referral = await asSystem(db, (trx) => trx.selectFrom('referrals').select('id').where('referred_org_id', '=', referredOrg).executeTakeFirstOrThrow());
+    const subscribe = (orgId: string, id: string) =>
+      asSystem(db, (trx) =>
+        trx
+          .insertInto('subscriptions')
+          .values({ org_id: orgId, plan_key: 'essentiel', status: 'active', stripe_subscription_id: id, current_period_start: NOW, current_period_end: new Date(NOW.getTime() + 30 * 86_400_000) })
+          .onConflict((oc) => oc.column('org_id').doUpdateSet({ stripe_subscription_id: id, status: 'active' }))
+          .execute(),
+      );
+    await subscribe(referredOrg, 'sub_filleul');
+    await qualifyReferrals(db, NOW);
+
+    // Le parrain est encore en essai : seul le filleul est crédité, le parrainage reste à suivre.
+    const billing = new FakeBilling('http://app.test');
+    expect(await creditReferrals(db, billing, NOW)).toEqual({ granted: 1, completed: 0, failed: 0 });
+    expect([...billing.freeMonths.values()]).toEqual(['sub_filleul']);
+    expect(await referralsToCredit(db, admin)).toMatchObject([{ id: referral.id, referrerCredited: false, referredCredited: true }]);
+
+    // Stripe refuse : rien n'est noté, repris au passage suivant.
+    await subscribe((await asSystem(db, (trx) => trx.selectFrom('workspaces').select('org_id').where('id', '=', workspaceId).executeTakeFirstOrThrow())).org_id, 'sub_parrain');
+    const refusing = Object.assign(new FakeBilling('http://app.test'), {
+      grantFreeMonth: async () => {
+        throw new BillingError('refus');
+      },
+    });
+    expect(await creditReferrals(db, refusing, NOW)).toEqual({ granted: 0, completed: 0, failed: 1 });
+
+    expect(await creditReferrals(db, billing, NOW)).toEqual({ granted: 1, completed: 1, failed: 0 });
+    expect([...billing.freeMonths.values()]).toEqual(['sub_filleul', 'sub_parrain']);
+    expect(await referralsToCredit(db, admin)).toEqual([]);
+    const row = await asSystem(db, (trx) => trx.selectFrom('referrals').select(['credited_at', 'credited_by']).where('id', '=', referral.id).executeTakeFirstOrThrow());
+    expect(row).toEqual({ credited_at: NOW, credited_by: null });
+    expect(await creditReferrals(db, billing, NOW)).toEqual({ granted: 0, completed: 0, failed: 0 });
   });
 });

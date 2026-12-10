@@ -8,12 +8,13 @@
  * 4. alerte à 80 % et à 100 % du quota du mois (administrateurs et propriétaires) ;
  * 5. effacement des données aux durées publiées (résiliation, essai, impayé) et à la demande,
  *    avec préavis, médias compris (rgpd/erasure.ts) ; un client qui paie n'est jamais supprimé ;
- * 6. double authentification : rappels par e-mail avant l'échéance (auth/totp.ts).
+ * 6. double authentification : rappels par e-mail avant l'échéance (auth/totp.ts) ;
+ * 7. parrainage (M15) : qualification au premier paiement, mois offert crédité dans Stripe.
  *
- * Sans fournisseur de paiement configuré, l'étape 1 est sautée ; le reste tourne quand même.
+ * Sans fournisseur de paiement configuré, l'étape 1 et le crédit des mois offerts sont sautés ; le reste tourne quand même.
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { type BillingProvider, dueDunningNotices, dueMfaReminders, dueTrialNudges, dueTrialReminders, qualifyReferrals, dueUsageAlerts, purgeMcpAuthorizations, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
+import { type BillingProvider, creditReferrals, dueDunningNotices, dueMfaReminders, dueTrialNudges, dueTrialReminders, qualifyReferrals, dueUsageAlerts, purgeMcpAuthorizations, runErasureTick, syncBillingEmails, syncSubscriptionQuantities } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
 
@@ -62,8 +63,10 @@ export async function runBillingTick(deps: BillingJobDeps): Promise<BillingJobRe
     await asSystem(db, (trx) => notify(trx, nudge.ownerIds, nudge.workspaceId, 'essai_relance', { step: nudge.step, workspaceId: nudge.workspaceId, postUrl: nudge.postUrl, hasWebsite: nudge.hasWebsite, samples: nudge.samples }, ['email']));
   }
 
-  // M15 : un parrainage est qualifié au premier paiement de l'organisation parrainée.
+  // M15 : un parrainage est qualifié au premier paiement de l'organisation parrainée, puis le mois
+  // offert est crédité dans Stripe à chacun dès qu'il a un abonnement actif.
   await qualifyReferrals(db, now);
+  if (deps.provider !== null) await creditReferrals(db, deps.provider, now);
 
   const alerts = await dueUsageAlerts(db, now);
   for (const alert of alerts) {

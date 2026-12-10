@@ -32,6 +32,43 @@ describe('client Stripe', () => {
     expect(calls.every((call) => call.version === STRIPE_API_VERSION)).toBe(true);
   });
 
+  it('mois offert (M15) : coupon d’un mois hors taxes, une fois, ajouté aux remises en place', async () => {
+    const keys: (string | null)[] = [];
+    const { client, calls } = stripe((url, init) => {
+      keys.push(new Headers(init.headers).get('idempotency-key'));
+      if (url.endsWith('/v1/coupons')) return json({ id: 'co_1' });
+      return json({
+        id: 'sub_1',
+        items: { data: [{ quantity: 3, price: { unit_amount: 4_900, currency: 'eur', recurring: { interval: 'month' } } }] },
+        discounts: [{ id: 'di_promo', source: { coupon: 'co_promo' } }],
+      });
+    });
+    expect(await client.grantFreeMonth({ subscriptionId: 'sub_1', reference: 'parrainage-1-parrain' })).toBe('co_1');
+    expect(calls[0]?.url).toContain('/v1/subscriptions/sub_1?expand[]=discounts');
+    const coupon = decodeURIComponent(calls[1]?.body ?? '');
+    expect(coupon).toContain('amount_off=14700');
+    expect(coupon).toContain('duration=once');
+    expect(coupon).toContain('max_redemptions=1');
+    const update = decodeURIComponent(calls[2]?.body ?? '');
+    expect(update).toContain('discounts[0][discount]=di_promo');
+    expect(update).toContain('discounts[1][coupon]=co_1');
+    expect(update).toContain('proration_behavior=none');
+    expect(keys).toEqual([null, 'parrainage-1-parrain-coupon', 'parrainage-1-parrain-remise']);
+
+    // Abonnement annuel : un douzième ; coupon déjà posé (reprise) : rien de plus.
+    const yearly = stripe((url) =>
+      url.endsWith('/v1/coupons')
+        ? json({ id: 'co_2' })
+        : json({ id: 'sub_2', items: { data: [{ quantity: 1, price: { unit_amount: 46_800, currency: 'eur', recurring: { interval: 'year' } } }] }, discounts: [{ id: 'di_2', coupon: { id: 'co_2' } }] }),
+    );
+    expect(await yearly.client.grantFreeMonth({ subscriptionId: 'sub_2', reference: 'r' })).toBe('co_2');
+    expect(decodeURIComponent(yearly.calls[1]?.body ?? '')).toContain('amount_off=3900');
+    expect(yearly.calls).toHaveLength(2);
+
+    const tiered = stripe(() => json({ id: 'sub_3', items: { data: [{ quantity: 1, price: { unit_amount: null } }] } }));
+    await expect(tiered.client.grantFreeMonth({ subscriptionId: 'sub_3', reference: 'r' })).rejects.toBeInstanceOf(BillingError);
+  });
+
   it('abonnements ouverts d’un client : terminés écartés, toutes les pages lues', async () => {
     const { client, calls } = stripe((url) =>
       url.includes('starting_after=sub_2')

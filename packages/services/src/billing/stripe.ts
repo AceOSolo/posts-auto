@@ -39,6 +39,12 @@ export interface BillingProvider {
   cancelSubscription(subscriptionId: string): Promise<void>;
   /** M13 : suspend le prélèvement jusqu'à `resumesAt` (aucune facture entre-temps) ; null le reprend tout de suite. */
   pauseSubscription?(input: { readonly subscriptionId: string; readonly resumesAt: Date | null }): Promise<void>;
+  /**
+   * M15 : offre un mois sur la prochaine facture de l'abonnement (coupon du montant d'un mois hors
+   * taxes, utilisable une fois), en plus des remises déjà en place. `reference` rend l'appel
+   * rejouable sans double crédit. Renvoie la référence du coupon chez le fournisseur.
+   */
+  grantFreeMonth?(input: { readonly subscriptionId: string; readonly reference: string }): Promise<string>;
 }
 
 /** Abonnement vu chez le fournisseur. */
@@ -112,10 +118,15 @@ export class StripeBilling implements BillingProvider {
     this.#fetch = options.fetch ?? globalThis.fetch;
   }
 
-  async #call(method: 'GET' | 'POST' | 'DELETE', path: string, body?: Record<string, unknown>): Promise<Record<string, unknown>> {
+  async #call(method: 'GET' | 'POST' | 'DELETE', path: string, body?: Record<string, unknown>, idempotencyKey?: string): Promise<Record<string, unknown>> {
     const response = await this.#fetch(`https://api.stripe.com${path}`, {
       method,
-      headers: { Authorization: `Bearer ${this.#secretKey}`, 'Stripe-Version': STRIPE_API_VERSION, ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }) },
+      headers: {
+        Authorization: `Bearer ${this.#secretKey}`,
+        'Stripe-Version': STRIPE_API_VERSION,
+        ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }),
+        ...(idempotencyKey !== undefined && { 'Idempotency-Key': idempotencyKey }),
+      },
       ...(body && { body: formEncode(body).join('&') }),
       signal: AbortSignal.timeout(20_000),
     }).catch((error: unknown) => {
@@ -209,6 +220,38 @@ export class StripeBilling implements BillingProvider {
       pause_collection: input.resumesAt === null ? '' : { behavior: 'void', resumes_at: Math.floor(input.resumesAt.getTime() / 1000) },
     });
   }
+
+  async grantFreeMonth(input: { subscriptionId: string; reference: string }): Promise<string> {
+    const path = `/v1/subscriptions/${encodeURIComponent(input.subscriptionId)}`;
+    const subscription = await this.#call('GET', `${path}?expand[]=discounts`);
+    const item = ((subscription['items'] as { data?: Record<string, unknown>[] } | undefined)?.data ?? [])[0];
+    const price = (item?.['price'] ?? {}) as Record<string, unknown>;
+    const unit = price['unit_amount'];
+    if (item === undefined || typeof unit !== 'number') throw new BillingError('Abonnement Stripe sans prix unitaire : mois offert à créditer à la main.');
+    const interval = (price['recurring'] as { interval?: string } | undefined)?.interval;
+    const amount = Math.round((unit * Number(item['quantity'] ?? 1)) / (interval === 'year' ? 12 : 1));
+    // Remise avant taxes : la TVA suit, le client ne paie rien de ce mois-là.
+    const coupon = await this.#call(
+      'POST',
+      '/v1/coupons',
+      { amount_off: amount, currency: String(price['currency'] ?? 'eur'), duration: 'once', max_redemptions: 1, name: 'Parrainage : un mois offert', metadata: { reference: input.reference } },
+      `${input.reference}-coupon`,
+    );
+    const couponId = String(coupon['id']);
+    const discounts = ((subscription['discounts'] ?? []) as (string | Record<string, unknown>)[]).map((d) => (typeof d === 'string' ? { id: d, coupon: null } : { id: String(d['id']), coupon: couponOf(d) }));
+    if (discounts.some((d) => d.coupon === couponId)) return couponId;
+    await this.#call('POST', path, { discounts: [...discounts.map((d) => ({ discount: d.id })), { coupon: couponId }], proration_behavior: 'none' }, `${input.reference}-remise`);
+    return couponId;
+  }
+}
+
+/** Coupon d'une remise Stripe, selon la version de l'API (source.coupon ou coupon). */
+function couponOf(discount: Record<string, unknown>): string | null {
+  const source = discount['source'] as { coupon?: unknown } | undefined;
+  const coupon = source?.coupon ?? discount['coupon'];
+  if (typeof coupon === 'string') return coupon;
+  if (typeof coupon === 'object' && coupon !== null && typeof (coupon as { id?: unknown }).id === 'string') return (coupon as { id: string }).id;
+  return null;
 }
 
 /**
@@ -359,5 +402,13 @@ export class FakeBilling implements BillingProvider {
 
   async cancelSubscription(subscriptionId: string): Promise<void> {
     if (!this.canceled.includes(subscriptionId)) this.canceled.push(subscriptionId);
+  }
+
+  /** Mois offerts (M15), par référence : l'abonnement concerné. */
+  readonly freeMonths = new Map<string, string>();
+
+  async grantFreeMonth(input: { subscriptionId: string; reference: string }): Promise<string> {
+    this.freeMonths.set(input.reference, input.subscriptionId);
+    return `coupon_sim_${input.reference.slice(0, 24)}`;
   }
 }

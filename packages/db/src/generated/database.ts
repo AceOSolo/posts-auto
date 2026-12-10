@@ -820,7 +820,9 @@ export interface Referrals {
   credited_by: string | null;
   id: Generated<string>;
   qualified_at: Timestamp | null;
+  referred_credit_ref: string | null;
   referred_org_id: string;
+  referrer_credit_ref: string | null;
   referrer_org_id: string;
 }
 
