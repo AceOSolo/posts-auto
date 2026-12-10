@@ -61,6 +61,9 @@ describe('assistant de démarrage (ONB-03, ONB-08)', () => {
   it('les étapes faites ailleurs dans l’application comptent', async () => {
     const account = await createAccount(db, workspaceId, { holder_user_id: owner });
     expect(await doneKeys()).toEqual(['entreprise', 'comptes']);
+    // M1 : le titulaire retrouve son profil à l'étape 3 pour en apprendre la voix ; les autres non.
+    expect((await getOnboarding(db, owner, workspaceId)).ownProfiles.map((p) => p.id)).toEqual([account]);
+    expect((await getOnboarding(db, viewer, workspaceId)).ownProfiles).toEqual([]);
     // Créneaux : le compte a un titulaire, il lui faut un créneau habituel.
     expect((await getOnboarding(db, owner, workspaceId)).steps.find((s) => s.key === 'creneaux')?.detail).toMatch(/1 compte sans créneau/);
     await asSystem(db, async (trx) => {

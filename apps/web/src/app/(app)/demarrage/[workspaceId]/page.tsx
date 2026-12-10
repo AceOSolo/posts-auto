@@ -166,7 +166,7 @@ function AccountsStep({ workspaceId }: { workspaceId: string }) {
 const TONES = ['Professionnel et concret, en vouvoyant le lecteur.', 'Chaleureux et proche, en vouvoyant le lecteur.', 'Direct et franc, en vouvoyant le lecteur.', 'Pédagogue et rassurant, en vouvoyant le lecteur.'];
 
 /** Autres façons de faire l'étape : ses anciens posts, ou tout écrire soi-même. */
-function LineOptions({ workspaceId }: { workspaceId: string }) {
+function LineOptions({ workspaceId, ownProfiles }: { workspaceId: string; ownProfiles: Onboarding['ownProfiles'] }) {
   return (
     <details className={styles.more}>
       <summary>Plus d’options</summary>
@@ -176,10 +176,18 @@ function LineOptions({ workspaceId }: { workspaceId: string }) {
             Partir de mes anciens posts
           </OpenStep>
         </li>
-        <li className="hint">
-          {/* M1 : la voix de chaque profil s'apprend aussi de l'archive LinkedIn, une fois le profil connecté. */}
-          Une fois votre profil connecté, Rostra peut aussi apprendre votre voix à partir de l’archive de vos posts LinkedIn : fiche du compte › « Voix et langue des posts ».
-        </li>
+        {/* M1 : la voix de chaque profil s'apprend aussi de l'archive LinkedIn, une fois le profil connecté. */}
+        {ownProfiles.length === 0 ? (
+          <li className="hint">Une fois votre profil connecté, Rostra peut aussi apprendre votre voix à partir de l’archive de vos posts LinkedIn : fiche du compte › « Voix et langue des posts ».</li>
+        ) : (
+          ownProfiles.map((profile) => (
+            <li key={profile.id}>
+              <Link href={`/comptes/${workspaceId}/fiche/${profile.id}/voix`}>
+                {ownProfiles.length === 1 ? 'Apprendre ma voix de mes anciens posts LinkedIn' : `Apprendre la voix de ${profile.name} de ses anciens posts`}
+              </Link>
+            </li>
+          ))
+        )}
         <li>
           <form action={writeLineMyselfAction.bind(null, workspaceId)}>
             <SubmitButton className="link">Écrire ma ligne moi-même</SubmitButton>
@@ -191,7 +199,7 @@ function LineOptions({ workspaceId }: { workspaceId: string }) {
 }
 
 /** Sans site ni posts : trois questions suffisent à l'IA pour proposer une ligne. */
-function LineQuestions({ workspaceId }: { workspaceId: string }) {
+function LineQuestions({ workspaceId, ownProfiles }: { workspaceId: string; ownProfiles: Onboarding['ownProfiles'] }) {
   return (
     <>
       <form action={prepareLineFromAnswersAction.bind(null, workspaceId)} className="stack">
@@ -211,13 +219,13 @@ function LineQuestions({ workspaceId }: { workspaceId: string }) {
           Préparer ma ligne éditoriale
         </SubmitButton>
       </form>
-      <LineOptions workspaceId={workspaceId} />
+      <LineOptions workspaceId={workspaceId} ownProfiles={ownProfiles} />
     </>
   );
 }
 
 function LineStep({ onboarding, siteUnreadable, withoutSite, aiPause }: { onboarding: Onboarding; siteUnreadable: boolean; withoutSite: boolean; aiPause: AiPause | null }) {
-  const { workspaceId, company, hasEditorialDraft } = onboarding;
+  const { workspaceId, company, hasEditorialDraft, ownProfiles } = onboarding;
   if (hasEditorialDraft) {
     return (
       <>
@@ -244,7 +252,7 @@ function LineStep({ onboarding, siteUnreadable, withoutSite, aiPause }: { onboar
       </>
     );
   }
-  if (company.website === null || withoutSite) return <LineQuestions workspaceId={workspaceId} />;
+  if (company.website === null || withoutSite) return <LineQuestions workspaceId={workspaceId} ownProfiles={ownProfiles} />;
   if (siteUnreadable) {
     return (
       <>
@@ -262,7 +270,7 @@ function LineStep({ onboarding, siteUnreadable, withoutSite, aiPause }: { onboar
           Préparer ma ligne éditoriale
         </SubmitButton>
       </form>
-      <LineOptions workspaceId={workspaceId} />
+      <LineOptions workspaceId={workspaceId} ownProfiles={ownProfiles} />
     </>
   );
 }

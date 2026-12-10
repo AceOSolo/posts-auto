@@ -89,6 +89,8 @@ export interface Onboarding {
   readonly agencyClient: boolean;
   /** Personnes invitées à connecter leur profil, qui ne l'ont pas encore fait. */
   readonly invitedHolders: readonly { readonly id: string; readonly name: string }[];
+  /** M1 : profils dont la personne est titulaire, dont la voix peut s'apprendre de ses anciens posts. */
+  readonly ownProfiles: readonly { readonly id: string; readonly name: string }[];
 }
 
 /** Jours conseillés, du meilleur au moins bon, à 9 h (dans les heures autorisées par défaut). */
@@ -302,6 +304,15 @@ export async function getOnboarding(db: Database, userId: string, workspaceId: s
     const org = await trx.selectFrom('workspaces as w').innerJoin('organizations as o', 'o.id', 'w.org_id').select('o.kind').where('w.id', '=', workspaceId).executeTakeFirstOrThrow();
     const accountsDone = steps.find((step) => step.key === 'comptes')?.done === true;
     const invitedHolders = accountsDone ? [] : members.filter((m) => m.connection_requested_at !== null || m.connection_approved_at !== null).map((m) => ({ id: m.user_id, name: nameOf(m) }));
+    const ownProfiles = await trx
+      .selectFrom('social_accounts')
+      .select(['id', 'display_name'])
+      .where('workspace_id', '=', workspaceId)
+      .where('holder_user_id', '=', userId)
+      .where('kind', '=', 'profile')
+      .where('status', '<>', 'revoked')
+      .orderBy('display_name')
+      .execute();
     const firstOpen = steps.find((s) => !s.done)?.key ?? null;
     // Le client connectera son profil de son côté : l'agence prépare la ligne sans l'attendre.
     const lineOpen = steps.find((s) => s.key === 'ligne')?.done === false;
@@ -327,6 +338,7 @@ export async function getOnboarding(db: Database, userId: string, workspaceId: s
       validatorCandidates: role === 'owner' || role === 'admin' ? members.filter((m) => m.role !== 'viewer').map((m) => ({ id: m.user_id, name: nameOf(m) })) : [],
       agencyClient: org.kind === 'agence',
       invitedHolders,
+      ownProfiles: ownProfiles.map((a) => ({ id: a.id, name: a.display_name ?? 'Mon profil' })),
     };
   });
 }
