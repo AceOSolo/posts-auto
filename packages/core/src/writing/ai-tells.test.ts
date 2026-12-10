@@ -19,6 +19,19 @@ describe('tics d’écriture IA (M2)', () => {
     expect(codes('Ce n’est pas la première fois que nous formons cette équipe.')).toEqual([]);
   });
 
+  it('M18 : les mêmes tics en anglais', () => {
+    expect(codes('In today’s fast-paced world, safety training matters.')).toEqual(['stock_phrase']);
+    expect(codes("Let's dive in: three lessons from the site.")).toEqual(['stock_phrase']);
+    expect(findAiTells('We delve into the risk assessment.')[0]?.excerpt).toBe('delve into');
+    expect(codes('It’s not a tool. It’s a method.')).toEqual(['not_x_but_y']);
+    expect(codes("This isn't about ticking boxes, it's about protecting people.")).toEqual(['not_x_but_y']);
+    expect(codes("It's not easy, but it's worth it.")).toEqual([]);
+    expect(codes('It was not the first time we trained this team.')).toEqual([]);
+    expect(codes('Our new course is out.\n\nThoughts?')).toEqual(['hollow_closing']);
+    expect(codes('Our new course is out.\n\nLet me know in the comments 👇')).toEqual(['hollow_closing']);
+    expect(codes('The result? Fewer accidents.\nThe secret? Training.\n\nSee you Monday.')).toEqual(['rhetorical_questions']);
+  });
+
   it('tirets cadratins : un seul passe, deux trahissent la machine', () => {
     expect(codes('Une formation — enfin — utile.')).toEqual(['em_dashes']);
     expect(codes('Une formation — utile.')).toEqual([]);
@@ -84,11 +97,37 @@ const HUMAN_LIKE = [
   'Ce matin, exercice d’évacuation chez un client : 4 minutes 30 pour 120 personnes. L’objectif était 5.\n\nBravo aux guides-files.',
 ];
 
+/** M18 : même mesure sur des posts en anglais. */
+const AI_LIKE_EN = [
+  'In today’s fast-paced world, workplace safety is more than just a checklist.\n\nHere are 3 keys to success.',
+  'Safety training? It’s not a cost. It’s an investment.\n\nWhat do you think?',
+  'The problem? Too many accidents.\nThe fix? Training.\nThe result? Confident teams.',
+  'Let’s dive into the risk assessment: a testament to how far prevention has come.',
+  'Have you ever wondered why your training does not stick? The answer is simple: it ignores the field.',
+  'Unlock the power of daily toolbox talks — and watch your teams grow — one week at a time.',
+  'This isn’t about filling in a form, it’s about protecting lives.\n\nShare your thoughts below 👇',
+  'Without further ado, here is our new first aid course.\n\nFeel free to reach out!',
+];
+
+const HUMAN_LIKE_EN = [
+  'Tuesday, Villeurbanne site. Eight workers trained for work at height, two of whom had never climbed scaffolding.\n\nBy noon they were climbing alone. Thanks to Karim for his patience.',
+  'We are hiring a first aid trainer in the Lyon area. Permanent contract, company car, lots of field work.\n\nThe job ad: https://exemple.fr/emploi',
+  'It was not the first time we worked with a care home, but this one taught us something: night staff never get the daytime courses.\n\nSo we ran a session at 10 pm.',
+  'Our webinar on Thursday: 64 sign-ups, 41 attendees, and one question that kept coming back about periodic inspections.\n\nWe will write an article about it.',
+  'Quick reminder: first aid refresher training is due every 24 months.\n\nIf yours dates from 2024, now is the time.',
+  'This morning, an evacuation drill at a client: 4 minutes 30 for 120 people. The target was 5.\n\nWell done to the fire wardens.',
+];
+
 describe('corpus de recette (R-M2-a)', () => {
   it('repère presque tous les textes « IA » et presque aucun texte humain', () => {
     const caught = AI_LIKE.filter((t) => findAiTells(t).length > 0).length;
     const falseAlarms = HUMAN_LIKE.filter((t) => findAiTells(t).length > 0);
     expect(caught).toBeGreaterThanOrEqual(AI_LIKE.length - 1);
     expect(falseAlarms).toEqual([]);
+  });
+
+  it('M18 : en anglais aussi', () => {
+    expect(AI_LIKE_EN.filter((t) => findAiTells(t).length > 0).length).toBeGreaterThanOrEqual(AI_LIKE_EN.length - 1);
+    expect(HUMAN_LIKE_EN.filter((t) => findAiTells(t).length > 0)).toEqual([]);
   });
 });

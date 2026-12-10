@@ -7,7 +7,7 @@
 import type { EditorialRules } from '@posts-auto/core';
 import { asDocument, neutralizeTags } from './injection.ts';
 
-export const PROMPT_VERSION = '2026-12-09.2';
+export const PROMPT_VERSION = '2026-12-10.1';
 
 export const WRITER_SYSTEM = `Tu rédiges des posts LinkedIn en français pour le compte d'une personne ou d'une entreprise, en son nom. Chaque post est relu par la personne concernée, qui le valide, le corrige ou le refuse avant toute publication.
 
@@ -216,7 +216,7 @@ export function renderAccountContext(input: AccountContextInput): string {
     `Sensibilité : ${SENSITIVITY[account.sensitivity] ?? account.sensitivity}`,
     line('Sujets à éviter', account.avoid),
     ...(account.language === 'en'
-      ? ['Langue des posts : anglais. Rédige le post en anglais, naturel et idiomatique pour un lecteur professionnel. Les marqueurs restent en français, tels quels : [À COMPLÉTER : …] et [À VÉRIFIER : …].']
+      ? ['Langue des posts : anglais. Rédige le post en anglais, naturel et idiomatique pour un lecteur professionnel. Les tournures à éviter ont leurs équivalents anglais : « in today’s fast-paced world », « ever-evolving landscape », « let’s dive in », « delve into », « unlock the power of », « it’s worth noting », « a testament to », « more than just a », « feel free to reach out », l’opposition « it’s not X, it’s Y », et la relance « Thoughts? » ou « What do you think? » en dernière ligne. Les marqueurs restent en français, tels quels : [À COMPLÉTER : …] et [À VÉRIFIER : …].']
       : []),
     line('Préférences apprises du titulaire', input.learnedPreferences),
     `</contexte>`,

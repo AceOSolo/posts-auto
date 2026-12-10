@@ -10,6 +10,9 @@
  * La liste est volontairement prudente : un tic n'est retenu que s'il est rare sous la plume
  * d'une personne. Les seuils (tirets, questions courtes, lignes à emoji) visent la répétition,
  * pas l'usage isolé.
+ *
+ * M18 : les tics anglais sont cherchés dans tous les posts, quelle que soit la langue du compte.
+ * Une formule anglaise toute faite dans un post français est d'ailleurs un tic aussi.
  */
 import { normalizeForComparison } from './rules.ts';
 
@@ -55,11 +58,67 @@ export const AI_STOCK_PHRASES: readonly string[] = [
   'imaginez un instant',
 ];
 
+/** M18 : les mêmes formules en anglais, retenues avec la même prudence. */
+export const AI_STOCK_PHRASES_EN: readonly string[] = [
+  'in today’s fast-paced world',
+  'in today’s digital age',
+  'in an ever-evolving',
+  'ever-evolving landscape',
+  'ever-changing landscape',
+  'let’s dive in',
+  'let’s dive into',
+  'delve into',
+  'unlock the power of',
+  'unleash the power of',
+  'harness the power of',
+  'navigate the complexities',
+  'it’s important to note',
+  'it’s worth noting',
+  'a testament to',
+  'rich tapestry',
+  'in the realm of',
+  'embark on a journey',
+  'without further ado',
+  'buckle up',
+  'here’s the kicker',
+  'more than just a',
+  'have you ever wondered',
+  'imagine a world where',
+  'the answer is simple',
+  'feel free to reach out',
+];
+
 /** Dernière ligne réduite à une relance générique, sans lien avec le sujet. */
 const HOLLOW_CLOSINGS_EXACT = new Set(
-  ['et vous', 'et vous qu en pensez vous', 'qu en pensez vous', 'et vous qu en dites vous', 'qu en dites vous', 'dites moi tout'].map(normalizeForComparison),
+  [
+    'et vous',
+    'et vous qu en pensez vous',
+    'qu en pensez vous',
+    'et vous qu en dites vous',
+    'qu en dites vous',
+    'dites moi tout',
+    'thoughts',
+    'what do you think',
+    'what are your thoughts',
+    'what about you',
+    'and you',
+    'agree',
+    'agree or disagree',
+  ].map(normalizeForComparison),
 );
-const HOLLOW_CLOSINGS_START = ['partagez votre avis', 'partagez votre experience en commentaire', 'dites moi en commentaire', 'dites le moi en commentaire', 'j ai hate de lire vos'];
+const HOLLOW_CLOSINGS_START = [
+  'partagez votre avis',
+  'partagez votre experience en commentaire',
+  'dites moi en commentaire',
+  'dites le moi en commentaire',
+  'j ai hate de lire vos',
+  'let me know in the comments',
+  'share your thoughts',
+  'drop your thoughts',
+  'drop a comment',
+  'i d love to hear your thoughts',
+  'comment below',
+];
 
 /**
  * « Ce n'est pas X. C'est Y. » / « Il ne s'agit pas de X, mais de Y. » Un simple « ce n'est pas
@@ -69,6 +128,9 @@ const HOLLOW_CLOSINGS_START = ['partagez votre avis', 'partagez votre experience
 const NOT_X_BUT_Y = [
   /\bce n['’]est (?:pas|plus)\b[^.!?\n]{1,80}?[,.;:—–]\s*c['’]est\b[^.!?\n]{0,60}/iu,
   /\bil ne s['’]agit (?:pas|plus) (?:seulement |uniquement |juste )?d(?:e |['’])[^.!?\n]{1,80}?,?\s+mais d(?:e |['’])[^.!?\n]{0,60}/iu,
+  // M18 : « It's not a tool. It's a method. », « This isn't about X, it's about Y. »
+  /\b(?:it|this|that)(?:['’]s| is| was) not\b[^.!?\n]{1,80}?[,.;:—–]\s*(?:it|this|that)(?:['’]s| is| was)\b[^.!?\n]{0,60}/iu,
+  /\b(?:it|this|that) (?:isn['’]t|wasn['’]t)\b[^.!?\n]{1,80}?[,.;:—–]\s*(?:it|this|that)(?:['’]s| is| was)\b[^.!?\n]{0,60}/iu,
 ];
 const EM_DASH = /—/g;
 const EMOJI_LINE = /^\s*\p{Extended_Pictographic}/u;
@@ -99,7 +161,7 @@ export function findAiTells(text: string, options: { readonly ignoreFrom?: strin
 function detect(text: string): AiTell[] {
   const tells: AiTell[] = [];
   const normalized = ` ${normalizeForComparison(text)} `;
-  for (const phrase of AI_STOCK_PHRASES) {
+  for (const phrase of [...AI_STOCK_PHRASES, ...AI_STOCK_PHRASES_EN]) {
     if (normalized.includes(` ${normalizeForComparison(phrase)} `)) {
       tells.push({
         code: 'stock_phrase',
