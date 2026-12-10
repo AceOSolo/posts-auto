@@ -1,4 +1,4 @@
-import { FakeModel, ModelError, type TextModel } from '@posts-auto/ai';
+import { FakeModel, type ModelCall, ModelError, type ModelResult, type TextModel } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { TRIAL_MAX_POSTS, dueUsageAlerts } from '@posts-auto/services';
@@ -683,3 +683,73 @@ describe('quand rédiger (GEN-01)', () => {
     expect(await dueWorkspaces(db, new Date('2026-11-23T06:29:00Z'))).not.toContain(ws);
   });
 });
+
+describe('sondage proposé d’office (M4)', () => {
+  /** Le modèle simulé, sauf pour le sondage : `fits` dit si le sujet s'y prête. */
+  class PollModel implements TextModel {
+    readonly provider = 'simulation';
+    readonly model = 'simulation';
+    readonly demo = new FakeModel();
+    pollCalls = 0;
+    constructor(readonly answer: { fits: boolean; question: string; options: string[] }) {}
+    async call<T>(request: ModelCall<T>): Promise<ModelResult<T>> {
+      if (!request.task.startsWith('Ce post se prolonge-t-il par un sondage')) return this.demo.call(request);
+      this.pollCalls += 1;
+      return { value: request.schema.parse(this.answer), provider: this.provider, model: this.model, usage: { inputTokens: 10, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 } };
+    }
+  }
+  const FITS = { fits: true, question: 'Qui forme vos équipes au travail en hauteur ?', options: ['En interne', 'Un organisme', 'Personne encore', 'Une question beaucoup trop longue pour LinkedIn'] };
+
+  const setup = async (mode: 'auto' | 'webhook' = 'auto') => {
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const account = await createAccount(db, ws, { display_name: 'Profil', publish_mode: mode });
+    await asSystem(db, (trx) =>
+      trx
+        .insertInto('account_profiles')
+        .values({ account_id: account, workspace_id: ws, posts_per_week: 2, usual_slots: JSON.stringify([{ weekday: 2, time: '12:00' }, { weekday: 4, time: '12:00' }]) })
+        .execute(),
+    );
+    return { ws, account };
+  };
+  const pollsOf = (ws: string) =>
+    asSystem(db, (trx) => trx.selectFrom('posts').select(['id', 'poll', 'scheduled_at']).where('workspace_id', '=', ws).orderBy('scheduled_at').execute());
+
+  it('un post de la semaine arrive en sondage, sans visuel ; la réponse trop longue est écartée ; le coût est compté hors quota', async () => {
+    const { ws } = await setup();
+    const model = new PollModel(FITS);
+    const outcome = await runWeeklyGeneration({ db, model, clock: () => RUN_1 }, ws);
+    expect(outcome.errors).toBe(0);
+    expect(model.pollCalls).toBe(1);
+    const created = await pollsOf(ws);
+    const withPoll = created.filter((p) => p.poll !== null);
+    expect(withPoll).toHaveLength(1);
+    expect(withPoll[0]?.id).toBe(created[0]?.id);
+    expect(withPoll[0]?.poll).toEqual({ question: FITS.question, options: ['En interne', 'Un organisme', 'Personne encore'], duration: 'SEVEN_DAYS' });
+    const usage = await asSystem(db, (trx) => trx.selectFrom('ai_usage').select(['purpose', 'counted_in_quota']).where('post_id', '=', withPoll[0]?.id as string).execute());
+    expect(usage.filter((u) => u.counted_in_quota)).toHaveLength(1);
+    expect(usage.some((u) => u.purpose === 'rework' && !u.counted_in_quota)).toBe(true);
+    const run = await asSystem(db, (trx) => trx.selectFrom('generation_runs').select('report').where('id', '=', outcome.runId as string).executeTakeFirstOrThrow());
+    expect((run.report as { posts: { poll?: true }[] }).posts.filter((p) => p.poll === true)).toHaveLength(1);
+
+    // Moins de 30 jours après : pas de nouvelle proposition.
+    const again = new PollModel(FITS);
+    await runWeeklyGeneration({ db, model: again, clock: () => new Date(RUN_1.getTime() + 7 * 86_400_000) }, ws);
+    expect(again.pollCalls).toBe(0);
+  });
+
+  it('sujet qui ne s’y prête pas : aucun sondage ; un compte publié par un scénario n’est pas concerné', async () => {
+    const { ws } = await setup();
+    const model = new PollModel({ fits: false, question: '', options: [] });
+    await runWeeklyGeneration({ db, model, clock: () => RUN_1 }, ws);
+    expect(model.pollCalls).toBe(1);
+    expect((await pollsOf(ws)).every((p) => p.poll === null)).toBe(true);
+
+    const webhook = await setup('webhook');
+    const other = new PollModel(FITS);
+    await runWeeklyGeneration({ db, model: other, clock: () => RUN_1 }, webhook.ws);
+    expect(other.pollCalls).toBe(0);
+    expect((await pollsOf(webhook.ws)).every((p) => p.poll === null)).toBe(true);
+  });
+});
+

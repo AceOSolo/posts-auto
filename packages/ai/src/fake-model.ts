@@ -44,6 +44,8 @@ export class FakeModel implements TextModel {
       return { fingerprint: ['Empreinte de démonstration, sans IA.', 'Phrases courtes.', 'Ouvre par un fait vécu.'], ignoredInstructions: [] };
     }
     this.#drafts += 1;
+    // M4 : sans IA, aucun sondage n'est proposé d'office.
+    if (request.task.startsWith('Ce post se prolonge-t-il par un sondage')) return { fits: false, question: '', options: [] };
     if (request.task.startsWith('Propose un sondage')) {
       return { question: 'Question de démonstration (sans IA) : qu’en pensez-vous ?', options: ['Tout à fait', 'Pas vraiment', 'Ça dépend'] };
     }

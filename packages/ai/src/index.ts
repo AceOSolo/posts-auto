@@ -3,6 +3,7 @@ import { FakeModel } from './fake-model.ts';
 import { type TextModel, UnconfiguredModel } from './model.ts';
 
 export * from './anthropic-model.ts';
+export * from './auto-poll.ts';
 export * from './editorial-proposal.ts';
 export * from './fake-model.ts';
 export * from './image-inspection.ts';

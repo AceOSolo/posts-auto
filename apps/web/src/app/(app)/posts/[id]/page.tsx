@@ -760,6 +760,7 @@ export default async function PostPage({
                     <form action={clearPollAction.bind(null, post.id)}>
                       {shown}
                       <SubmitButton>Retirer le sondage</SubmitButton>
+                      <p className="hint">Sans sondage, le post part en texte seul ; « Préparer un visuel » lui en ajoute un.</p>
                     </form>
                   )}
                 </>

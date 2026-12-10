@@ -12,10 +12,10 @@
  * 4. Le rapport (sujets non placés, corrections, consignes cachées, coût) est enregistré,
  *    et l'équipe est prévenue.
  */
-import { ModelError, PROMPT_VERSION, type PostBrief, type TextModel, extractLinks, renderBrief, writePost } from '@posts-auto/ai';
+import { ModelError, PROMPT_VERSION, type PostBrief, type TextModel, type UsageRecord, extractLinks, renderBrief, suggestPoll, writePost } from '@posts-auto/ai';
 import { type Assignment, type Subject, allocateSubjects, isoWeekNumber, lastCronOccurrence, parseCron } from '@posts-auto/core';
 import { type Database, type Tx, asSystem, weekStartOf } from '@posts-auto/db';
-import { AI_HOLD_MINUTES, type Allowance, allowanceForWorkspace, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
+import { AI_HOLD_MINUTES, type Allowance, type PostPoll, allowanceForWorkspace, cleanPoll, workspaceMayUseAi, workspaceNotSuspended } from '@posts-auto/services';
 import type { ImageGenerator } from '@posts-auto/visuals';
 import type { MediaStore } from '../media/media-store.ts';
 import { notify } from '../notifications/recipients.ts';
@@ -71,6 +71,67 @@ export interface PostReport {
   readonly suspiciousInstructions: readonly string[];
   /** Visuel du post (1c) ; absent quand les visuels ne sont pas activés. */
   readonly visual?: VisualSummary;
+  /** M4 : le post arrive en sondage, proposé d'office (au plus un par mois et par compte). */
+  readonly poll?: true;
+}
+
+/** M4 : au plus un sondage proposé d'office par compte sur cette durée. */
+export const AUTO_POLL_EVERY_DAYS = 30;
+
+/**
+ * M4 : comptes à qui proposer un sondage cette semaine, et le post où l'essayer. Seuls les
+ * comptes publiés par l'API (un scénario Make ou la publication à la main ne passent pas de
+ * sondage), sans sondage depuis 30 jours. Un post prévu avec une photo la garde.
+ */
+async function autoPollTargets(db: Database, assignments: readonly Assignment[], withPhoto: ReadonlyMap<Assignment, boolean>, now: Date): Promise<Set<Assignment>> {
+  const accountIds = [...new Set(assignments.map((a) => a.accountId))];
+  if (accountIds.length === 0) return new Set();
+  const eligible = await asSystem(db, (trx) =>
+    trx
+      .selectFrom('social_accounts as a')
+      .select('a.id')
+      .where('a.id', 'in', accountIds)
+      .where('a.publish_mode', '=', 'auto')
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom('posts as p')
+              .select('p.id')
+              .whereRef('p.account_id', '=', 'a.id')
+              .where('p.poll', 'is not', null)
+              .where('p.created_at', '>', new Date(now.getTime() - AUTO_POLL_EVERY_DAYS * 86_400_000)),
+          ),
+        ),
+      )
+      .execute(),
+  );
+  const targets = new Set<Assignment>();
+  for (const { id } of eligible) {
+    const mine = assignments.filter((a) => a.accountId === id).sort((a, b) => a.at.getTime() - b.at.getTime());
+    const target = mine.find((a) => withPhoto.get(a) !== true) ?? mine[0];
+    if (target !== undefined) targets.add(target);
+  }
+  return targets;
+}
+
+/** Le sondage proposé, s'il tient dans les limites de LinkedIn ; sinon rien (le post part tel quel). */
+async function tryAutoPoll(model: TextModel, context: string, body: string): Promise<{ poll: PostPoll | null; call: UsageRecord | null }> {
+  try {
+    const { suggestion, call } = await suggestPoll(model, { context, body });
+    if (suggestion === null) return { poll: null, call };
+    // Une réponse trop longue est écartée plutôt que coupée au milieu d'un mot.
+    const options = suggestion.options.filter((o) => o !== '' && o.length <= 30).slice(0, 4);
+    try {
+      return { poll: cleanPoll({ question: suggestion.question.slice(0, 140), options, duration: 'SEVEN_DAYS' }), call };
+    } catch {
+      return { poll: null, call };
+    }
+  } catch (error) {
+    // Une panne du fournisseur arrête la passe comme pour la rédaction ; une réponse illisible, non.
+    if (error instanceof ModelError && error.suspendsTasks) throw error;
+    return { poll: null, call: null };
+  }
 }
 
 export interface RunReport {
@@ -433,6 +494,7 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
   // 1c : visuels préparés avec chaque post ; alternance photo / texte décidée d'avance, compte par compte.
   const visuals = await openVisualSession(deps, workspaceId, [...new Set(assignments.map((a) => a.accountId))], now);
   const withPhoto = visuals === null ? new Map<Assignment, boolean>() : photoPlan(visuals, assignments);
+  const pollTargets = await autoPollTargets(db, assignments, withPhoto, now);
   // GEN-09 : chaque créneau laissé au choix de l'IA reçoit un article de veille différent, qu'elle peut reprendre.
   const freeSlots = assignments.filter((a) => a.subject === null);
   const articleFor = new Map(freeSlots.flatMap((a, i) => (data.articles[i] ? [[a, data.articles[i]] as const] : [])));
@@ -489,8 +551,10 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
       const usedArticle = article !== null && outcome.report.sourcesUsed.includes(articleDocId as string) ? article : null;
       const origin = usedArticle === null ? assignment.origin : 'external_source';
       const summary = usedArticle?.title ?? info?.title ?? outcome.summary;
+      // M4 : un sondage remplace le visuel ; le visuel n'est donc préparé que sans sondage.
+      const autoPoll = pollTargets.has(assignment) ? await tryAutoPoll(model, context, outcome.body) : { poll: null, call: null };
       const visual =
-        visuals === null
+        visuals === null || autoPoll.poll !== null
           ? null
           : await tryPrepareVisual(visuals, { accountId: assignment.accountId, postText: outcome.body, summary, withPhoto: withPhoto.get(assignment) ?? false });
       const stored = await asSystem(db, async (trx) => {
@@ -523,7 +587,9 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
             .where('id', '=', assignment.subject.id)
             .execute();
         }
-        let cost = await recordUsage(trx, { workspaceId, accountId: assignment.accountId, runId, postId, calls: outcome.calls, usdToEur: deps.usdToEur ?? 0.86, countsInQuota: true }, now);
+        if (autoPoll.poll !== null) await trx.updateTable('posts').set({ poll: JSON.stringify(autoPoll.poll) }).where('id', '=', postId).execute();
+        const calls = autoPoll.call === null ? outcome.calls : [...outcome.calls, autoPoll.call];
+        let cost = await recordUsage(trx, { workspaceId, accountId: assignment.accountId, runId, postId, calls, usdToEur: deps.usdToEur ?? 0.86, countsInQuota: true }, now);
         if (visual?.prepared) {
           cost += await storeVisual(trx, visual.prepared, { workspaceId, accountId: assignment.accountId, postId, runId, usdToEur: deps.usdToEur ?? 0.86 }, now);
         }
@@ -550,6 +616,7 @@ async function writeRun(deps: GenerationDeps, workspaceId: string, data: Generat
         ...(outcome.report.styleFound.length > 0 && { styleFound: outcome.report.styleFound }),
         suspiciousInstructions: outcome.report.suspiciousInstructions,
         ...(visual !== null && { visual: visual.summary }),
+        ...(autoPoll.poll !== null && { poll: true as const }),
       });
       await heartbeat(db, runId, clock());
     } catch (error) {
