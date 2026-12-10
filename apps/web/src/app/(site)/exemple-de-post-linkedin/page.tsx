@@ -71,6 +71,7 @@ export default async function ExpressSamplePage({ searchParams }: { searchParams
             <p className="hint">
               Rédigé à partir de {sample.website}.{sample.body.includes('[À COMPLÉTER') && ' Les passages [À COMPLÉTER] sont des informations absentes du site, que Rostra n’invente jamais.'}
             </p>
+            <p>Avec l’essai gratuit, trois autres posts rédigés à partir de ce site vous attendent dès le démarrage.</p>
             <TrialActions signupHref={`/inscription?depuis=exemple&exemple=${sample.id}`} />
           </div>
         </section>
