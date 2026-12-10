@@ -50,7 +50,7 @@ import {
   type LinkedInStats,
   LinkedInStatsClient,
 } from '@posts-auto/linkedin';
-import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleError, assertLeastPrivilegeDatabase, assertProductionConfig, mailerFromEnv, recordHeartbeat } from '@posts-auto/services';
+import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleError, assertLeastPrivilegeDatabase, assertProductionConfig, inboundConfigFromEnv, mailerFromEnv, recordHeartbeat } from '@posts-auto/services';
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi, imageGeneratorFromEnv } from '@posts-auto/visuals';
 import { runTokenCheck } from '../accounts/token-check.ts';
 import { runBillingTick } from '../billing/billing-job.ts';
@@ -172,7 +172,7 @@ const scheduler = startScheduler(
     { name: 'replanification', intervalMs: 15 * 60_000, run: () => runRescheduleTick({ db }) },
     { name: 'connexions', intervalMs: 24 * 3_600_000, run: () => runTokenCheck({ db, oauth, cipher }) },
     { name: 'rappels', intervalMs: 15 * 60_000, run: () => runValidationReminders({ db }) },
-    { name: 'e-mails', intervalMs: 60_000, run: () => runEmailDispatch({ db, mailer, appUrl, media }) },
+    { name: 'e-mails', intervalMs: 60_000, run: () => runEmailDispatch({ db, mailer, appUrl, media, inbound: inboundConfigFromEnv(env) }) },
     { name: 'messagerie', intervalMs: 60_000, run: () => runChatDispatch({ db, cipher, appUrl }) },
     // M6 : notifications sur le téléphone ; sans clés VAPID, la tâche ne fait rien.
     { name: 'notifications-push', intervalMs: 60_000, run: () => runPushDispatch({ db, sender: pushSender }) },

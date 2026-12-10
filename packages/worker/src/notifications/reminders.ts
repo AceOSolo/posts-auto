@@ -106,7 +106,7 @@ export async function runValidationReminders(deps: RemindersDeps): Promise<Remin
         // L'index unique garantit un seul récapitulatif, même avec deux workers en parallèle.
         // M3 : la question de la semaine du titulaire d'un profil, s'il y en a un.
         const holder = await trx.selectFrom('social_accounts').select('id').where('workspace_id', '=', workspace.id).where('holder_user_id', '=', userId).where('kind', '=', 'profile').orderBy('created_at').executeTakeFirst();
-        const payload = JSON.stringify({ week, count, streak: value?.streakWeeks ?? 0, published30: value?.publishedLast30Days ?? 0, ...(holder !== undefined && { question: questionFor(holder.id, weekKey(now)) }) });
+        const payload = JSON.stringify({ week, count, streak: value?.streakWeeks ?? 0, published30: value?.publishedLast30Days ?? 0, ...(holder !== undefined && { question: questionFor(holder.id, weekKey(now)), questionAccountId: holder.id, questionWeek: weekKey(now) }) });
         const inserted = await trx
           .insertInto('notifications')
           .values([

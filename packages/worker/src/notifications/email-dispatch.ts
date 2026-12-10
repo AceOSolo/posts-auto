@@ -11,7 +11,7 @@
  *   validée avant l'appel au fournisseur, et une issue inconnue n'est jamais renvoyée (Z1-04).
  */
 import { type Database, asSystem } from '@posts-auto/db';
-import { MailError, type MailMessage, type Mailer, createApprovalLink, monthlyReportData, notificationMail, parisMonth, renderMonthlyReportPdf, senderNameFor, statsVisibleAccounts, workspaceRole } from '@posts-auto/services';
+import { type InboundEmailConfig, MailError, type MailMessage, type Mailer, createApprovalLink, monthlyReportData, notificationMail, parisMonth, renderMonthlyReportPdf, senderNameFor, statsVisibleAccounts, weeklyReplyAddress, workspaceRole } from '@posts-auto/services';
 import type { MediaStore } from '../media/media-store.ts';
 import { type ManualSendOutcome, beginManualSend, finishManualSend, holdManualEmail, settleManualPublication, withdrawManualNotice } from '../publication/publication.ts';
 
@@ -26,6 +26,8 @@ export interface EmailDispatchDeps {
   readonly appUrl: string;
   /** PUB-09 : images jointes aux posts à publier à la main. */
   readonly media?: MediaStore;
+  /** M3 : réception d'e-mails ; sans elle, on répond à la question depuis l'Accueil seulement. */
+  readonly inbound?: InboundEmailConfig | null;
   readonly clock?: () => Date;
 }
 
@@ -120,6 +122,14 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
           payload['approvalUrl'] = `${deps.appUrl}/valider/${token}`;
         }
       }
+      // M3 : répondre au récapitulatif du lundi répond à la question de la semaine.
+      let replyTo: MailMessage['replyTo'];
+      const questionAccountId = payload['questionAccountId'];
+      const questionWeek = payload['questionWeek'];
+      if (row.kind === 'recap_hebdo' && deps.inbound && typeof questionAccountId === 'string' && UUID.test(questionAccountId) && typeof questionWeek === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(questionWeek)) {
+        replyTo = { email: weeklyReplyAddress(deps.inbound, questionAccountId, questionWeek) };
+        payload['replyByEmail'] = true;
+      }
       const mail =
         pref?.email === false || outdated ? null : notificationMail(row.kind, payload, { appUrl: deps.appUrl, recipientName: row.full_name, timeZone: row.timezone ?? 'Europe/Paris', now });
       if (mail === null) {
@@ -164,7 +174,7 @@ export async function runEmailDispatch(deps: EmailDispatchDeps): Promise<EmailDi
 
       // M12 : un contact du client d'une agence reçoit l'e-mail sous le nom de l'agence.
       const senderName = row.workspace_id === null ? null : await senderNameFor(trx, row.workspace_id, row.user_id);
-      const message: MailMessage = { to: { email: row.email, name: row.full_name }, ...mail, tag: row.kind, ...(attachments.length > 0 && { attachments }), ...(senderName !== null && { senderName }) };
+      const message: MailMessage = { to: { email: row.email, name: row.full_name }, ...mail, tag: row.kind, ...(attachments.length > 0 && { attachments }), ...(senderName !== null && { senderName }), ...(replyTo !== undefined && { replyTo }) };
       if (manualPostId !== null && row.workspace_id !== null) {
         const attemptId = await beginManualSend(trx, manualPostId, row.workspace_id, sendId, row.user_id, orderAt);
         // Un envoi est déjà en cours pour ce post : son issue sera réglée par la reprise.

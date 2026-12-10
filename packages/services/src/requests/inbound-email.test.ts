@@ -14,8 +14,12 @@ import {
   parseBrevoInbound,
   parseInboundSubject,
   processInboundEmail,
+  readWeeklyReplyToken,
   renewInboundAddress,
+  replyWithoutQuote,
+  weeklyReplyAddress,
 } from './inbound-email.ts';
+import { questionFor } from './weekly-question.ts';
 
 const config = { domain: 'reply.exemple.test', secret: 'secret-des-adresses', webhookSecret: 'secret-du-webhook' };
 const media = { write: async () => undefined };
@@ -233,5 +237,62 @@ describe('webhook', () => {
     expect(await handleInboundWebhook(db, media, config, config.webhookSecret, body(), NOW)).toEqual({ status: 200, body: { received: true, created: 1, ignored: 0 } });
     const unknown = JSON.stringify({ items: [{ MessageId: '<x>', From: { Address: 'a@b.test' }, To: [{ Address: 'autre@b.test' }], Subject: 'S', RawTextBody: 'T' }] });
     expect(await handleInboundWebhook(db, media, config, config.webhookSecret, unknown, NOW)).toEqual({ status: 200, body: { received: true, created: 0, ignored: 1 } });
+  });
+});
+
+describe('M3 : réponse par e-mail à la question de la semaine', () => {
+  // Lundi 7 décembre, loin de la limite quotidienne essayée plus haut.
+  const MONDAY = new Date('2026-12-07T08:00:00Z');
+  const WEEK = '2026-12-07';
+  const answer = 'Un client nous a demandé si le contrôle des extincteurs était annuel. Oui, et nous lui avons montré le registre de sécurité.';
+
+  it('signe le compte et la semaine dans une adresse de réponse courte', () => {
+    const replyAddress = weeklyReplyAddress(config, held, WEEK);
+    const [local, domain] = replyAddress.split('@') as [string, string];
+    expect(local).toMatch(/^question-[a-z2-7]{45}$/);
+    expect(local.length).toBeLessThanOrEqual(64);
+    expect(domain).toBe(config.domain);
+    const token = local.slice('question-'.length);
+    expect(readWeeklyReplyToken(config, token)).toEqual({ accountId: held, week: WEEK });
+    const tampered = `${token.slice(0, 10)}${token[10] === 'a' ? 'b' : 'a'}${token.slice(11)}`;
+    expect(readWeeklyReplyToken(config, tampered)).toBeNull();
+    expect(readWeeklyReplyToken({ ...config, secret: 'autre-secret' }, token)).toBeNull();
+    expect(readWeeklyReplyToken(config, 'court')).toBeNull();
+  });
+
+  it('ne garde que la réponse, sans l’e-mail cité ni la signature (R-M3-a)', () => {
+    const gmail = `${answer}\n\nLe lun. 7 déc. 2026 à 09:00, Rostra <noreply@rostra.pro> a écrit :\n> 3 posts à valider cette semaine`;
+    const gmailWrapped = `${answer}\n\nLe lun. 7 déc. 2026 à 09:00, Rostra <noreply@rostra.pro>\na écrit :\n\n> 3 posts`;
+    const outlook = `${answer}\n\n________________________________\nDe : Rostra <noreply@rostra.pro>\nEnvoyé : lundi 7 décembre 2026 09:00\nObjet : 3 posts à valider`;
+    const outlookMarkdown = `${answer}\n\n**De :** Rostra <noreply@rostra.pro>\n**Envoyé :** lundi 7 décembre 2026`;
+    const english = `${answer}\n\nOn Mon, Dec 7, 2026 at 9:00 AM Rostra <noreply@rostra.pro> wrote:\n> 3 posts`;
+    const signed = `${answer}\n--\nJean Dupont\n06 00 00 00 00`;
+    const forwarded = `${answer}\n\n-----Original Message-----\nFrom: Rostra`;
+    for (const text of [gmail, gmailWrapped, outlook, outlookMarkdown, english, signed, forwarded]) expect(replyWithoutQuote(text)).toBe(answer);
+    expect(replyWithoutQuote(`Première ligne\r\nDeuxième ligne`)).toBe('Première ligne\nDeuxième ligne');
+  });
+
+  it('la réponse du titulaire devient une idée retenue pour son compte', async () => {
+    const replyAddress = weeklyReplyAddress(config, held, WEEK);
+    const text = `${answer}\n\nLe lun. 7 déc. 2026 à 09:00, Rostra <noreply@rostra.pro> a écrit :\n> Votre question de la semaine`;
+    const outcome = await processInboundEmail(db, media, config, mail({ from: emails.editor, recipients: [replyAddress.toUpperCase()], subject: 'Re: 3 posts à valider cette semaine', text }), new Date('2026-12-09T15:00:00Z'));
+    expect(outcome.kind).toBe('idea');
+    const idea = await asSystem(db, (trx) => trx.selectFrom('ideas').select(['title', 'details', 'status', 'workspace_id']).where('id', '=', outcome.kind === 'idea' ? outcome.id : '').executeTakeFirstOrThrow());
+    expect(idea).toMatchObject({ title: questionFor(held, WEEK), status: 'kept', workspace_id: workspaceId });
+    expect(idea.details).toContain(answer);
+    expect(idea.details).not.toContain('a écrit');
+    const prompt = await asSystem(db, (trx) => trx.selectFrom('weekly_prompts').select(['week', 'idea_id', 'answered_by']).where('account_id', '=', held).where('week', '=', WEEK).executeTakeFirstOrThrow());
+    expect(prompt).toMatchObject({ idea_id: outcome.kind === 'idea' ? outcome.id : '', answered_by: people.editor });
+  });
+
+  it('refuse un autre expéditeur, une réponse vide, une question trop ancienne et une adresse altérée', async () => {
+    const replyAddress = weeklyReplyAddress(config, held, WEEK);
+    const reply = (overrides: Partial<InboundEmail>) => mail({ from: emails.editor, recipients: [replyAddress], text: answer, ...overrides });
+    expect(await processInboundEmail(db, media, config, reply({ from: emails.contributor }), MONDAY)).toEqual({ kind: 'ignored', reason: 'expediteur_refuse' });
+    expect(await processInboundEmail(db, media, config, reply({ from: emails.stranger }), MONDAY)).toEqual({ kind: 'ignored', reason: 'expediteur_refuse' });
+    expect(await processInboundEmail(db, media, config, reply({ text: 'Merci !\n\n> 3 posts' }), MONDAY)).toEqual({ kind: 'ignored', reason: 'reponse_trop_courte' });
+    expect(await processInboundEmail(db, media, config, reply({}), new Date('2027-01-08T08:00:00Z'))).toEqual({ kind: 'ignored', reason: 'question_expiree' });
+    const forged = replyAddress.replace(/question-(.)/, (_, c: string) => `question-${c === 'a' ? 'b' : 'a'}`);
+    expect(await processInboundEmail(db, media, config, reply({ recipients: [forged] }), MONDAY)).toEqual({ kind: 'ignored', reason: 'adresse_inconnue' });
   });
 });

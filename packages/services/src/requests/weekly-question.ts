@@ -70,12 +70,14 @@ async function holderAccount(db: Database, userId: string, accountId: string) {
   return account;
 }
 
-/** La réponse devient une idée retenue pour le compte. */
-export async function answerWeeklyQuestion(db: Database, userId: string, accountId: string, answer: string, now: Date): Promise<string> {
+/**
+ * La réponse devient une idée retenue pour le compte. `week` : la semaine de la question posée,
+ * quand la réponse arrive par e-mail quelques jours plus tard ; la semaine en cours sinon.
+ */
+export async function answerWeeklyQuestion(db: Database, userId: string, accountId: string, answer: string, now: Date, week: string = weekKey(now)): Promise<string> {
   const account = await holderAccount(db, userId, accountId);
   const text = cleanText(answer, 3000);
   if (text === null || text.length < WEEKLY_ANSWER_MIN_CHARACTERS) throw new RefusedError('reponse_trop_courte', 'Deux ou trois phrases suffisent, mais il en faut au moins une.');
-  const week = weekKey(now);
   const question = questionFor(accountId, week);
   const ideaId = await saveIdea(db, userId, account.workspace_id, null, { title: question, details: `Réponse du titulaire à la question de la semaine : ${text}`, accountIds: [accountId] }, now);
   await asSystem(db, async (trx) => {

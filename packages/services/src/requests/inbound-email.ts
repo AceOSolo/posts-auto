@@ -7,6 +7,9 @@
  * - l'expéditeur doit être un membre autorisé à proposer ;
  * - e-mails indésirables et échecs SPF écartés, 30 entrées au plus par jour et par espace.
  *
+ * M3 : la réponse au récapitulatif du lundi arrive à une adresse signée (compte et semaine de la
+ * question) ; seul le titulaire du profil peut y répondre, et la réponse devient une idée retenue.
+ *
  * Un e-mail ne publie jamais rien : il crée une idée ou une demande, et tout post qui en sort
  * passe par la validation de son titulaire. Aucune réponse n'est envoyée à l'expéditeur, pour
  * ne pas confirmer une adresse ni renvoyer de courrier vers une adresse usurpée.
@@ -20,6 +23,7 @@ import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { lockReference } from '../exchange/api-keys.ts';
 import { createPostRequest, saveIdea } from './ideas-requests.ts';
+import { answerWeeklyQuestion } from './weekly-question.ts';
 
 export interface InboundEmailConfig {
   /** Sous-domaine de réception, distinct du domaine d'envoi. */
@@ -67,7 +71,78 @@ export function inboundToken(secret: string, workspaceId: string, rotation: numb
   return base32(createHmac('sha256', secret).update(`${workspaceId}:${rotation}`).digest().subarray(0, 16));
 }
 
+function fromBase32(text: string): Buffer | null {
+  let bits = 0;
+  let value = 0;
+  const out: number[] = [];
+  for (const char of text) {
+    const digit = BASE32.indexOf(char);
+    if (digit < 0) return null;
+    value = ((value << 5) | digit) & 0xffff;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
 const addressOf = (config: InboundEmailConfig, workspaceId: string, rotation: number) => `idees-${inboundToken(config.secret, workspaceId, rotation)}@${config.domain}`;
+
+// --- M3 : réponse par e-mail à la question de la semaine ---
+
+const DAY_MS = 86_400_000;
+/** Au-delà, une réponse à une ancienne question n'est plus prise. */
+export const WEEKLY_REPLY_MAX_AGE_DAYS = 28;
+const QUESTION_TOKEN = /^question-([a-z2-7]{45})@(.+)$/;
+
+const replyMac = (secret: string, body: Buffer) => createHmac('sha256', secret).update('question:').update(body).digest().subarray(0, 10);
+
+/**
+ * Adresse de réponse du récapitulatif du lundi : le compte et la semaine de la question, signés.
+ * Répondre à l'e-mail suffit ; personne n'a d'adresse à retenir.
+ */
+export function weeklyReplyAddress(config: InboundEmailConfig, accountId: string, week: string): string {
+  const body = Buffer.alloc(18);
+  Buffer.from(accountId.replaceAll('-', ''), 'hex').copy(body);
+  body.writeUInt16BE(Math.round(Date.parse(`${week}T00:00:00Z`) / DAY_MS), 16);
+  return `question-${base32(Buffer.concat([body, replyMac(config.secret, body)]))}@${config.domain}`;
+}
+
+export function readWeeklyReplyToken(config: InboundEmailConfig, token: string): { accountId: string; week: string } | null {
+  const bytes = fromBase32(token);
+  if (bytes === null || bytes.length !== 28) return null;
+  const body = bytes.subarray(0, 18);
+  if (!timingSafeEqual(bytes.subarray(18), replyMac(config.secret, body))) return null;
+  const hex = body.subarray(0, 16).toString('hex');
+  return {
+    accountId: `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`,
+    week: new Date(body.readUInt16BE(16) * DAY_MS).toISOString().slice(0, 10),
+  };
+}
+
+/**
+ * La réponse seule, sans l'e-mail cité en dessous (Gmail, Outlook, Apple Mail) ni la signature.
+ * Les en-têtes en gras de la version Markdown de Brevo sont reconnus aussi.
+ */
+export function replyWithoutQuote(text: string): string {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  const plain = (line: string | undefined) => (line ?? '').replace(/[*_]{2}/g, '').trim();
+  const kept: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = plain(lines[i]);
+    const next = plain(lines[i + 1]);
+    if (line.startsWith('>')) break;
+    if (/^-*\s*(original message|message d['’]origine|forwarded message|message transféré)/i.test(line)) break;
+    if (/^_{8,}$/.test((lines[i] as string).trim()) || line === '--') break;
+    if (/^(de|from)\s*:/i.test(line) && /^(envoy[ée]|sent|date|à|to|objet|subject)\s*:/i.test(next)) break;
+    if (/^(le|on)\s.+(a écrit|wrote)\s*:$/i.test(line)) break;
+    if (/^(le|on)\s/i.test(line) && /(^|\s)(a écrit|wrote)\s*:$/i.test(next)) break;
+    kept.push(lines[i] as string);
+  }
+  return kept.join('\n').trim();
+}
 
 // --- Réglages de l'espace ---
 
@@ -197,17 +272,35 @@ function targetToken(email: InboundEmail, domain: string): string | null {
   return null;
 }
 
+function weeklyReply(email: InboundEmail, config: InboundEmailConfig): { accountId: string; week: string } | null {
+  for (const recipient of email.recipients) {
+    const match = QUESTION_TOKEN.exec(recipient.trim().toLowerCase());
+    if (match !== null && match[2] === config.domain) return readWeeklyReplyToken(config, match[1] as string);
+  }
+  return null;
+}
+
 export async function processInboundEmail(db: Database, media: MediaWriter, config: InboundEmailConfig, email: InboundEmail, now: Date): Promise<InboundOutcome> {
-  const token = targetToken(email, config.domain);
-  if (token === null) return { kind: 'ignored', reason: 'adresse_inconnue' };
+  // M3 : une réponse au récapitulatif du lundi, adressée au compte de la question.
+  const reply = weeklyReply(email, config);
+  const token = reply === null ? targetToken(email, config.domain) : null;
+  if (reply === null && token === null) return { kind: 'ignored', reason: 'adresse_inconnue' };
   const target = await asSystem(db, (trx) =>
-    trx
-      .selectFrom('workspace_inbound_email as e')
-      .innerJoin('workspaces as w', 'w.id', 'e.workspace_id')
-      .innerJoin('organizations as o', 'o.id', 'w.org_id')
-      .select(['e.workspace_id', 'w.status as workspace_status', 'o.status as org_status'])
-      .where('e.token_hash', '=', hashToken(token))
-      .executeTakeFirst(),
+    reply !== null
+      ? trx
+          .selectFrom('social_accounts as a')
+          .innerJoin('workspaces as w', 'w.id', 'a.workspace_id')
+          .innerJoin('organizations as o', 'o.id', 'w.org_id')
+          .select(['a.workspace_id', 'w.status as workspace_status', 'o.status as org_status'])
+          .where('a.id', '=', reply.accountId)
+          .executeTakeFirst()
+      : trx
+          .selectFrom('workspace_inbound_email as e')
+          .innerJoin('workspaces as w', 'w.id', 'e.workspace_id')
+          .innerJoin('organizations as o', 'o.id', 'w.org_id')
+          .select(['e.workspace_id', 'w.status as workspace_status', 'o.status as org_status'])
+          .where('e.token_hash', '=', hashToken(token as string))
+          .executeTakeFirst(),
   );
   if (target === undefined || target.workspace_status !== 'active' || target.org_status === 'closed') return { kind: 'ignored', reason: 'adresse_inconnue' };
   const workspaceId = target.workspace_id;
@@ -252,6 +345,13 @@ export async function processInboundEmail(db: Database, media: MediaWriter, conf
     const sender = normalizeEmail(email.from ?? '');
     const user = sender === null ? undefined : await asSystem(db, (trx) => trx.selectFrom('users').select('id').where('email', '=', sender).executeTakeFirst());
     if (user === undefined) return await finish({ kind: 'ignored', reason: 'expediteur_refuse' });
+
+    if (reply !== null) {
+      if (now.getTime() - Date.parse(`${reply.week}T00:00:00Z`) > WEEKLY_REPLY_MAX_AGE_DAYS * DAY_MS) return await finish({ kind: 'ignored', reason: 'question_expiree' });
+      // Seul le titulaire du profil répond pour lui : un autre expéditeur est refusé.
+      const id = await answerWeeklyQuestion(db, user.id, reply.accountId, replyWithoutQuote(email.text), now, reply.week);
+      return await finish({ kind: 'idea', id });
+    }
 
     const parsed = parseInboundSubject(email.subject);
     const title = parsed.title || (email.text.split(/\r?\n/).find((line) => line.trim() !== '')?.trim() ?? '');

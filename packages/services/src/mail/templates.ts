@@ -238,8 +238,14 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
           'Quelques secondes suffisent depuis votre téléphone.',
           // M7 : la régularité, quand elle s'installe.
           ...(Number(payload['streak']) >= 2 ? [`Votre espace publie depuis ${Number(payload['streak'])} semaines d’affilée : validez cette semaine pour continuer la série.`] : []),
-          // M3 : la question de la semaine, à laquelle on répond depuis l'Accueil.
-          ...(str(payload['question']) ? [`Votre question de la semaine : « ${str(payload['question'])} » Deux ou trois phrases suffisent, depuis l’Accueil : elles nourriront un de vos prochains posts.`] : []),
+          // M3 : la question de la semaine, à laquelle on répond depuis l'Accueil, ou en répondant à l'e-mail.
+          ...(str(payload['question'])
+            ? [
+                payload['replyByEmail'] === true
+                  ? `Votre question de la semaine : « ${str(payload['question'])} » Répondez simplement à cet e-mail, en deux ou trois phrases, ou depuis l’Accueil : votre réponse nourrira un de vos prochains posts.`
+                  : `Votre question de la semaine : « ${str(payload['question'])} » Deux ou trois phrases suffisent, depuis l’Accueil : elles nourriront un de vos prochains posts.`,
+              ]
+            : []),
         ],
         { label: 'Voir mes posts', url: `${ctx.appUrl}/` },
         footer,

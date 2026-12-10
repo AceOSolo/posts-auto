@@ -1,6 +1,6 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
-import { ConsoleMailer, type MailMessage, MailError, type Mailer } from '@posts-auto/services';
+import { ConsoleMailer, type MailMessage, MailError, type Mailer, readWeeklyReplyToken } from '@posts-auto/services';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { notify } from './recipients.ts';
 import { runEmailDispatch } from './email-dispatch.ts';
@@ -107,6 +107,27 @@ describe('envoi des e-mails', () => {
     const rows = await notifications('connexion_expiree');
     expect(rows.find((r) => r.channel === 'email')?.delivery_status).toBe('sent');
     expect(rows.find((r) => r.channel === 'in_app')?.delivery_status).toBeNull();
+  });
+
+  it('M3 : on répond à la question de la semaine en répondant au récapitulatif du lundi', async () => {
+    await createPost(db, workspaceId, accountId, { scheduled_at: new Date('2026-11-19T09:00:00Z') });
+    await runValidationReminders({ db, clock: () => MONDAY_9H });
+    const inbound = { domain: 'reponse.example', secret: 'secret-des-adresses', webhookSecret: 'secret-du-webhook' };
+    const mailer = new ConsoleMailer();
+    await runEmailDispatch({ db, mailer, appUrl: 'https://app.example', inbound, clock: () => MONDAY_9H });
+    const toHolder = mailer.sent.find((m) => m.tag === 'recap_hebdo' && m.text.includes('Votre question de la semaine'));
+    expect(toHolder?.text).toContain('Répondez simplement à cet e-mail');
+    const token = /^question-([a-z2-7]{45})@reponse\.example$/.exec(toHolder?.replyTo?.email ?? '')?.[1] ?? '';
+    expect(readWeeklyReplyToken(inbound, token)).toEqual({ accountId, week: '2026-11-16' });
+    // La déléguée ne tient aucun profil : pas de question, pas d'adresse de réponse.
+    expect(mailer.sent.filter((m) => m.tag === 'recap_hebdo' && m.replyTo === undefined)).toHaveLength(1);
+
+    // Sans réception d'e-mails, la question se traite depuis l'Accueil.
+    await asSystem(db, (trx) => trx.updateTable('notifications').set({ delivery_status: null }).where('kind', '=', 'recap_hebdo').execute());
+    const without = new ConsoleMailer();
+    await runEmailDispatch({ db, mailer: without, appUrl: 'https://app.example', clock: () => MONDAY_9H });
+    expect(without.sent.every((m) => m.replyTo === undefined)).toBe(true);
+    expect(without.sent.some((m) => m.text.includes('depuis l’Accueil : elles nourriront'))).toBe(true);
   });
 
   it('le rappel contient un lien « Valider maintenant » créé à l’envoi ; un post déjà validé ou déplacé n’est plus relancé (VAL-06, A2-22)', async () => {
