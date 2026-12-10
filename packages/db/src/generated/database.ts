@@ -1157,6 +1157,7 @@ export interface Workspaces {
   sector: string | null;
   slot_step_minutes: Generated<number>;
   status: Generated<string>;
+  team_goal_posts: number | null;
   timezone: Generated<string>;
   updated_at: Generated<Timestamp>;
   website: string | null;

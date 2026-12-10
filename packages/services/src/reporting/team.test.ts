@@ -1,19 +1,21 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { NotFoundError } from '../errors.ts';
-import { quarterStart, setLeaderboardOptIn, teamActivity } from './team.ts';
+import { ForbiddenError, NotFoundError } from '../errors.ts';
+import { quarterStart, setLeaderboardOptIn, setTeamGoal, teamActivity } from './team.ts';
 
 const NOW = new Date('2026-12-04T09:00:00Z');
 const day = (n: number) => new Date(NOW.getTime() + n * 86_400_000);
 let db: Database;
 let workspaceId: string;
+let ownerId: string;
 const people = { anne: '', bruno: '', chloe: '' };
 
 beforeAll(async () => {
   db = await openTestDatabase();
   const org = await createOrganization(db);
   workspaceId = org.workspaceIds[0] as string;
+  ownerId = org.ownerId;
   let n = 0;
   for (const name of Object.keys(people) as (keyof typeof people)[]) {
     people[name] = await createUser(db, name);
@@ -57,8 +59,25 @@ describe('animation des ambassadeurs (M11, D5)', () => {
     expect((await teamActivity(db, people.anne, workspaceId, NOW)).leaderboard).toEqual([]);
   });
 
+  it('défi du mois : objectif collectif fixé par le propriétaire, posts des profils depuis le 1er', async () => {
+    const before = await teamActivity(db, people.anne, workspaceId, NOW);
+    // Anne et Bruno ont publié le 3 décembre ; le post d'Anne du 26 novembre ne compte pas.
+    expect(before.challenge).toEqual({ target: null, published: 2, monthStart: '2026-12-01', daysLeft: 28, suggested: 6, canEdit: false });
+    await expect(setTeamGoal(db, people.anne, workspaceId, 10)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(setTeamGoal(db, ownerId, workspaceId, 0)).rejects.toMatchObject({ code: 'objectif_invalide' });
+    await expect(setTeamGoal(db, ownerId, workspaceId, 2.5)).rejects.toMatchObject({ code: 'objectif_invalide' });
+    await setTeamGoal(db, ownerId, workspaceId, 10);
+    expect((await teamActivity(db, people.anne, workspaceId, NOW)).challenge).toMatchObject({ target: 10, published: 2 });
+    expect((await teamActivity(db, ownerId, workspaceId, NOW)).challenge.canEdit).toBe(true);
+    // Le mois suivant, l'objectif reste et la progression repart de zéro.
+    expect((await teamActivity(db, people.anne, workspaceId, new Date('2027-01-02T08:00:00Z'))).challenge).toMatchObject({ target: 10, published: 0, monthStart: '2027-01-01' });
+    await setTeamGoal(db, ownerId, workspaceId, null);
+    expect((await teamActivity(db, people.anne, workspaceId, NOW)).challenge.target).toBeNull();
+  });
+
   it('réservé aux membres', async () => {
     await expect(teamActivity(db, await createUser(db, 'x'), workspaceId, NOW)).rejects.toBeInstanceOf(NotFoundError);
     await expect(setLeaderboardOptIn(db, await createUser(db, 'y'), workspaceId, true)).rejects.toBeInstanceOf(NotFoundError);
+    await expect(setTeamGoal(db, await createUser(db, 'z'), workspaceId, 5)).rejects.toBeInstanceOf(NotFoundError);
   });
 });
