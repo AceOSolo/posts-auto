@@ -1,4 +1,4 @@
-import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, SIGNUP_ORIGIN_LABELS, npsSummary, referralsToCredit, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
+import { ACTIVATION_DAYS, ASSISTANT_ACTIVE_DAYS, CANCELLATION_REASON_LABELS, featureUsage, SIGNUP_ORIGIN_LABELS, npsSummary, referralsToCredit, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireAdmin } from '../../../../server/admin.ts';
@@ -9,7 +9,8 @@ export const metadata: Metadata = { title: 'Croissance' };
 export const dynamic = 'force-dynamic';
 
 const percent = (part: number, whole: number) => (whole === 0 ? '—' : `${Math.round((part / whole) * 100)} %`);
-const weekLabel = new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const plural = (n: number, one: string, many: string) => (n > 1 ? many : one);
+const weekLabel =new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 function delay(hours: number | null): string {
   if (hours === null) return '—';
@@ -33,6 +34,7 @@ export default async function GrowthPage({ searchParams }: { searchParams: Promi
   const report = await growthReport(database(), adminId, new Date());
   const toCredit = await referralsToCredit(database(), adminId);
   const nps = await npsSummary(database(), adminId, new Date());
+  const usage = await featureUsage(database(), adminId, new Date());
   const { total } = report;
   const atRisk = report.health.filter((h) => h.health !== 'bonne');
 
@@ -135,6 +137,68 @@ export default async function GrowthPage({ searchParams }: { searchParams: Promi
                   <td>
                     {row.subscribed} <span className="muted">({percent(row.subscribed, row.signups)})</span>
                   </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section aria-labelledby="usage">
+        <h2 id="usage">Usage des fonctions</h2>
+        <p className="hint">Toutes les organisations, pilotes compris. Question de la semaine sur 4 semaines ; le reste sur 12 semaines.</p>
+        <ul className="stat-tiles">
+          <li>
+            {usage.weeklyQuestion.answerRate === null ? (
+              'Aucun profil ne reçoit la question de la semaine'
+            ) : (
+              <>
+                <strong>{Math.round(usage.weeklyQuestion.answerRate * 100)} %</strong> de réponses à la question de la semaine ({usage.weeklyQuestion.answered} pour{' '}
+                {usage.weeklyQuestion.profiles} {plural(usage.weeklyQuestion.profiles, 'profil', 'profils')}, {usage.weeklyQuestion.dismissed}{' '}
+                {plural(usage.weeklyQuestion.dismissed, 'écartée', 'écartées')})
+              </>
+            )}
+          </li>
+          <li>
+            <strong>{percent(usage.weeklyQuestion.answersPosted, usage.weeklyQuestion.answers12Weeks)}</strong> des réponses devenues un post ({usage.weeklyQuestion.answersPosted} sur{' '}
+            {usage.weeklyQuestion.answers12Weeks})
+          </li>
+          <li>
+            <strong>{percent(usage.validation.asDelivered, usage.validation.validated)}</strong> des posts validés tels que livrés ({usage.validation.asDelivered} sur {usage.validation.validated})
+          </li>
+          <li>
+            <strong>{percent(usage.relays.validated, usage.relays.proposed)}</strong> des relais proposés acceptés ({usage.relays.validated} sur {usage.relays.proposed}, {usage.relays.refused}{' '}
+            {plural(usage.relays.refused, 'refusé', 'refusés')}, {usage.relays.pending} en attente)
+          </li>
+          <li>
+            <strong>{usage.assistant.connected}</strong> {plural(usage.assistant.connected, 'assistant IA connecté', 'assistants IA connectés')}, {usage.assistant.used}{' '}
+            {plural(usage.assistant.used, 'utilisé', 'utilisés')} ces {ASSISTANT_ACTIVE_DAYS} derniers jours ({usage.assistant.people} {plural(usage.assistant.people, 'personne', 'personnes')})
+          </li>
+        </ul>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Posts d’exemple du démarrage, tableau défilable horizontalement">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Essais</th>
+                <th scope="col">{FUNNEL_LABELS.inscrits}</th>
+                <th scope="col">{FUNNEL_LABELS.connecte}</th>
+                <th scope="col">Délai médian de connexion</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(
+                [
+                  ['Avec posts d’exemple', usage.starterSamples.withSamples],
+                  ['Sans posts d’exemple', usage.starterSamples.without],
+                ] as const
+              ).map(([label, row]) => (
+                <tr key={label}>
+                  <th scope="row">{label}</th>
+                  <td>{row.orgs}</td>
+                  <td>
+                    {row.connected} <span className="muted">({percent(row.connected, row.orgs)})</span>
+                  </td>
+                  <td>{delay(row.medianHoursToConnect)}</td>
                 </tr>
               ))}
             </tbody>
