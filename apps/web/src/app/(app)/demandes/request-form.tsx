@@ -10,13 +10,15 @@
 import { type FormEvent, type ReactNode, useActionState, useEffect, useRef, useState, useTransition } from 'react';
 import { DictationButton } from '../../../components/dictation-button.tsx';
 import { SubmitButton } from '../../../components/submit-button.tsx';
-import { photosProblem } from '../../../components/upload-limits.ts';
+import { MAX_VIDEO_UPLOAD_BYTES, photosProblem } from '../../../components/upload-limits.ts';
 import type { PrefillResult } from './actions.ts';
 import { EMPTY_REQUEST_STATE, type RequestFormState } from './request-form-state.ts';
 
 const MAX_PHOTOS = 9;
 
 interface Props {
+  /** M4 : adresse d'envoi d'une demande avec vidéo, trop lourde pour l'action serveur. */
+  readonly videoEndpoint: string;
   readonly accounts: readonly { readonly id: string; readonly name: string }[];
   readonly action: (state: RequestFormState, form: FormData) => Promise<RequestFormState>;
   readonly interpret: (rawText: string) => Promise<PrefillResult>;
@@ -28,7 +30,7 @@ function Prefilled({ on }: { on: boolean }) {
   return on ? <span className="badge prefilled">pré-rempli</span> : null;
 }
 
-export function RequestForm({ accounts, action, interpret, token }: Props) {
+export function RequestForm({ videoEndpoint, accounts, action, interpret, token }: Props) {
   const form = useRef<HTMLFormElement>(null);
   const [state, formAction] = useActionState(action, EMPTY_REQUEST_STATE);
   const saved = state.values;
@@ -37,14 +39,43 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
   const [filled, setFilled] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; text: string; toSpecify: readonly string[] } | null>(null);
   const [photoProblem, setPhotoProblem] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   useEffect(() => setActive(true), []);
 
-  /** Trop de photos ou trop lourdes : on le dit avant l'envoi, et la saisie reste en place. */
+  /**
+   * Trop de photos ou trop lourdes : on le dit avant l'envoi, et la saisie reste en place.
+   * M4 : avec une vidéo, la demande part par la route d'envoi, qui accepte 200 Mo.
+   */
   const checkPhotos = (event: FormEvent<HTMLFormElement>) => {
-    const input = event.currentTarget.elements.namedItem('photos') as HTMLInputElement;
-    const problem = photosProblem([...(input.files ?? [])], { maxFiles: MAX_PHOTOS, checkTotal: true });
+    const element = event.currentTarget;
+    const photos = [...((element.elements.namedItem('photos') as HTMLInputElement).files ?? [])];
+    const video = (element.elements.namedItem('video') as HTMLInputElement | null)?.files?.[0];
+    let problem = photosProblem(photos, { maxFiles: MAX_PHOTOS, checkTotal: true });
+    if (problem === null && video !== undefined) {
+      if (photos.length > 0) problem = 'Joignez soit des photos, soit une vidéo : LinkedIn publie l’un ou l’autre.';
+      else if (video.size > MAX_VIDEO_UPLOAD_BYTES) problem = `« ${video.name} » pèse ${Math.ceil(video.size / (1024 * 1024))} Mo : 200 Mo au plus.`;
+    }
     setPhotoProblem(problem);
-    if (problem !== null) event.preventDefault();
+    if (problem !== null || video === undefined) {
+      if (problem !== null) event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    setUploading(true);
+    void (async () => {
+      try {
+        const response = await fetch(videoEndpoint, { method: 'POST', body: new FormData(element) });
+        const result = (await response.json().catch(() => null)) as { ok: boolean; href?: string; message?: string } | null;
+        if (result?.ok === true && result.href !== undefined) {
+          window.location.assign(result.href);
+          return;
+        }
+        setPhotoProblem(result?.message ?? 'La demande n’a pas pu être envoyée : vérifiez-la, puis réessayez.');
+      } catch {
+        setPhotoProblem('La connexion a été coupée pendant l’envoi de la vidéo : réessayez.');
+      }
+      setUploading(false);
+    })();
   };
 
   /** Saisir une date, ou la recevoir de l'IA, choisit « À une date précise ». */
@@ -188,14 +219,27 @@ export function RequestForm({ accounts, action, interpret, token }: Props) {
       <textarea id="liens" name="liens" rows={2} defaultValue={saved?.liens} />
       <label htmlFor="photos">Photos (9 au plus ; la première est le visuel principal)</label>
       <input id="photos" name="photos" type="file" accept="image/jpeg,image/png,image/gif" multiple onChange={() => setPhotoProblem(null)} />
+      <label htmlFor="video">Ou une vidéo (MP4, 200 Mo au plus)</label>
+      <input id="video" name="video" type="file" accept="video/mp4" aria-describedby="video-aide" onChange={() => setPhotoProblem(null)} />
+      <p id="video-aide" className="hint">
+        La vidéo part avec le post, à la place des photos et du visuel.
+      </p>
       {photoProblem !== null && (
         <p className="flash error" role="alert">
           {photoProblem}
         </p>
       )}
-      <SubmitButton className="primary" pendingLabel="Envoi de la demande…">
-        Envoyer la demande
-      </SubmitButton>
+      {uploading ? (
+        <p role="status">
+          <button type="button" className="primary" disabled aria-busy="true">
+            Envoi de la vidéo…
+          </button>
+        </p>
+      ) : (
+        <SubmitButton className="primary" pendingLabel="Envoi de la demande…">
+          Envoyer la demande
+        </SubmitButton>
+      )}
     </form>
   );
 }

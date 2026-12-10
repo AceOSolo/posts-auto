@@ -1,6 +1,7 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createAccount, createOrganization, createPost, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { fakeMp4 } from '../media/fake-mp4.ts';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
 import { PAUSED_BY_AGENCY } from '../billing/allowance.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
@@ -159,6 +160,21 @@ describe('demandes de post (IDE-03, IDE-06)', () => {
 
     const postId = await createPost(db, workspaceId, page, { request_id: id, origin: 'request', scheduled_at: new Date('2026-11-24T11:00:00Z'), week_start: '2026-11-23' });
     expect((await listPostRequests(db, people.editor, workspaceId)).requests.find((r) => r.id === id)).toMatchObject({ isMine: false, posts: [{ id: postId, accountId: page, status: 'a_valider' }] });
+  });
+
+  it('M4 : une vidéo jointe à la demande devient le média du post ; jamais avec des photos', async () => {
+    const id = await createPostRequest(db, media, people.contributor, workspaceId, { rawText: 'Vidéo du chantier de Lyon', accountIds: [jp], video: fakeMp4(30) }, NOW);
+    const assets = await asSystem(db, (trx) =>
+      trx.selectFrom('request_photos as p').innerJoin('media_assets as m', 'm.id', 'p.asset_id').select(['p.position', 'm.mime', 'm.storage_key']).where('p.request_id', '=', id).execute(),
+    );
+    expect(assets).toEqual([{ position: 1, mime: 'video/mp4', storage_key: expect.stringMatching(new RegExp(`^${workspaceId}/demandes/${id}/.+\\.mp4$`)) }]);
+    expect(stored.has(assets[0]?.storage_key as string)).toBe(true);
+    expect((await listPostRequests(db, people.contributor, workspaceId)).requests.find((r) => r.id === id)).toMatchObject({ photoCount: 0, hasVideo: true });
+
+    const base = { rawText: 'Un post', accountIds: [jp] };
+    await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, video: fakeMp4(30), photos: [gif('v')] }, NOW)).rejects.toMatchObject({ code: 'video_et_photos' });
+    await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, video: fakeMp4(1) }, NOW)).rejects.toMatchObject({ code: 'video_too_short' });
+    await expect(createPostRequest(db, media, people.contributor, workspaceId, { ...base, video: new Uint8Array(100_000) }, NOW)).rejects.toMatchObject({ code: 'video_unsupported' });
   });
 
   it('une date proche est acceptée : le post part dès que possible', async () => {

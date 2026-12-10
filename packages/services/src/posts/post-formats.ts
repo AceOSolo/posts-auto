@@ -24,6 +24,11 @@ const VIDEO_REFUSALS: Record<string, string> = {
   video_unreadable: 'Durée de la vidéo illisible : réenregistrez-la en MP4.',
 };
 
+/** Raison d'un refus de vidéo, en français (page du post et demande de post). */
+export function videoRefusal(code: string): string {
+  return VIDEO_REFUSALS[code] ?? 'Vidéo refusée.';
+}
+
 /** Le post a-t-il une vidéo ou un sondage ? Ces formats excluent photos et visuels. */
 export async function exclusiveFormatOf(trx: Tx, postId: string): Promise<'video' | 'sondage' | null> {
   const post = await trx.selectFrom('posts').select('poll').where('id', '=', postId).executeTakeFirst();
@@ -55,7 +60,7 @@ export async function addPostVideo(
   shown: ShownContent = {},
 ): Promise<number> {
   const check = checkVideo(video.bytes);
-  if (!check.ok) throw new RefusedError(check.code, VIDEO_REFUSALS[check.code] ?? 'Vidéo refusée.');
+  if (!check.ok) throw new RefusedError(check.code, videoRefusal(check.code));
   return asUser(db, userId, async (trx) => {
     const { post } = await editablePost(trx, userId, postId, now, 'Vidéo ajoutée par une personne non déléguée : nouvelle validation nécessaire', shown.contentStamp);
     if ((await exclusiveFormatOf(trx, post.id)) === 'sondage') throw new RefusedError('video_sur_sondage', 'Ce post est un sondage : retirez-le pour ajouter une vidéo.');

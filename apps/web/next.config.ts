@@ -8,7 +8,9 @@ const config: NextConfig = {
   serverExternalPackages: ['pg', '@napi-rs/canvas', '@fontsource/inter', '@fontsource/montserrat', '@fontsource/lora'],
   poweredByHeader: false,
   // Ajout de photos depuis le téléphone (REC-11) : plusieurs images de 10 Mo au plus chacune.
-  experimental: { serverActions: { bodySizeLimit: '25mb' } },
+  // M4 : une vidéo (200 Mo au plus) arrive par une route dédiée ; le proxy, qui voit passer chaque
+  // requête, ne doit pas la tronquer (10 Mo par défaut). Caddy borne les autres adresses à 26 Mo.
+  experimental: { serverActions: { bodySizeLimit: '25mb' }, proxyClientMaxBodySize: '205mb' },
   // SEC-06 : en-têtes de sécurité sur toutes les pages. La CSP, qui porte un nonce par requête,
   // est posée dans src/proxy.ts.
   async headers() {

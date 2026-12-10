@@ -80,6 +80,7 @@ export default async function RequestsPage({
           ) : (
             <RequestForm
               key={typeof envoi === 'string' ? envoi : 'nouvelle'}
+              videoEndpoint={`/demandes/${workspaceId}/envoi`}
               accounts={accountList.map((a) => ({ id: a.id, name: a.name }))}
               action={createRequestAction.bind(null, workspaceId)}
               interpret={interpretRequestAction.bind(null, workspaceId)}
@@ -115,6 +116,7 @@ export default async function RequestsPage({
                 {request.wishedAt &&
                   (request.wishedAt.getTime() - request.createdAt.getTime() < 15 * 60_000 ? ' · dès que possible' : ` · souhaité le ${dateTime.format(request.wishedAt)}`)}
                 {request.photoCount > 0 && ` · ${request.photoCount} photo${request.photoCount > 1 ? 's' : ''}`}
+                {request.hasVideo && ' · vidéo'}
                 {all && request.authorName && ` · demandée par ${request.authorName}`}
               </p>
               {request.followup && <p className="ai-note">Suivi : {request.followup}</p>}

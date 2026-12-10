@@ -41,6 +41,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   video_too_long: { tone: 'error', text: 'Vidéo trop longue : 30 minutes au plus.' },
   video_unreadable: { tone: 'error', text: 'Durée de la vidéo illisible : réenregistrez-la en MP4.' },
   video_sur_sondage: { tone: 'error', text: 'Ce post est un sondage : retirez-le pour ajouter une vidéo.' },
+  video_et_photos: { tone: 'error', text: 'Joignez soit des photos, soit une vidéo : LinkedIn publie l’un ou l’autre.' },
   sondage_sur_video: { tone: 'error', text: 'Ce post a une vidéo : retirez-la pour en faire un sondage.' },
   sondage_question: { tone: 'error', text: 'Écrivez la question du sondage.' },
   sondage_question_longue: { tone: 'error', text: 'La question du sondage tient en 140 caractères au plus.' },

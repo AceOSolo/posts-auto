@@ -17,6 +17,8 @@ import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { once } from '../guards.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
+import { checkVideo } from '../media/video-check.ts';
+import { videoRefusal } from '../posts/post-formats.ts';
 import { MAX_PHOTOS_PER_POST, type UploadedPhoto } from '../posts/post-media.ts';
 import { isMonday } from '../planning/planning.ts';
 import { httpLink } from '../planning/subjects-events.ts';
@@ -209,6 +211,8 @@ export interface PostRequest {
   readonly wishedAt: Date | null;
   readonly accountIds: readonly string[];
   readonly photoCount: number;
+  /** M4 : la demande est venue avec une vidéo, qui sera celle du post. */
+  readonly hasVideo: boolean;
   readonly status: RequestStatus;
   readonly followup: string | null;
   readonly authorName: string | null;
@@ -225,6 +229,8 @@ export interface PostRequestInput {
   readonly wishedAt?: Date | null;
   readonly accountIds: readonly string[];
   readonly photos?: readonly UploadedPhoto[];
+  /** M4 : vidéo MP4 du client ; elle remplace photos et visuel du post rédigé. */
+  readonly video?: Uint8Array | null;
   /** Jeton du formulaire : un double clic ne crée qu'une demande, donc qu'un post. */
   readonly submission?: string | null;
 }
@@ -266,6 +272,12 @@ export async function createPostRequest(
     if (!result.ok) throw new RefusedError(result.code, `Photo n°${index + 1} refusée.`);
     return { mime: result.mime, bytes: result.bytes };
   });
+  const video = input.video !== undefined && input.video !== null && input.video.length > 0 ? input.video : null;
+  if (video !== null) {
+    if (checked.length > 0) throw new RefusedError('video_et_photos', 'Joignez soit des photos, soit une vidéo : LinkedIn publie l’un ou l’autre.');
+    const check = checkVideo(video);
+    if (!check.ok) throw new RefusedError(check.code, videoRefusal(check.code));
+  }
   const allowance = await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, now));
 
   return asUser(db, userId, async (trx) => {
@@ -274,7 +286,7 @@ export async function createPostRequest(
     // A3-13 : dire la limite avant d'accepter une demande qui ne pourrait pas être rédigée.
     if (allowance.posts.remaining === 0) throw quotaRefusal(role, allowance);
     await requireAccounts(trx, workspaceId, accountIds);
-    const payload = { rawText, details, accountIds: [...accountIds].sort(), links, wishedAt: input.wishedAt?.toISOString() ?? null, photos: checked.map((photo) => photo.bytes.length) };
+    const payload = { rawText, details, accountIds: [...accountIds].sort(), links, wishedAt: input.wishedAt?.toISOString() ?? null, photos: checked.map((photo) => photo.bytes.length), video: video?.length ?? 0 };
     return once(trx, { id: userId }, `demande:${workspaceId}`, input.submission, payload, now, async () => {
       const request = await trx
         .insertInto('post_requests')
@@ -289,7 +301,15 @@ export async function createPostRequest(
         await trx.insertInto('media_assets').values({ id: assetId, workspace_id: workspaceId, kind: 'upload', storage_key: storageKey, mime: photo.mime, bytes: photo.bytes.length }).execute();
         await trx.insertInto('request_photos').values({ request_id: request.id, asset_id: assetId, workspace_id: workspaceId, position: index + 1 }).execute();
       }
-      await audit(trx, { workspaceId, actorUserId: userId, action: 'demande.creee', entity: 'post_request', entityId: request.id, details: { accounts: accountIds.length, photos: checked.length }, at: now });
+      // La vidéo suit le même chemin que les photos : elle devient le média du post rédigé.
+      if (video !== null) {
+        const assetId = randomUUID();
+        const storageKey = `${workspaceId}/demandes/${request.id}/${assetId}.mp4`;
+        await media.write(storageKey, video);
+        await trx.insertInto('media_assets').values({ id: assetId, workspace_id: workspaceId, kind: 'upload', storage_key: storageKey, mime: 'video/mp4', bytes: video.length }).execute();
+        await trx.insertInto('request_photos').values({ request_id: request.id, asset_id: assetId, workspace_id: workspaceId, position: 1 }).execute();
+      }
+      await audit(trx, { workspaceId, actorUserId: userId, action: 'demande.creee', entity: 'post_request', entityId: request.id, details: { accounts: accountIds.length, photos: checked.length, video: video !== null }, at: now });
       return request.id;
     });
   });
@@ -332,7 +352,10 @@ export async function listPostRequests(db: Database, userId: string, workspaceId
     const rows = await query.execute();
     const ids = rows.map((r) => r.id);
     const accounts = ids.length === 0 ? [] : await trx.selectFrom('request_accounts').select(['request_id', 'account_id']).where('request_id', 'in', ids).execute();
-    const photos = ids.length === 0 ? [] : await trx.selectFrom('request_photos').select('request_id').where('request_id', 'in', ids).execute();
+    const photos =
+      ids.length === 0
+        ? []
+        : await trx.selectFrom('request_photos as rp').innerJoin('media_assets as m', 'm.id', 'rp.asset_id').select(['rp.request_id', 'm.mime']).where('rp.request_id', 'in', ids).execute();
     const posts =
       ids.length === 0
         ? []
@@ -347,7 +370,8 @@ export async function listPostRequests(db: Database, userId: string, workspaceId
         links: r.links,
         wishedAt: r.wished_at,
         accountIds: accounts.filter((a) => a.request_id === r.id).map((a) => a.account_id),
-        photoCount: photos.filter((p) => p.request_id === r.id).length,
+        photoCount: photos.filter((p) => p.request_id === r.id && p.mime !== 'video/mp4').length,
+        hasVideo: photos.some((p) => p.request_id === r.id && p.mime === 'video/mp4'),
         status: r.status as RequestStatus,
         followup: r.followup,
         authorName: r.full_name ?? r.email ?? r.requester_label,

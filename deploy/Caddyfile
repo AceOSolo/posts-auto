@@ -4,8 +4,14 @@
 	reverse_proxy web:3000 {
 		header_up X-Forwarded-Proto {scheme}
 	}
-	# Envois de photos : 25 Mo au plus (actions serveur de l'application).
-	request_body {
+	# Envois de photos : 25 Mo au plus (actions serveur de l'application). Vidéos (M4) : 200 Mo
+	# au plus, sur leurs deux seules adresses d'envoi.
+	@videos path_regexp ^/(posts/[^/]+/video|demandes/[^/]+/envoi)$
+	@autres not path_regexp ^/(posts/[^/]+/video|demandes/[^/]+/envoi)$
+	request_body @videos {
+		max_size 205MiB
+	}
+	request_body @autres {
 		max_size 26MB
 	}
 	log {
