@@ -115,6 +115,18 @@ export async function MonthlyStats({ userId, workspaceId, workspaceName, now }: 
             <a href={`/tableau/${workspaceId}/rapport?mois=precedent`} download>
               Rapport du mois dernier
             </a>
+            {/* M7 : bilan trimestriel à montrer à la direction, valeur médiatique des pages au choix. */}
+            <form action={`/tableau/${workspaceId}/bilan`} method="get">
+              <label className="check">
+                <input type="checkbox" name="valeur" value="oui" /> Bilan avec la valeur médiatique des pages
+              </label>
+              <button type="submit" name="trimestre" value="en-cours" className="link">
+                Bilan du trimestre (PDF)
+              </button>
+              <button type="submit" name="trimestre" value="precedent" className="link">
+                Bilan du trimestre dernier
+              </button>
+            </form>
           </>
         )}
         {/* SUI-05 : rapport mensuel par e-mail. */}

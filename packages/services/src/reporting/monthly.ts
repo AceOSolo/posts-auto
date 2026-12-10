@@ -1,6 +1,7 @@
 /**
  * Bilan mensuel d'un espace : statistiques LinkedIn (SUI-03), enseignements du mois (SUI-04)
- * et rapport PDF (SUI-05).
+ * et rapport PDF (SUI-05). Le bilan trimestriel (M7), à montrer à la direction, reprend le même
+ * contenu sur trois mois, avec ce que la régularité a apporté.
  *
  * Les enseignements sont calculés, pas rédigés par l'IA : ils comparent des groupes de posts
  * réels (avec ou sans visuel, courts ou longs, selon l'origine) et comptent les motifs de
@@ -13,9 +14,11 @@ import { sql } from 'kysely';
 import { PDFDocument, type PDFFont, type PDFPage, StandardFonts, rgb } from 'pdf-lib';
 import { canManageContent, statsVisibleAccounts, workspaceRole } from '../access.ts';
 import { learningConsented } from '../accounts/learning-consent.ts';
+import { loadPlatformSettings } from '../admin/platform.ts';
 import { hasPlanFeature, requirePlanFeature, workspaceFeatures } from '../billing/entitlements.ts';
 import { agencyBrandFor } from '../billing/white-label.ts';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
+import { publishingStreak } from './value.ts';
 
 export interface Insight {
   readonly title: string;
@@ -37,6 +40,8 @@ export interface MonthlyPostRow {
   readonly shares: number | null;
   /** LNK-09 : false si le titulaire du profil n'a pas accepté que ses statistiques servent à la rédaction. */
   readonly learningAllowed?: boolean;
+  /** Post d'une page d'entreprise (les seules dont les chiffres entrent dans la valeur médiatique). */
+  readonly fromPage?: boolean;
 }
 
 export interface MonthlyReportData {
@@ -63,6 +68,21 @@ export interface MonthlyReportData {
   readonly insights: readonly Insight[];
   /** M12 / ROL-03 : le rapport d'un client d'agence porte le nom, la couleur et le logo de l'agence. */
   readonly brand?: ReportBrand | null;
+  /** M7 : bilan trimestriel, avec ce que la régularité a apporté. Absent : rapport du mois. */
+  readonly quarter?: QuarterValue;
+}
+
+export interface QuarterValue {
+  /** Semaines d'affilée avec un post publié, à la fin du trimestre (ou aujourd'hui s'il est en cours). */
+  readonly streakWeeks: number;
+  /** Estimation : posts publiés du trimestre × minutes par post (back-office). */
+  readonly hoursSaved: number;
+  readonly minutesPerPost: number;
+  /**
+   * Valeur médiatique des pages, si le client la demande : impressions des pages ÷ 1 000 × coût
+   * publicitaire de référence. Un coût évité, jamais un revenu ; les profils n'y entrent pas (D1).
+   */
+  readonly mediaValue: { readonly pageImpressions: number; readonly cpmEuros: number; readonly euros: number } | null;
 }
 
 export interface ReportBrand {
@@ -95,6 +115,15 @@ export function parisMonth(at: Date): { start: Date; end: Date } {
     return new Date(guess.getTime() - hours * 3_600_000);
   };
   return { start: startOf(year, month), end: month === 12 ? startOf(year + 1, 1) : startOf(year, month + 1) };
+}
+
+/** Premier jour du trimestre (heure de Paris) contenant `at`, et premier jour du suivant. */
+export function parisQuarter(at: Date): { start: Date; end: Date } {
+  const { start } = parisMonth(at);
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit' }).formatToParts(start);
+  const year = Number(parts.find((p) => p.type === 'year')?.value);
+  const first = Number(parts.find((p) => p.type === 'month')?.value) - ((Number(parts.find((p) => p.type === 'month')?.value) - 1) % 3);
+  return { start: parisMonth(new Date(Date.UTC(year, first - 1, 15))).start, end: parisMonth(new Date(Date.UTC(year, first + 2, 15))).start };
 }
 
 const engagement = (p: MonthlyPostRow) => (p.reactions ?? 0) + 2 * (p.comments ?? 0) + 3 * (p.shares ?? 0);
@@ -190,6 +219,7 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
       'p.origin',
       'p.account_id',
       'a.display_name',
+      'a.kind as account_kind',
       'v.body',
       sql<boolean>`exists (select 1 from post_media m where m.post_id = p.id)`.as('with_image'),
       sql<Record<string, number | null> | null>`(select to_jsonb(s) from post_stats s where s.post_id = p.id and s.available order by s.day_offset desc limit 1)`.as('stats'),
@@ -216,6 +246,7 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
       comments: stats?.['comments'] ?? null,
       shares: stats?.['shares'] ?? null,
       learningAllowed: r.learning_allowed,
+      fromPage: r.account_kind === 'page',
     };
   });
   const byAccount = new Map<string, number>();
@@ -358,10 +389,19 @@ class Writer {
 
 const nf = (n: number) => new Intl.NumberFormat('fr-FR').format(n).replace(/ /g, ' ');
 
+/** « 4e trimestre 2026 ». */
+export function quarterLabel(start: Date): string {
+  const [year, month] = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit' }).format(start).split('-').map(Number) as [number, number];
+  const quarter = Math.floor((month - 1) / 3) + 1;
+  return `${quarter === 1 ? '1er' : `${quarter}e`} trimestre ${year}`;
+}
+
 export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  const month = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', month: 'long', year: 'numeric' }).format(data.monthStart);
-  doc.setTitle(`Rapport LinkedIn ${month} - ${data.workspaceName}`);
+  const quarter = data.quarter ?? null;
+  const month = quarter === null ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', month: 'long', year: 'numeric' }).format(data.monthStart) : quarterLabel(data.monthStart);
+  const period = quarter === null ? 'du mois' : 'du trimestre';
+  doc.setTitle(`${quarter === null ? 'Rapport' : 'Bilan'} LinkedIn ${month} - ${data.workspaceName}`);
   const brand = data.brand ?? null;
   // Le nom du produit s'efface derrière celui de l'agence pour ses clients.
   const product = brand === null ? 'Rostra' : 'l’application';
@@ -377,7 +417,7 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
     w.y = 800 - image.height * scale - 26;
   }
 
-  w.text(`Rapport LinkedIn · ${month}`, { size: 20, bold: true, color: primary });
+  w.text(`${quarter === null ? 'Rapport' : 'Bilan'} LinkedIn · ${month}`, { size: 20, bold: true, color: primary });
   w.text(`${data.workspaceName} (${data.orgName})`, { size: 12 });
   w.gap(14);
 
@@ -391,10 +431,32 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
   } else if ((data.totals.profilesUnavailable ?? 0) > 0) {
     w.text(`LinkedIn n’autorise pas à conserver les statistiques des profils : elles se consultent en direct dans ${product}.`);
   } else {
-    w.text('Statistiques LinkedIn non disponibles pour ce mois (permission de lecture des statistiques non accordée, ou posts trop récents).');
+    w.text(`Statistiques LinkedIn non disponibles pour ce ${quarter === null ? 'mois' : 'trimestre'} (permission de lecture des statistiques non accordée, ou posts trop récents).`);
   }
-  for (const f of data.followers) w.text(`Abonnés de ${f.name} : ${nf(f.start)} → ${nf(f.end)} (${f.end - f.start >= 0 ? '+' : ''}${nf(f.end - f.start)})`);
+  // La flèche n'existe pas dans les polices standard du PDF : « de … à … ».
+  for (const f of data.followers) w.text(`Abonnés de ${f.name} : de ${nf(f.start)} à ${nf(f.end)} (${f.end - f.start >= 0 ? '+' : ''}${nf(f.end - f.start)})`);
   w.gap(10);
+
+  // M7 : ce que la régularité a apporté, en données produites par le service.
+  if (quarter !== null) {
+    w.text('Ce que la régularité vous a apporté', { size: 14, bold: true, color: primary });
+    if (quarter.streakWeeks >= 2) w.text(`${quarter.streakWeeks} semaines d’affilée avec au moins un post publié.`, { indent: 10 });
+    if (data.published === 0) w.text('Aucun post publié ce trimestre.', { indent: 10 });
+    else
+      w.text(
+        `${data.published} post${data.published > 1 ? 's' : ''} publié${data.published > 1 ? 's' : ''} sans les rédiger : environ ${nf(quarter.hoursSaved)} heure${quarter.hoursSaved > 1 ? 's' : ''} de rédaction évitée${quarter.hoursSaved > 1 ? 's' : ''} (estimation : ${quarter.minutesPerPost} minutes par post).`,
+        { indent: 10 },
+      );
+    if (quarter.mediaValue !== null) {
+      w.text(
+        quarter.mediaValue.pageImpressions > 0
+          ? `Valeur médiatique des pages : ${nf(quarter.mediaValue.euros)} € de publicité évitée, pour ${nf(quarter.mediaValue.pageImpressions)} impressions (${nf(quarter.mediaValue.cpmEuros)} € les 1 000 impressions, coût publicitaire de référence). C’est une estimation d’un coût évité, pas un revenu.`
+          : 'Valeur médiatique des pages : pas encore d’impressions de pages mesurées ce trimestre.',
+        { indent: 10 },
+      );
+    }
+    w.gap(10);
+  }
 
   if (data.byAccount.length > 0) {
     w.text('Par compte', { size: 14, bold: true, color: primary });
@@ -414,11 +476,11 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
     w.gap(6);
   }
 
-  w.text('Enseignements du mois', { size: 14, bold: true, color: primary });
+  w.text(`Enseignements ${period}`, { size: 14, bold: true, color: primary });
   if (data.insights.length === 0) w.text('Pas encore assez de posts mesurés ou de décisions pour tirer un enseignement fiable.');
   for (const i of data.insights) {
     w.text(i.title, { bold: true, indent: 10 });
-    w.text(i.detail, { indent: 10 });
+    w.text(i.detail.replace('du mois', period), { indent: 10 });
     w.gap(4);
   }
   if (data.refusals.length > 0) {
@@ -449,6 +511,42 @@ export async function monthlyReportPdf(db: Database, userId: string, workspaceId
   const data = await asSystem(db, async (trx) => monthlyReportData(trx, workspaceId, start, end, await statsVisibleAccounts(trx, userId, workspaceId, role)));
   const label = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit' }).format(start);
   return { pdf: await renderMonthlyReportPdf(data), fileName: `rapport-${data.workspaceName}-${label}.pdf` };
+}
+
+/**
+ * M7 : bilan trimestriel PDF, à montrer à la direction (`at` : un instant du trimestre voulu).
+ * `mediaValue` : le client demande la valeur médiatique de ses pages.
+ */
+export async function quarterlyReportPdf(db: Database, userId: string, workspaceId: string, at: Date, options: { mediaValue: boolean }, now: Date = new Date()): Promise<{ pdf: Uint8Array; fileName: string }> {
+  const data = await quarterlyReportData(db, userId, workspaceId, at, options, now);
+  const label = quarterLabel(data.monthStart).replace(/^(\d)\D+ trimestre (\d{4})$/, '$2-T$1');
+  return { pdf: await renderMonthlyReportPdf(data), fileName: `bilan-${data.workspaceName}-${label}.pdf` };
+}
+
+/** Données du bilan trimestriel, avec les droits du lecteur. */
+export async function quarterlyReportData(db: Database, userId: string, workspaceId: string, at: Date, options: { mediaValue: boolean }, now: Date = new Date()): Promise<MonthlyReportData> {
+  const role = await memberRole(db, userId, workspaceId);
+  await asSystem(db, (trx) => requirePlanFeature(trx, userId, workspaceId, 'rapports', now));
+  const { start, end } = parisQuarter(at);
+  return asSystem(db, async (trx): Promise<MonthlyReportData> => {
+    const base = await monthlyReportData(trx, workspaceId, start, end, await statsVisibleAccounts(trx, userId, workspaceId, role));
+    const settings = await loadPlatformSettings(trx);
+    const published = await trx.selectFrom('posts').select('published_at').where('workspace_id', '=', workspaceId).where('status', '=', 'publie').where('published_at', '<', end).execute();
+    // Les chiffres d'un compte que le lecteur ne peut pas voir sont déjà absents (matrice 3.3).
+    const pageImpressions = base.posts.filter((p) => p.fromPage === true).reduce((total, p) => total + (p.impressions ?? 0), 0);
+    return {
+      ...base,
+      quarter: {
+        streakWeeks: publishingStreak(
+          published.map((p) => p.published_at as Date),
+          new Date(Math.min(now.getTime(), end.getTime() - 1)),
+        ),
+        hoursSaved: Math.round((base.published * settings.minutes_per_post) / 60),
+        minutesPerPost: settings.minutes_per_post,
+        mediaValue: options.mediaValue ? { pageImpressions, cpmEuros: settings.media_cpm_euros, euros: Math.round((pageImpressions / 1000) * settings.media_cpm_euros) } : null,
+      },
+    };
+  });
 }
 
 /** SUI-03, SUI-04 : statistiques et enseignements pour le tableau de bord. */

@@ -1,7 +1,22 @@
 import { type Database, asSystem } from '@posts-auto/db';
 import { closeTestDatabase, createAccount, createOrganization, createPost, createUser, addMember, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type MonthlyPostRow, closeMonth, computeInsights, latestInsightsGuidance, monthlyOverview, monthlyReportPdf, parisMonth, setMonthlyReportEmail } from './monthly.ts';
+import { PDFDocument } from 'pdf-lib';
+import { NotFoundError } from '../errors.ts';
+import {
+  type MonthlyPostRow,
+  closeMonth,
+  computeInsights,
+  latestInsightsGuidance,
+  monthlyOverview,
+  monthlyReportPdf,
+  parisMonth,
+  parisQuarter,
+  quarterLabel,
+  quarterlyReportData,
+  quarterlyReportPdf,
+  setMonthlyReportEmail,
+} from './monthly.ts';
 
 let db: Database;
 let workspaceId: string;
@@ -82,5 +97,50 @@ describe('bilan mensuel (SUI-03, SUI-05)', () => {
     const stored = await asSystem(db, (trx) => trx.selectFrom('monthly_insights').select('month').where('workspace_id', '=', workspaceId).execute());
     expect(stored.map((s) => s.month)).toEqual(['2026-10-01']);
     expect(typeof (await asSystem(db, (trx) => latestInsightsGuidance(trx, workspaceId)))).toBe('string');
+  });
+});
+
+describe('bilan trimestriel (M7)', () => {
+  it('bornes du trimestre en heure de Paris, et son nom', () => {
+    expect(parisQuarter(new Date('2026-12-10T10:00:00Z'))).toEqual({ start: new Date('2026-09-30T22:00:00Z'), end: new Date('2026-12-31T23:00:00Z') });
+    expect(parisQuarter(new Date('2026-05-10T10:00:00Z'))).toEqual({ start: new Date('2026-03-31T22:00:00Z'), end: new Date('2026-06-30T22:00:00Z') });
+    // 23 h 30 UTC le 31 décembre : déjà le 1er janvier à Paris, donc le trimestre suivant.
+    expect(parisQuarter(new Date('2026-12-31T23:30:00Z')).start).toEqual(new Date('2026-12-31T23:00:00Z'));
+    expect(quarterLabel(new Date('2026-09-30T22:00:00Z'))).toBe('4e trimestre 2026');
+    expect(quarterLabel(new Date('2026-12-31T23:00:00Z'))).toBe('1er trimestre 2027');
+  });
+
+  it('régularité, temps évité et valeur médiatique des seules pages (R-M7-a, R-M7-b)', async () => {
+    const NOW = new Date('2026-12-10T10:00:00Z');
+    const org = await createOrganization(db);
+    const ws = org.workspaceIds[0] as string;
+    const boss = await createUser(db, 'direction-bilan');
+    await addMember(db, ws, boss, 'admin');
+    const page = await createAccount(db, ws, { kind: 'page', display_name: 'Page Acme', external_urn: 'urn:li:organization:4242' });
+    const profile = await createAccount(db, ws, { display_name: 'Profil de Marie' });
+    // Même visibles du lecteur, les chiffres d'un profil n'entrent pas dans la valeur médiatique.
+    await asSystem(db, (trx) => trx.insertInto('account_delegates').values({ account_id: profile, workspace_id: ws, user_id: boss }).execute());
+    const publish = async (accountId: string, at: string, impressions: number) => {
+      const id = await createPost(db, ws, accountId, { status: 'publie', scheduled_at: new Date(at), published_at: new Date(at), external_post_urn: `urn:li:share:${at}` });
+      await asSystem(db, (trx) => trx.insertInto('post_stats').values({ post_id: id, workspace_id: ws, day_offset: 7, impressions, reactions: 5, comments: 1, shares: 0 }).execute());
+    };
+    await publish(page, '2026-12-01T09:00:00Z', 2000);
+    await publish(page, '2026-12-08T09:00:00Z', 3000);
+    await publish(profile, '2026-12-09T09:00:00Z', 9000);
+    // Trimestre précédent : ni compté ni mesuré dans celui-ci.
+    await publish(page, '2026-09-15T09:00:00Z', 7000);
+
+    const data = await quarterlyReportData(db, boss, ws, NOW, { mediaValue: true }, NOW);
+    expect(data.monthStart).toEqual(new Date('2026-09-30T22:00:00Z'));
+    expect(data.published).toBe(3);
+    expect(data.quarter).toEqual({ streakWeeks: 2, hoursSaved: 2, minutesPerPost: 45, mediaValue: { pageImpressions: 5000, cpmEuros: 30, euros: 150 } });
+    expect((await quarterlyReportData(db, boss, ws, NOW, { mediaValue: false }, NOW)).quarter?.mediaValue).toBeNull();
+
+    const report = await quarterlyReportPdf(db, boss, ws, NOW, { mediaValue: true }, NOW);
+    expect(report.fileName).toMatch(/-2026-T4\.pdf$/);
+    expect((await PDFDocument.load(report.pdf)).getTitle()).toBe('Bilan LinkedIn 4e trimestre 2026 - ' + data.workspaceName);
+
+    const outsider = await createUser(db, 'hors-espace');
+    await expect(quarterlyReportData(db, outsider, ws, NOW, { mediaValue: true }, NOW)).rejects.toBeInstanceOf(NotFoundError);
   });
 });
