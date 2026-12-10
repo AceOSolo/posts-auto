@@ -10,6 +10,7 @@
  * - Uniquement des données produites par Rostra (posts publiés), jamais des statistiques
  *   LinkedIn de profil (L7).
  */
+import { DEFAULT_WORKSPACE_CALENDAR, startOfLocalMonth } from '@posts-auto/core';
 import { type Database, asSystem, asUser } from '@posts-auto/db';
 import { workspaceRole } from '../access.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
@@ -54,9 +55,12 @@ export function quarterStart(now: Date): Date {
 /** Volontaires nécessaires pour qu'un classement ait un sens. */
 export const LEADERBOARD_MIN_PEOPLE = 2;
 
+/** Début du mois à Paris : le défi du 1er commence à minuit, pas à 1 h ou 2 h. */
 export function monthStart(now: Date): Date {
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  return startOfLocalMonth(now, DEFAULT_WORKSPACE_CALENDAR);
 }
+
+const parisDay = new Intl.DateTimeFormat('en-CA', { timeZone: DEFAULT_WORKSPACE_CALENDAR.timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
 
 export async function teamActivity(db: Database, userId: string, workspaceId: string, now: Date): Promise<TeamActivity> {
   const role = await asUser(db, userId, async (trx) => {
@@ -66,7 +70,7 @@ export async function teamActivity(db: Database, userId: string, workspaceId: st
   });
   const since = quarterStart(now);
   const month = monthStart(now);
-  const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const nextMonth = monthStart(new Date(month.getTime() + 32 * 86_400_000));
   return asSystem(db, async (trx) => {
     const posts = await trx
       .selectFrom('posts as p')
@@ -95,7 +99,7 @@ export async function teamActivity(db: Database, userId: string, workspaceId: st
     const challenge: TeamChallenge = {
       target: goal,
       published: posts.filter((p) => p.kind === 'profile' && p.holder_user_id !== null && (p.published_at as Date).getTime() >= month.getTime()).length,
-      monthStart: month.toISOString().slice(0, 10),
+      monthStart: parisDay.format(month),
       daysLeft: Math.ceil((nextMonth.getTime() - now.getTime()) / 86_400_000),
       suggested: Math.min(TEAM_GOAL_MAX, Math.max(1, byPerson.size * SUGGESTED_PER_HOLDER)),
       canEdit: role === 'owner' || role === 'admin',

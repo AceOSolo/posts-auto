@@ -2,9 +2,9 @@ import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createOrganization, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ForbiddenError } from '../errors.ts';
-import { allowanceForWorkspace, isPublicationBlockedByPayment, workspaceNotBlockedByPayment } from './allowance.ts';
+import { allowanceForWorkspace, isPublicationBlockedByPayment, workspaceMayUseAi, workspaceNotBlockedByPayment } from './allowance.ts';
 import { FakeBilling } from './stripe.ts';
-import { addMonths, billingOverview, pauseSubscription, resumeSubscription } from './subscriptions.ts';
+import { addMonths, applyBillingEvent, billingOverview, pauseSubscription, resumeSubscription } from './subscriptions.ts';
 
 const NOW = new Date('2026-12-09T09:00:00Z');
 let db: Database;
@@ -60,10 +60,35 @@ describe('pause de l’abonnement (M13)', () => {
     expect((await asSystem(db, (trx) => allowanceForWorkspace(trx, workspaceId, after))).mode).toBe('subscribed');
   });
 
+  it('les tâches de fond ne rédigent pas pendant la pause', async () => {
+    const mayUseAi = async (at: Date) =>
+      (await asSystem(db, (trx) => trx.selectFrom('workspaces').select(workspaceMayUseAi('workspaces.id', at).as('ok')).where('id', '=', workspaceId).executeTakeFirstOrThrow())).ok;
+    expect(await mayUseAi(NOW)).toBe(false);
+    expect(await mayUseAi(new Date('2027-02-09T10:00:00Z'))).toBe(true);
+  });
+
   it('reprise anticipée : la pause s’arrête chez Stripe et dans Rostra', async () => {
     await resumeSubscription(db, billing, owner, workspaceId, NOW);
     expect(billing.pauses.get('sub_123')).toBeNull();
+    // Aucun renouvellement pendant la pause : la période payée continue, rien n'est refacturé.
+    expect(billing.billingRestarts).toEqual([]);
     expect(await notBlocked(NOW)).toBe(true);
     await expect(resumeSubscription(db, billing, owner, workspaceId, NOW)).rejects.toMatchObject({ code: 'pas_en_pause' });
+  });
+
+  it('reprise anticipée après un renouvellement annulé pendant la pause : nouvelle période facturée tout de suite', async () => {
+    await pauseSubscription(db, billing, owner, workspaceId, 1, NOW);
+    // Le renouvellement tombe pendant la pause : Stripe annule sa facture et ouvre la période suivante.
+    await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ current_period_start: new Date(NOW.getTime() + 86_400_000) }).where('org_id', '=', orgId).execute());
+    await resumeSubscription(db, billing, owner, workspaceId, new Date(NOW.getTime() + 2 * 86_400_000));
+    expect(billing.billingRestarts).toEqual(['sub_123']);
+  });
+
+  it('un nouvel abonnement ou une résiliation efface la pause', async () => {
+    await pauseSubscription(db, billing, owner, workspaceId, 1, NOW);
+    const event = { kind: 'subscription', eventId: 'evt_pause_1', orgId, subscriptionId: 'sub_123', customerId: 'cus_pause', status: 'canceled', priceId: 'price_x', interval: 'month', quantity: 1, periodStart: NOW, periodEnd: addMonths(NOW, 1), cancelAtPeriodEnd: false } as const;
+    await applyBillingEvent(db, event, NOW);
+    const sub = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select(['paused_until', 'paused_at']).where('org_id', '=', orgId).executeTakeFirstOrThrow());
+    expect(sub).toEqual({ paused_until: null, paused_at: null });
   });
 });

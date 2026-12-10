@@ -6,12 +6,16 @@
  * consignes cachées dans le site ne sont jamais suivies, la lecture du site est protégée (pas
  * d'accès au réseau interne).
  *
- * Coût de l'IA borné : 3 essais par heure et par adresse IP (gardée sous forme d'empreinte), et un
- * plafond quotidien pour tout le site. Le résultat reste consultable 7 jours par son lien.
+ * Coût de l'IA borné : 3 essais par heure et par adresse IP (gardée sous forme d'empreinte ; une
+ * adresse IPv6 compte pour son réseau /64), et un plafond quotidien pour tout le site. Chaque essai
+ * est réservé avant la lecture du site et l'appel à l'IA, sous verrou : des envois en parallèle ne
+ * dépassent pas les limites, et un essai qui échoue compte quand même. Le résultat reste
+ * consultable 7 jours par son lien.
  */
 import { createHash } from 'node:crypto';
 import { type TextModel, costUsd, writeSamplePost } from '@posts-auto/ai';
 import { type Database, asSystem } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { cleanText } from '../audit.ts';
 import { RefusedError } from '../errors.ts';
 import { SafeFetchError } from '../net/safe-fetch.ts';
@@ -29,7 +33,21 @@ export interface ExpressSample {
   readonly createdAt: Date;
 }
 
-const hashIp = (ip: string) => createHash('sha256').update(`rostra-outil:${ip}`).digest('hex');
+/** Une adresse IPv6 compte pour son réseau /64 : un même abonné en a des milliards. */
+export function ipKey(ip: string): string {
+  const address = ip.trim().toLowerCase();
+  if (!address.includes(':') || /^::ffff:\d+\.\d+\.\d+\.\d+$/.test(address)) return address.replace(/^::ffff:/, '');
+  const [head = '', tail = ''] = address.split('::');
+  const left = head === '' ? [] : head.split(':');
+  const right = tail === '' ? [] : tail.split(':');
+  const groups = address.includes('::') ? [...left, ...Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return `${groups
+    .slice(0, 4)
+    .map((g) => g.replace(/^0+(?=.)/, ''))
+    .join(':')}::/64`;
+}
+
+const hashIp = (ip: string) => createHash('sha256').update(`rostra-outil:${ipKey(ip)}`).digest('hex');
 
 /** Nom d'entreprise lisible tiré de l'adresse, faute de mieux (« secutop.fr » → « Secutop »). */
 export function companyFromWebsite(url: string): string {
@@ -49,12 +67,16 @@ export async function writeExpressSample(
   if (website === null || !/^(https?:\/\/)?[\p{L}\p{N}.-]+\.[\p{L}]{2,}(\/\S*)?$/iu.test(website)) throw new RefusedError('site_requis', 'Indiquez l’adresse du site de l’entreprise.');
   const company = cleanText(input.company, 120);
   const ipHash = hashIp(input.ip);
-  const counts = await asSystem(db, async (trx) => ({
-    ip: Number((await trx.selectFrom('public_sample_runs').select((eb) => eb.fn.countAll<string>().as('n')).where('ip_hash', '=', ipHash).where('created_at', '>', new Date(now.getTime() - 3_600_000)).executeTakeFirstOrThrow()).n),
-    day: Number((await trx.selectFrom('public_sample_runs').select((eb) => eb.fn.countAll<string>().as('n')).where('created_at', '>', new Date(now.getTime() - 86_400_000)).executeTakeFirstOrThrow()).n),
-  }));
-  if (counts.ip >= EXPRESS_PER_IP_PER_HOUR) throw new RefusedError('trop_d_essais', 'Vous avez fait plusieurs essais : réessayez dans une heure, ou créez votre compte pour aller plus loin.');
-  if (counts.day >= (options.dailyCap ?? EXPRESS_DEFAULT_DAILY_CAP)) throw new RefusedError('outil_sature', 'L’outil a beaucoup servi aujourd’hui : réessayez demain, ou créez votre compte.');
+  // Réservation sous verrou : le compte et la ligne qui compte sont posés ensemble.
+  const runId = await asSystem(db, async (trx) => {
+    await sql`select pg_advisory_xact_lock(hashtext('public_sample_runs'))`.execute(trx);
+    const ip = Number((await trx.selectFrom('public_sample_runs').select((eb) => eb.fn.countAll<string>().as('n')).where('ip_hash', '=', ipHash).where('created_at', '>', new Date(now.getTime() - 3_600_000)).executeTakeFirstOrThrow()).n);
+    const day = Number((await trx.selectFrom('public_sample_runs').select((eb) => eb.fn.countAll<string>().as('n')).where('created_at', '>', new Date(now.getTime() - 86_400_000)).executeTakeFirstOrThrow()).n);
+    if (ip >= EXPRESS_PER_IP_PER_HOUR) throw new RefusedError('trop_d_essais', 'Vous avez fait plusieurs essais : réessayez dans une heure, ou créez votre compte pour aller plus loin.');
+    if (day >= (options.dailyCap ?? EXPRESS_DEFAULT_DAILY_CAP)) throw new RefusedError('outil_sature', 'L’outil a beaucoup servi aujourd’hui : réessayez demain, ou créez votre compte.');
+    // Corps vide : essai en cours ou échoué, jamais montré.
+    return (await trx.insertInto('public_sample_runs').values({ ip_hash: ipHash, website: website.slice(0, 300), company, body: '', created_at: now }).returning('id').executeTakeFirstOrThrow()).id;
+  });
 
   let page: { url: string; text: string };
   try {
@@ -67,14 +89,14 @@ export async function writeExpressSample(
   if (page.text.length < 50) throw new RefusedError('site_sans_texte', 'La page d’accueil du site ne contient presque pas de texte lisible.');
 
   const { draft, call } = await writeSamplePost(model, { companyName: company ?? companyFromWebsite(page.url), sector: null, editorial: null, pages: [page] });
-  const row = await asSystem(db, (trx) =>
+  await asSystem(db, (trx) =>
     trx
-      .insertInto('public_sample_runs')
-      .values({ ip_hash: ipHash, website: page.url.slice(0, 300), company, body: draft.body.slice(0, 5000), cost_usd: costUsd(call.model, call.usage).toFixed(6), created_at: now })
-      .returning('id')
-      .executeTakeFirstOrThrow(),
+      .updateTable('public_sample_runs')
+      .set({ website: page.url.slice(0, 300), body: draft.body.slice(0, 5000), cost_usd: costUsd(call.model, call.usage).toFixed(6) })
+      .where('id', '=', runId)
+      .execute(),
   );
-  return row.id;
+  return runId;
 }
 
 /** Résultat par son lien, tant qu'il a moins de 7 jours. */
@@ -85,6 +107,7 @@ export async function expressSample(db: Database, id: string, now: Date): Promis
       .selectFrom('public_sample_runs')
       .select(['id', 'website', 'company', 'body', 'created_at'])
       .where('id', '=', id)
+      .where('body', '!=', '')
       .where('created_at', '>', new Date(now.getTime() - EXPRESS_RESULT_DAYS * 86_400_000))
       .executeTakeFirst(),
   );

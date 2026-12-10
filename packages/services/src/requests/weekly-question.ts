@@ -97,6 +97,22 @@ export async function answerWeeklyQuestion(db: Database, userId: string, account
   const text = cleanText(answer, 3000);
   if (text === null || text.length < WEEKLY_ANSWER_MIN_CHARACTERS) throw new RefusedError('reponse_trop_courte', 'Deux ou trois phrases suffisent, mais il en faut au moins une.');
   const question = questionFor(accountId, week);
+  // Deuxième réponse à la même question (e-mail puis application, ou deux e-mails) : elle complète
+  // l'idée déjà retenue au lieu d'en créer une autre.
+  const previous = await asSystem(db, (trx) =>
+    trx
+      .selectFrom('weekly_prompts as p')
+      .innerJoin('ideas as i', 'i.id', 'p.idea_id')
+      .select(['i.id', 'i.details'])
+      .where('p.account_id', '=', accountId)
+      .where('p.week', '=', week)
+      .executeTakeFirst(),
+  );
+  if (previous !== undefined) {
+    const details = `${previous.details ?? ''}\n\nComplément : ${text}`.trim().slice(0, 5000);
+    await asSystem(db, (trx) => trx.updateTable('ideas').set({ details, updated_at: now }).where('id', '=', previous.id).execute());
+    return previous.id;
+  }
   const ideaId = await saveIdea(db, userId, account.workspace_id, null, { title: question, details: `Réponse du titulaire à la question de la semaine : ${text}`, accountIds: [accountId] }, now);
   await asSystem(db, async (trx) => {
     // Retenue d'office : c'est de la matière vécue, à placer en priorité.

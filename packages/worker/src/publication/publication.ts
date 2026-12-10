@@ -494,7 +494,9 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
     .where('pm.post_id', '=', post.id)
     .execute();
   const images = media.filter((item) => item.mime !== 'video/mp4');
-  const { poll } = await trx.selectFrom('posts').select('poll').where('id', '=', post.id).executeTakeFirstOrThrow();
+  const { poll, reshare_of_post_id: reshareOf } = await trx.selectFrom('posts').select(['poll', 'reshare_of_post_id']).where('id', '=', post.id).executeTakeFirstOrThrow();
+  // M10 : un relais se publie en repartageant le post de la page, pas comme un post à part.
+  const parent = reshareOf === null ? undefined : await trx.selectFrom('posts').select('external_post_url').where('id', '=', reshareOf).executeTakeFirst();
   const { publisherId, publisherName, informed } = await manualPublisher(trx, post.workspace_id, post.account_id);
   const accountName = post.display_name ?? 'votre compte LinkedIn';
   // Q1-02 : un ordre précédent est peut-être arrivé : celui-ci le dit, pour une seule publication.
@@ -517,6 +519,7 @@ async function queueManualEmail(trx: Tx, post: ManualPost, now: Date) {
         // M4 : la vidéo est trop lourde pour un e-mail ; le sondage se recrée sur LinkedIn.
         ...(images.length < media.length && { video: true }),
         ...(pollOf(poll) !== null && { poll: pollOf(poll) }),
+        ...(parent !== undefined && { reshare: true, reshareUrl: parent.external_post_url }),
         soleRecipient: informed.length > 0,
         ...(earlier !== undefined && { resend: true }),
       },

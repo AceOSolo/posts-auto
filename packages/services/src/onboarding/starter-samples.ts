@@ -108,10 +108,10 @@ export async function writeStarterSamples(
         editorial: claimed.editorial === undefined ? null : { positioning: claimed.editorial.positioning, tone: claimed.editorial.tone },
         pages: [page],
       });
-      if (draft.posts.length === 0) throw new RefusedError('exemples_vides', 'Aucun exemple rédigé.');
       const usd = costUsd(call.model, call.usage);
+      // Le coût de l'appel est noté même quand il ne donne aucun exemple.
       await asSystem(db, async (trx) => {
-        await trx.updateTable('workspaces').set({ sample_posts: JSON.stringify(draft.posts) }).where('id', '=', workspaceId).execute();
+        if (draft.posts.length > 0) await trx.updateTable('workspaces').set({ sample_posts: JSON.stringify(draft.posts) }).where('id', '=', workspaceId).execute();
         await trx
           .insertInto('ai_usage')
           .values({
@@ -130,8 +130,9 @@ export async function writeStarterSamples(
             at: now,
           })
           .execute();
-        await systemAudit(trx, workspaceId, 'posts_exemple.rediges', { site: page.url, posts: draft.posts.length, consignesIgnorees: draft.suspiciousInstructions.length }, now);
+        if (draft.posts.length > 0) await systemAudit(trx, workspaceId, 'posts_exemple.rediges', { site: page.url, posts: draft.posts.length, consignesIgnorees: draft.suspiciousInstructions.length }, now);
       });
+      if (draft.posts.length === 0) throw new RefusedError('exemples_vides', 'Aucun exemple rédigé.');
       report.written.push(workspaceId);
     } catch (error) {
       // L'essai reste daté : l'espace ne sera retenté que le lendemain.

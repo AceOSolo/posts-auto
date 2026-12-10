@@ -37,8 +37,12 @@ export interface BillingProvider {
   openSubscriptions(customerId: string): Promise<readonly ProviderSubscription[]>;
   /** Annule tout de suite, sans facture de solde. Sans effet sur un abonnement déjà terminé ou inconnu. */
   cancelSubscription(subscriptionId: string): Promise<void>;
-  /** M13 : suspend le prélèvement jusqu'à `resumesAt` (aucune facture entre-temps) ; null le reprend tout de suite. */
-  pauseSubscription?(input: { readonly subscriptionId: string; readonly resumesAt: Date | null }): Promise<void>;
+  /**
+   * M13 : suspend le prélèvement jusqu'à `resumesAt` (aucune facture entre-temps) ; null le reprend
+   * tout de suite. `restartBilling` : une nouvelle période commence et se facture maintenant, sans
+   * prorata (le renouvellement tombé pendant la pause a été annulé).
+   */
+  pauseSubscription?(input: { readonly subscriptionId: string; readonly resumesAt: Date | null; readonly restartBilling?: boolean }): Promise<void>;
   /**
    * M15 : offre un mois sur la prochaine facture de l'abonnement (coupon du montant d'un mois hors
    * taxes, utilisable une fois), en plus des remises déjà en place. `reference` rend l'appel
@@ -214,10 +218,11 @@ export class StripeBilling implements BillingProvider {
     await this.#call('DELETE', path);
   }
 
-  async pauseSubscription(input: { subscriptionId: string; resumesAt: Date | null }): Promise<void> {
+  async pauseSubscription(input: { subscriptionId: string; resumesAt: Date | null; restartBilling?: boolean }): Promise<void> {
     // « void » : aucune facture pendant la pause ; Stripe reprend seul à resumes_at.
     await this.#call('POST', `/v1/subscriptions/${encodeURIComponent(input.subscriptionId)}`, {
       pause_collection: input.resumesAt === null ? '' : { behavior: 'void', resumes_at: Math.floor(input.resumesAt.getTime() / 1000) },
+      ...(input.resumesAt === null && input.restartBilling === true && { billing_cycle_anchor: 'now', proration_behavior: 'none' }),
     });
   }
 
@@ -392,8 +397,12 @@ export class FakeBilling implements BillingProvider {
 
   readonly pauses = new Map<string, Date | null>();
 
-  async pauseSubscription(input: { subscriptionId: string; resumesAt: Date | null }): Promise<void> {
+  /** Abonnements dont la reprise a ouvert une nouvelle période facturée tout de suite. */
+  readonly billingRestarts: string[] = [];
+
+  async pauseSubscription(input: { subscriptionId: string; resumesAt: Date | null; restartBilling?: boolean }): Promise<void> {
     this.pauses.set(input.subscriptionId, input.resumesAt);
+    if (input.restartBilling === true) this.billingRestarts.push(input.subscriptionId);
   }
 
   async openSubscriptions(customerId: string): Promise<readonly ProviderSubscription[]> {

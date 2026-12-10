@@ -41,6 +41,7 @@ const SYNC_ERRORS: Record<string, string> = {
   feuille_invalide: 'l’adresse de la feuille n’est plus valable',
   format_non_reconnu: 'les colonnes de semaine ne sont plus reconnues',
   droits: 'la personne qui l’a activée ne peut plus modifier le planning',
+  erreur: 'erreur passagère, nouvel essai dans une heure',
 };
 const syncTime = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
 

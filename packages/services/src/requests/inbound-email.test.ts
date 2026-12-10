@@ -40,6 +40,7 @@ const mail = (overrides: Partial<InboundEmail> = {}): InboundEmail => ({
   text: 'Belle opération à Lyon. Voir https://exemple.test/article.',
   spamScore: 1,
   spfFailed: false,
+  autoReply: false,
   ...overrides,
 });
 
@@ -119,6 +120,18 @@ describe('lecture du webhook Brevo', () => {
     expect(b).toMatchObject({ text: 'Brut', spamScore: 7, spfFailed: true });
   });
 
+  it('écarte un SPF « softfail », un DMARC en échec et les réponses automatiques', () => {
+    const one = (item: Record<string, unknown>) => parseBrevoInbound({ items: [{ MessageId: '<c>', From: { Address: 'c@x.test' }, Subject: 'Idée : test', RawTextBody: 'x', ...item }] })[0];
+    expect(one({ Headers: { 'Received-SPF': 'softfail (peut-être)' } })).toMatchObject({ spfFailed: true });
+    expect(one({ Headers: { 'Received-SPF': 'pass', 'Authentication-Results': 'mx.brevo.com; spf=pass smtp.mailfrom=autre.test; dmarc=fail header.from=x.test' } })).toMatchObject({ spfFailed: true });
+    expect(one({ Headers: { 'Received-SPF': 'pass', 'Authentication-Results': 'mx; dmarc=pass header.from=x.test' } })).toMatchObject({ spfFailed: false, autoReply: false });
+    expect(one({ Headers: { 'auto-submitted': 'auto-replied' } })).toMatchObject({ autoReply: true });
+    expect(one({ Headers: { 'Auto-Submitted': 'no' } })).toMatchObject({ autoReply: false });
+    expect(one({ Headers: { Precedence: 'bulk' } })).toMatchObject({ autoReply: true });
+    expect(one({ Subject: 'Réponse automatique : absent jusqu’au 5 janvier' })).toMatchObject({ autoReply: true });
+    expect(one({ Subject: 'RE: Out of Office' })).toMatchObject({ autoReply: true });
+  });
+
   it('ignore une charge sans e-mails', () => {
     expect(parseBrevoInbound(null)).toEqual([]);
     expect(parseBrevoInbound({ items: 'non' })).toEqual([]);
@@ -169,6 +182,7 @@ describe('traitement (IDE-07)', () => {
     expect(await processInboundEmail(db, media, config, mail({ recipients: [address.replace('reply.exemple.test', 'autre.test')] }), NOW)).toEqual({ kind: 'ignored', reason: 'adresse_inconnue' });
     expect(await processInboundEmail(db, media, config, mail({ spamScore: 5 }), NOW)).toEqual({ kind: 'ignored', reason: 'indesirable' });
     expect(await processInboundEmail(db, media, config, mail({ spfFailed: true }), NOW)).toEqual({ kind: 'ignored', reason: 'spf' });
+    expect(await processInboundEmail(db, media, config, mail({ autoReply: true }), NOW)).toEqual({ kind: 'ignored', reason: 'reponse_automatique' });
   });
 
   it('accepte l’adresse quelle que soit la casse', async () => {

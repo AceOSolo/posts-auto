@@ -957,11 +957,13 @@ export interface Subscriptions {
   cancel_at_period_end: Generated<boolean>;
   current_period_end: Timestamp;
   current_period_start: Timestamp;
+  first_paid_at: Timestamp | null;
   last_event_at: Timestamp | null;
   org_id: string;
   overage_policy: Generated<string>;
   paid_quantity: number | null;
   past_due_since: Timestamp | null;
+  paused_at: Timestamp | null;
   paused_until: Timestamp | null;
   plan_key: string;
   quantity: Generated<number>;

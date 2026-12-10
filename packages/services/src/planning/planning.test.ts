@@ -216,10 +216,10 @@ describe('double clic et déplacement (A3-10, A3-17)', () => {
 describe('import du planning (PLA-05)', () => {
   it('crée les sujets, sans doublon ni compte étranger', async () => {
     const entries = [
-      { rowKind: 'account' as const, accountId: page, rowLabel: null, weekStart: W48, content: 'Offre SST', sourceRef: 'Page | S48' },
-      { rowKind: 'account' as const, accountId: page, rowLabel: null, weekStart: W48, content: 'offre sst ', sourceRef: 'Page | S48' },
-      { rowKind: 'account' as const, accountId: foreignAccount, rowLabel: null, weekStart: W48, content: 'Intrus', sourceRef: 'x' },
-      { rowKind: 'channel' as const, accountId: null, rowLabel: 'Newsletter', weekStart: W48, content: 'Lettre de décembre', sourceRef: 'Newsletter | S48' },
+      { rowKind: 'account' as const, accountId: page, rowLabel: null, weekStart: W48, content: 'Offre SST', sourceRef: 'Page | S48', sheetRow: 'Page' },
+      { rowKind: 'account' as const, accountId: page, rowLabel: null, weekStart: W48, content: 'offre sst ', sourceRef: 'Page | S48', sheetRow: 'Page' },
+      { rowKind: 'account' as const, accountId: foreignAccount, rowLabel: null, weekStart: W48, content: 'Intrus', sourceRef: 'x', sheetRow: 'x' },
+      { rowKind: 'channel' as const, accountId: null, rowLabel: 'Newsletter', weekStart: W48, content: 'Lettre de décembre', sourceRef: 'Newsletter | S48', sheetRow: 'Newsletter' },
     ];
     expect(await importPlanning(db, people.editor, workspaceId, entries, NOW)).toEqual({ created: 2, skipped: 2 });
     expect(await importPlanning(db, people.editor, workspaceId, entries, NOW)).toEqual({ created: 0, skipped: 4 });

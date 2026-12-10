@@ -207,9 +207,10 @@ export async function revokeSession(db: Database, sessionToken: string, now: Dat
   );
 }
 
-/** Déconnexion de tous les appareils d'une personne. */
+/** Déconnexion de tous les appareils d'une personne, assistants IA connectés compris. */
 export async function revokeAllSessions(db: Database, userId: string, now: Date): Promise<void> {
-  await asSystem(db, (trx) =>
-    trx.updateTable('sessions').set({ revoked_at: now }).where('user_id', '=', userId).where('revoked_at', 'is', null).execute(),
-  );
+  await asSystem(db, async (trx) => {
+    await trx.updateTable('sessions').set({ revoked_at: now }).where('user_id', '=', userId).where('revoked_at', 'is', null).execute();
+    await trx.updateTable('mcp_grants').set({ revoked_at: now }).where('user_id', '=', userId).where('revoked_at', 'is', null).execute();
+  });
 }

@@ -85,14 +85,17 @@ export async function attachReferral(trx: Tx, code: string | null, referredOrgId
   return true;
 }
 
-/** Tâche de facturation : un parrainage est qualifié au premier abonnement payé de l'organisation parrainée. */
+/**
+ * Tâche de facturation : un parrainage est qualifié au premier paiement reçu de l'organisation
+ * parrainée (pas sur un statut : un abonnement jamais payé peut arriver résilié).
+ */
 export async function qualifyReferrals(db: Database, now: Date): Promise<number> {
   return asSystem(db, async (trx) => {
     const rows = await trx
       .updateTable('referrals')
       .set({ qualified_at: now })
       .where('qualified_at', 'is', null)
-      .where((eb) => eb.exists(eb.selectFrom('subscriptions as s').select('s.org_id').whereRef('s.org_id', '=', 'referrals.referred_org_id').where('s.status', 'in', ['active', 'past_due', 'canceled'])))
+      .where((eb) => eb.exists(eb.selectFrom('subscriptions as s').select('s.org_id').whereRef('s.org_id', '=', 'referrals.referred_org_id').where('s.first_paid_at', 'is not', null)))
       .returning('id')
       .execute();
     return rows.length;
@@ -134,7 +137,16 @@ export async function creditReferrals(db: Database, provider: BillingProvider, n
         continue;
       }
       const orgId = referral[side.org];
-      const sub = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select('stripe_subscription_id').where('org_id', '=', orgId).where('status', '=', 'active').executeTakeFirst());
+      // Pas pendant une pause : la facture du renouvellement y est annulée, le coupon partirait avec.
+      const sub = await asSystem(db, (trx) =>
+        trx
+          .selectFrom('subscriptions')
+          .select('stripe_subscription_id')
+          .where('org_id', '=', orgId)
+          .where('status', '=', 'active')
+          .where((eb) => eb.or([eb('paused_until', 'is', null), eb('paused_until', '<=', now)]))
+          .executeTakeFirst(),
+      );
       if (sub?.stripe_subscription_id == null) continue;
       try {
         const ref = await provider.grantFreeMonth({ subscriptionId: sub.stripe_subscription_id, reference: `parrainage-${referral.id}-${side.org === 'referrer_org_id' ? 'parrain' : 'filleul'}` });

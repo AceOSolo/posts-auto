@@ -30,8 +30,10 @@ export function videoRefusal(code: string): string {
 }
 
 /** Le post a-t-il une vidéo ou un sondage ? Ces formats excluent photos et visuels. */
-export async function exclusiveFormatOf(trx: Tx, postId: string): Promise<'video' | 'sondage' | null> {
-  const post = await trx.selectFrom('posts').select('poll').where('id', '=', postId).executeTakeFirst();
+export async function exclusiveFormatOf(trx: Tx, postId: string): Promise<'video' | 'sondage' | 'relais' | null> {
+  const post = await trx.selectFrom('posts').select(['poll', 'reshare_of_post_id']).where('id', '=', postId).executeTakeFirst();
+  // Un relais repartage le post de la page : LinkedIn n'y accepte ni média ni sondage.
+  if (post?.reshare_of_post_id != null) return 'relais';
   if (post?.poll !== null && post?.poll !== undefined) return 'sondage';
   const video = await trx
     .selectFrom('post_media as pm')
@@ -49,6 +51,8 @@ async function clearMedia(trx: Tx, postId: string): Promise<void> {
   await trx.deleteFrom('visual_tasks').where('post_id', '=', postId).execute();
 }
 
+export const RELAY_REFUSAL = 'Ce post relaie celui de la page : il part sans photo, visuel, vidéo ni sondage.';
+
 /** Ajoute la vidéo du client au post ; elle remplace les images. Rend sa durée en secondes. */
 export async function addPostVideo(
   db: Database,
@@ -63,7 +67,9 @@ export async function addPostVideo(
   if (!check.ok) throw new RefusedError(check.code, videoRefusal(check.code));
   return asUser(db, userId, async (trx) => {
     const { post } = await editablePost(trx, userId, postId, now, 'Vidéo ajoutée par une personne non déléguée : nouvelle validation nécessaire', shown.contentStamp);
-    if ((await exclusiveFormatOf(trx, post.id)) === 'sondage') throw new RefusedError('video_sur_sondage', 'Ce post est un sondage : retirez-le pour ajouter une vidéo.');
+    const format = await exclusiveFormatOf(trx, post.id);
+    if (format === 'relais') throw new RefusedError('format_sur_relais', RELAY_REFUSAL);
+    if (format === 'sondage') throw new RefusedError('video_sur_sondage', 'Ce post est un sondage : retirez-le pour ajouter une vidéo.');
     const assetId = randomUUID();
     const storageKey = `${post.workspace_id}/posts/${post.id}/${assetId}.mp4`;
     await media.write(storageKey, video.bytes);
@@ -102,7 +108,9 @@ export async function setPostPoll(
   await asUser(db, userId, async (trx) => {
     const { post } = await editablePost(trx, userId, postId, now, 'Sondage modifié par une personne non déléguée : nouvelle validation nécessaire', shown.contentStamp);
     if (poll !== null) {
-      if ((await exclusiveFormatOf(trx, post.id)) === 'video') throw new RefusedError('sondage_sur_video', 'Ce post a une vidéo : retirez-la pour en faire un sondage.');
+      const format = await exclusiveFormatOf(trx, post.id);
+      if (format === 'relais') throw new RefusedError('format_sur_relais', RELAY_REFUSAL);
+      if (format === 'video') throw new RefusedError('sondage_sur_video', 'Ce post a une vidéo : retirez-la pour en faire un sondage.');
       await clearMedia(trx, post.id);
     }
     await trx

@@ -16,7 +16,7 @@ import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
 import type { MediaWriter } from '../exchange/exchange.ts';
 import { type ImageMime, checkImage } from '../media/image-check.ts';
 import { assertContentUnchanged } from './content-stamp.ts';
-import { exclusiveFormatOf } from './post-formats.ts';
+import { RELAY_REFUSAL, exclusiveFormatOf } from './post-formats.ts';
 import { recoverSlot } from './slot-recovery.ts';
 
 export const MAX_PHOTOS_PER_POST = 9;
@@ -173,6 +173,7 @@ export async function addPostPhotos(db: Database, media: MediaWriter, userId: st
     if (carousel !== undefined) throw new RefusedError('photo_sur_carrousel', 'Ce post est un carrousel PDF : retirez-le pour ajouter des photos.');
     // M4 : une vidéo ou un sondage ne s'accompagne pas de photos.
     const format = await exclusiveFormatOf(trx, post.id);
+    if (format === 'relais') throw new RefusedError('format_sur_relais', RELAY_REFUSAL);
     if (format !== null) throw new RefusedError('photo_sur_format', format === 'video' ? 'Ce post a une vidéo : retirez-la pour ajouter des photos.' : 'Ce post est un sondage : retirez-le pour ajouter des photos.');
     if (existing.length + checked.length > MAX_PHOTOS_PER_POST) {
       throw new RefusedError('too_many_images', `Au plus ${MAX_PHOTOS_PER_POST} photos par post.`);

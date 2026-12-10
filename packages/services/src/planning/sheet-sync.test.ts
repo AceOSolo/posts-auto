@@ -67,16 +67,21 @@ describe('synchronisation avec la feuille Google Sheets (PLA-06)', () => {
     await asSystem(db, (trx) => trx.deleteFrom('planning_cells').where('workspace_id', '=', workspaceId).where('content', '=', 'Sujet B').execute());
     expect(await runSheetSyncs(db, hours(2), fetchSheet)).toEqual({ read: 1, created: 0, failed: 0 });
     expect(await contents()).toEqual(['2026-12-21 Sujet C']);
+
+    // En-têtes de colonne retouchés : les cases restent les mêmes, rien n'est recréé.
+    sheet = sheet.replace('Ligne,S49,S50,S51,S52', 'Ligne,S49,S50,S51 (Noël),S52');
+    expect(await runSheetSyncs(db, hours(3), fetchSheet)).toEqual({ read: 1, created: 0, failed: 0 });
+    expect(await contents()).toEqual(['2026-12-21 Sujet C']);
   });
 
   it('une feuille devenue privée est signalée, puis reprise quand elle se lit de nouveau', async () => {
     const privee = async () => {
       throw new RefusedError('feuille_privee', 'privée');
     };
-    expect(await runSheetSyncs(db, hours(3), privee)).toEqual({ read: 0, created: 0, failed: 1 });
+    expect(await runSheetSyncs(db, hours(5), privee)).toEqual({ read: 0, created: 0, failed: 1 });
     expect((await sheetSyncStatus(db, owner, workspaceId))?.lastError).toBe('feuille_privee');
     sheet = `${sheet}\nJean-Pierre,,,,`;
-    expect((await runSheetSyncs(db, hours(4), fetchSheet)).failed).toBe(0);
+    expect((await runSheetSyncs(db, hours(6), fetchSheet)).failed).toBe(0);
     expect((await sheetSyncStatus(db, owner, workspaceId))?.lastError).toBeNull();
   });
 

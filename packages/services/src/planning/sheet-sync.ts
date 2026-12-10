@@ -3,7 +3,7 @@
  * feuille → Rostra. La feuille reste partagée par lien, en lecture : aucune connexion Google.
  *
  * - On l'active à l'import d'une feuille (PLA-05), avec la correspondance des lignes choisie.
- * - Toutes les heures, les cases apparues depuis (« ligne | semaine ») arrivent dans le planning,
+ * - Toutes les heures, les cases apparues depuis (repérées par ligne et semaine) arrivent dans le planning,
  *   pour la semaine en cours et les suivantes. Une case déjà vue n'est jamais reprise : un sujet
  *   modifié ou supprimé dans Rostra n'est pas recréé, Rostra reste la référence après l'import.
  * - Une ligne nouvelle de la feuille n'est pas devinée : elle est signalée, à relier par un import.
@@ -13,6 +13,7 @@
  */
 import { type PlannedEntry, type RowTarget, pamEntries, parseCsv, readPamLayout } from '@posts-auto/core';
 import { type Database, asSystem, asUser } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { canManageContent, workspaceRole } from '../access.ts';
 import { audit } from '../audit.ts';
 import { ForbiddenError, NotFoundError, RefusedError } from '../errors.ts';
@@ -39,7 +40,8 @@ async function requireEditor(db: Database, userId: string, workspaceId: string):
   });
 }
 
-const refsOf = (entries: readonly PlannedEntry[]) => [...new Set(entries.map((e) => e.sourceRef))];
+/** Repère d'une case : ligne et semaine, pas l'en-tête de colonne, qu'on peut retoucher sans rien changer. */
+const refsOf = (entries: readonly PlannedEntry[]) => [...new Set(entries.map((e) => `${e.sheetRow} | ${e.weekStart}`.slice(0, 300)))];
 
 /**
  * Active (ou remplace) la synchronisation, juste après l'import de la feuille : toutes les cases
@@ -101,6 +103,8 @@ export async function runSheetSyncs(db: Database, now: Date, fetchCsv: (url: str
       .selectFrom('planning_sheet_syncs')
       .selectAll()
       .where((eb) => eb.or([eb('last_synced_at', 'is', null), eb('last_synced_at', '<=', new Date(now.getTime() - SHEET_SYNC_INTERVAL_MS))]))
+      // La plus en retard d'abord : une feuille qui échoue ne bloque pas les suivantes.
+      .orderBy(sql`last_synced_at nulls first`)
       .execute(),
   );
   let read = 0;
@@ -131,7 +135,7 @@ export async function runSheetSyncs(db: Database, now: Date, fetchCsv: (url: str
     const targets = new Map(Object.entries(stored));
     const unmapped = layout.rows.map((r) => r.label).filter((label) => !Object.hasOwn(stored, label));
     const seen = new Set(sync.seen_refs);
-    const fresh = pamEntries(layout, targets).filter((e) => !seen.has(e.sourceRef));
+    const fresh = pamEntries(layout, targets).filter((e) => !seen.has(refsOf([e])[0] as string));
     // Une case d'une semaine passée ne serait jamais rédigée : elle est seulement notée comme vue.
     const currentWeek = await asSystem(db, (trx) => currentWeekOf(trx, sync.workspace_id, now));
     const upcoming = fresh.filter((e) => e.weekStart >= currentWeek);
@@ -140,11 +144,9 @@ export async function runSheetSyncs(db: Database, now: Date, fetchCsv: (url: str
       try {
         added = (await importPlanning(db, sync.created_by, sync.workspace_id, upcoming, now)).created;
       } catch (error) {
-        if (error instanceof ForbiddenError || error instanceof NotFoundError) {
-          await fail('droits');
-          continue;
-        }
-        throw error;
+        // Une erreur sur un espace n'arrête pas la synchronisation des autres.
+        await fail(error instanceof ForbiddenError || error instanceof NotFoundError ? 'droits' : error instanceof RefusedError ? error.code : 'erreur');
+        continue;
       }
     }
     read += 1;

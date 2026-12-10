@@ -456,7 +456,13 @@ export function notificationMail(kind: string, payload: Record<string, unknown>,
         ctx,
         `À publier maintenant sur ${account}`,
         [
-          `C’est l’heure prévue pour ce post validé. Copiez le texte ci-dessous et publiez-le sur ${account}${images > 0 ? `, avec ${plural(images, 'image')} jointe${images > 1 ? 's' : ''} à cet e-mail` : ''}.`,
+          ...(payload['reshare'] === true
+            ? [
+                `C’est l’heure prévue pour ce relais validé. Depuis ${account}, ouvrez le post de la page${str(payload['reshareUrl']) === '' ? '' : ` (${str(payload['reshareUrl'])})`}, choisissez « Republier » puis « Republier avec votre avis », et collez le texte ci-dessous.`,
+              ]
+            : [
+                `C’est l’heure prévue pour ce post validé. Copiez le texte ci-dessous et publiez-le sur ${account}${images > 0 ? `, avec ${plural(images, 'image')} jointe${images > 1 ? 's' : ''} à cet e-mail` : ''}.`,
+              ]),
           ...(payload['resend'] === true ? ['Cet e-mail remplace un envoi précédent qui n’a peut-être pas été reçu. Publiez ce post une seule fois.'] : []),
           ...(payload['soleRecipient'] === true ? ['Vous êtes la seule personne chargée de le publier : le reste de l’équipe en est informé.'] : []),
           '———',

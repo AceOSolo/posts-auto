@@ -91,6 +91,8 @@ export interface PlannedEntry {
   readonly content: string;
   /** Origine dans le fichier : « libellé de ligne | en-tête de colonne ». */
   readonly sourceRef: string;
+  /** Libellé de la ligne tel qu'écrit dans le fichier (PLA-06 : repère stable avec la semaine). */
+  readonly sheetRow: string;
 }
 
 /** Sujets à créer d'après le choix fait pour chaque ligne (une ligne par sujet, PLA-02). */
@@ -109,6 +111,7 @@ export function pamEntries(layout: PamLayout, targets: ReadonlyMap<string, RowTa
           weekStart: week.weekStart,
           content: content.slice(0, 500),
           sourceRef: `${row.label} | ${week.header}`.slice(0, 300),
+          sheetRow: row.label,
         });
       }
     });

@@ -101,3 +101,16 @@ describe('sondage (M4)', () => {
     expect(detail.poll?.duration).toBe('SEVEN_DAYS');
   });
 });
+
+describe('relais du post de la page (M10)', () => {
+  it('ne prend ni photo, ni visuel, ni vidéo, ni sondage : LinkedIn les refuserait à la publication', async () => {
+    const pagePost = await newPost();
+    const relay = await newPost();
+    await asSystem(db, (trx) => trx.updateTable('posts').set({ reshare_of_post_id: pagePost }).where('id', '=', relay).execute());
+    await expect(addPostPhotos(db, media, holder, relay, [gif('R')], NOW)).rejects.toMatchObject({ code: 'format_sur_relais' });
+    await expect(requestVisualRedo(db, holder, relay, { photoMode: 'none' }, NOW)).rejects.toMatchObject({ code: 'format_sur_relais' });
+    await expect(addPostVideo(db, media, holder, relay, { bytes: fakeMp4(10) }, NOW)).rejects.toMatchObject({ code: 'format_sur_relais' });
+    await expect(setPostPoll(db, holder, relay, poll, NOW)).rejects.toMatchObject({ code: 'format_sur_relais' });
+    expect(await mediaOf(relay)).toEqual([]);
+  });
+});

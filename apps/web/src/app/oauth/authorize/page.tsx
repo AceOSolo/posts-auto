@@ -3,11 +3,10 @@
  * choisit l'espace, puis autorise ou refuse. L'assistant agit ensuite avec ses droits, sans
  * jamais pouvoir valider ni publier un post.
  */
-import { AuthorizationPageError, AuthorizationRedirectError, type AuthorizationRequest, checkAuthorizationRequest, listMyWorkspaces, myIdentity, redirectWith } from '@posts-auto/services';
+import { AuthorizationPageError, AuthorizationRedirectError, type AuthorizationRequest, checkAuthorizationRequest, listMyWorkspaces, myIdentity } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { redirect } from 'next/navigation';
-import { appUrl, database } from '../../../server/context.ts';
+import { database } from '../../../server/context.ts';
 import { currentSession, requireUserId } from '../../../server/session.ts';
 import { AuthShell } from '../../connexion/auth-shell.tsx';
 import styles from '../../connexion/connexion.module.css';
@@ -36,7 +35,9 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
     request = await checkAuthorizationRequest(database(), params);
   } catch (error) {
     if (error instanceof AuthorizationPageError) return <Refusal message={error.message} />;
-    if (error instanceof AuthorizationRedirectError) redirect(redirectWith(error.request, { error: error.error, error_description: error.message }, appUrl()));
+    // Jamais de renvoi automatique avant connexion : l'enregistrement des assistants est ouvert à
+    // tous, une adresse de retour enregistrée ferait de Rostra un relais vers n'importe quel site.
+    if (error instanceof AuthorizationRedirectError) return <Refusal message={`La demande de l’assistant est incomplète (${error.message}). Relancez la connexion depuis l’assistant.`} />;
     throw error;
   }
 

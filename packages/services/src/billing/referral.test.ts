@@ -62,9 +62,12 @@ describe('parrainage (M15)', () => {
   it('qualifié au premier paiement, puis crédité depuis le back-office', async () => {
     const referred = (await asSystem(db, (trx) => trx.selectFrom('referrals as r').innerJoin('organizations as o', 'o.id', 'r.referred_org_id').select(['r.id', 'r.referred_org_id']).where('o.name', '=', 'Org marie@filleul.fr').executeTakeFirstOrThrow()));
     expect(await qualifyReferrals(db, NOW)).toBe(0);
+    // Abonnement jamais réglé (« incomplete_expired » arrive résilié) : pas de qualification.
     await asSystem(db, (trx) =>
-      trx.insertInto('subscriptions').values({ org_id: referred.referred_org_id, plan_key: 'essentiel', status: 'active', current_period_start: NOW, current_period_end: new Date(NOW.getTime() + 30 * 86_400_000) }).execute(),
+      trx.insertInto('subscriptions').values({ org_id: referred.referred_org_id, plan_key: 'essentiel', status: 'canceled', current_period_start: NOW, current_period_end: new Date(NOW.getTime() + 30 * 86_400_000) }).execute(),
     );
+    expect(await qualifyReferrals(db, NOW)).toBe(0);
+    await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ status: 'active', first_paid_at: NOW }).where('org_id', '=', referred.referred_org_id).execute());
     expect(await qualifyReferrals(db, NOW)).toBe(1);
     expect(await referralOverview(db, owner, workspaceId)).toMatchObject({ qualified: 1 });
     const pending = await referralsToCredit(db, admin);
@@ -81,7 +84,7 @@ describe('parrainage (M15)', () => {
       asSystem(db, (trx) =>
         trx
           .insertInto('subscriptions')
-          .values({ org_id: orgId, plan_key: 'essentiel', status: 'active', stripe_subscription_id: id, current_period_start: NOW, current_period_end: new Date(NOW.getTime() + 30 * 86_400_000) })
+          .values({ org_id: orgId, plan_key: 'essentiel', status: 'active', stripe_subscription_id: id, first_paid_at: NOW, current_period_start: NOW, current_period_end: new Date(NOW.getTime() + 30 * 86_400_000) })
           .onConflict((oc) => oc.column('org_id').doUpdateSet({ stripe_subscription_id: id, status: 'active' }))
           .execute(),
       );

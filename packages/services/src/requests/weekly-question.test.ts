@@ -52,6 +52,12 @@ describe('question de la semaine (M3)', () => {
     const targets = await asSystem(db, (trx) => trx.selectFrom('idea_accounts').select('account_id').where('idea_id', '=', ideaId).execute());
     expect(targets).toEqual([{ account_id: accountId }]);
     expect((await openWeeklyQuestions(db, holder, NOW)).map((q) => q.accountName)).toEqual(['Jean bis']);
+
+    // Une deuxième réponse (par e-mail, par exemple) complète la même idée.
+    expect(await answerWeeklyQuestion(db, holder, accountId, 'Et un autre client voulait savoir qui paie la formation.', NOW)).toBe(ideaId);
+    const again = await asSystem(db, (trx) => trx.selectFrom('ideas').select('details').where('id', '=', ideaId).executeTakeFirstOrThrow());
+    expect(again.details).toContain('recyclage SST');
+    expect(again.details).toContain('Complément : Et un autre client');
   });
 
   it('« pas cette semaine » écarte la question jusqu’au lundi suivant', async () => {

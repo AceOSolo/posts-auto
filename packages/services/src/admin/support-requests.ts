@@ -9,6 +9,7 @@
  *   blanche (M12), c'est l'agence qui répond à ses clients.
  */
 import { type Database, asSystem, asUser } from '@posts-auto/db';
+import { sql } from 'kysely';
 import { workspaceRole } from '../access.ts';
 import { cleanText } from '../audit.ts';
 import { NotFoundError, RefusedError } from '../errors.ts';
@@ -63,6 +64,8 @@ export async function sendSupportRequest(
   if (role === null) throw new NotFoundError('Espace');
 
   return asSystem(db, async (trx) => {
+    // Deux envois simultanés ne passent pas tous les deux sous la limite.
+    await sql`select pg_advisory_xact_lock(hashtext(${`support:${userId}`}))`.execute(trx);
     const recent = await trx
       .selectFrom('support_requests')
       .select((eb) => eb.fn.countAll<string>().as('n'))

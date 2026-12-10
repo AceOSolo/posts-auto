@@ -392,7 +392,7 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
           .executeTakeFirst();
         const current = await trx
           .selectFrom('subscriptions')
-          .select(['plan_key', 'past_due_since', 'stripe_subscription_id', 'status', 'current_period_start', 'quantity', 'paid_quantity', 'last_event_at'])
+          .select(['plan_key', 'past_due_since', 'stripe_subscription_id', 'status', 'current_period_start', 'quantity', 'paid_quantity', 'last_event_at', 'first_paid_at'])
           .where('org_id', '=', org.id)
           .executeTakeFirst();
         if (event.status === 'incomplete') await trx.updateTable('organizations').set({ payment_pending_until: paymentPendingUntil(now) }).where('id', '=', org.id).execute();
@@ -429,6 +429,10 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
           last_event_at: event.occurredAt ?? now,
           updated_at: now,
           ...(event.status === 'active' && { reminders_sent: [] as string[] }),
+          // Un abonnement actif chez Stripe a réglé sa première facture (pas d'essai côté Stripe).
+          ...(event.status === 'active' && { first_paid_at: current?.first_paid_at ?? now }),
+          // La pause appartient à l'abonnement qui l'a reçue : un nouvel abonnement ou une résiliation l'efface.
+          ...((event.status === 'canceled' || current?.stripe_subscription_id !== event.subscriptionId) && { paused_until: null, paused_at: null }),
         };
         await trx.insertInto('subscriptions').values({ org_id: org.id, ...values }).onConflict((oc) => oc.column('org_id').doUpdateSet(values)).execute();
         const unpaidCancel = event.status === 'canceled' && values.past_due_since !== null;
@@ -467,7 +471,7 @@ export async function applyBillingEvent(db: Database, event: BillingEvent, now: 
         }
         const paid = await trx
           .updateTable('subscriptions')
-          .set({ status: 'active', past_due_since: null, reminders_sent: [], updated_at: now })
+          .set((eb) => ({ status: 'active', past_due_since: null, reminders_sent: [], first_paid_at: eb.fn.coalesce('first_paid_at', eb.val(now)), updated_at: now }))
           .where('stripe_subscription_id', '=', event.subscriptionId)
           .where('status', 'in', ['past_due', 'unpaid', 'incomplete', 'active'])
           .returning(['org_id', 'cancel_at_period_end', 'current_period_end'])
@@ -687,7 +691,7 @@ export async function pauseSubscription(db: Database, provider: BillingProvider,
   if (provider.pauseSubscription === undefined) throw new RefusedError('paiement-indisponible', 'La pause n’est pas disponible pour le moment.');
   const until = addMonths(now, months);
   await provider.pauseSubscription({ subscriptionId: sub.stripe_subscription_id, resumesAt: until });
-  await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ paused_until: until, updated_at: now }).where('org_id', '=', orgId).execute());
+  await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ paused_until: until, paused_at: now, updated_at: now }).where('org_id', '=', orgId).execute());
   await asUser(db, userId, (trx) => audit(trx, { workspaceId, actorUserId: userId, action: 'abonnement.pause', entity: 'organization', entityId: orgId, details: { months, until: until.toISOString() }, at: now }));
   return until;
 }
@@ -695,9 +699,12 @@ export async function pauseSubscription(db: Database, provider: BillingProvider,
 /** Reprise avant la date prévue. */
 export async function resumeSubscription(db: Database, provider: BillingProvider, userId: string, workspaceId: string, now: Date): Promise<void> {
   const orgId = await requireOwner(db, userId, workspaceId);
-  const sub = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select(['stripe_subscription_id', 'paused_until']).where('org_id', '=', orgId).executeTakeFirst());
+  const sub = await asSystem(db, (trx) => trx.selectFrom('subscriptions').select(['stripe_subscription_id', 'paused_until', 'paused_at', 'current_period_start']).where('org_id', '=', orgId).executeTakeFirst());
   if (sub === undefined || sub.paused_until === null || sub.paused_until <= now) throw new RefusedError('pas_en_pause', 'L’abonnement n’est pas en pause.');
-  if (sub.stripe_subscription_id !== null && provider.pauseSubscription !== undefined) await provider.pauseSubscription({ subscriptionId: sub.stripe_subscription_id, resumesAt: null });
-  await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ paused_until: null, updated_at: now }).where('org_id', '=', orgId).execute());
+  // Un renouvellement tombé pendant la pause a vu sa facture annulée : sans nouvelle période
+  // facturée maintenant, le reste de cette période serait offert (pause puis reprise le lendemain).
+  const restartBilling = sub.paused_at !== null && sub.current_period_start.getTime() > sub.paused_at.getTime();
+  if (sub.stripe_subscription_id !== null && provider.pauseSubscription !== undefined) await provider.pauseSubscription({ subscriptionId: sub.stripe_subscription_id, resumesAt: null, restartBilling });
+  await asSystem(db, (trx) => trx.updateTable('subscriptions').set({ paused_until: null, paused_at: null, updated_at: now }).where('org_id', '=', orgId).execute());
   await asUser(db, userId, (trx) => audit(trx, { workspaceId, actorUserId: userId, action: 'abonnement.reprise', entity: 'organization', entityId: orgId, details: {}, at: now }));
 }

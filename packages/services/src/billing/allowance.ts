@@ -206,7 +206,7 @@ export function workspaceMayUseAi(column: string, now: Date) {
       and ao.status in ('active', 'past_due')
       and not exists (select 1 from org_suspensions os where os.org_id = ao.id and os.lifted_at is null)
       and (
-        (asub.status in ('active', 'past_due') and (asub.past_due_since is null or asub.past_due_since > ${limit}))
+        (asub.status in ('active', 'past_due') and (asub.past_due_since is null or asub.past_due_since > ${limit}) and (asub.paused_until is null or asub.paused_until <= ${now}))
         or ((asub.org_id is null or asub.status = 'incomplete') and (ao.trial_ends_at is null or ao.trial_ends_at > ${now}))
       )
   )`;

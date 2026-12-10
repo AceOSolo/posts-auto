@@ -51,6 +51,7 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   sondage_duree: { tone: 'error', text: 'Choisissez la durée du sondage.' },
   sondage_impossible: { tone: 'error', text: 'L’IA n’a pas trouvé de sondage qui tienne dans les limites de LinkedIn : écrivez-le vous-même.' },
   photo_sur_format: { tone: 'error', text: 'Ce post est une vidéo ou un sondage : il ne prend pas de photos.' },
+  format_sur_relais: { tone: 'error', text: 'Ce post relaie celui de la page : il part sans photo, visuel, vidéo ni sondage.' },
   visuel_sur_format: { tone: 'error', text: 'Ce post est une vidéo ou un sondage : il part sans visuel.' },
   'relais-propose': { tone: 'success', text: 'Proposé en relais : chaque collègue reçoit un court commentaire dans sa voix, à valider avant le repartage.' },
   relais_deja_propose: { tone: 'error', text: 'Ce post a déjà été proposé en relais.' },

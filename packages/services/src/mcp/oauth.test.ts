@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { type Database, asSystem } from '@posts-auto/db';
 import { addMember, closeTestDatabase, createOrganization, createUser, openTestDatabase } from '@posts-auto/db/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { revokeAllSessions } from '../auth/auth.ts';
 import {
   AuthorizationPageError,
   AuthorizationRedirectError,
@@ -213,5 +214,16 @@ describe('assistants connectés (Mon compte)', () => {
     }));
     expect(left.idle).toBeUndefined();
     expect(left.codes).toEqual([]);
+  });
+});
+
+describe('déconnecter tous les appareils', () => {
+  it('coupe aussi les assistants connectés', async () => {
+    const client = await newClient();
+    const tokens = await tokensFor(client.client_id);
+    expect(await authenticateAccessToken(db, tokens.access_token, later(1))).not.toBeNull();
+    await revokeAllSessions(db, user, later(2));
+    expect(await authenticateAccessToken(db, tokens.access_token, later(3))).toBeNull();
+    await expect(refreshGrant(db, { clientId: client.client_id, clientSecret: undefined }, tokens.refresh_token, later(3))).rejects.toMatchObject({ error: 'invalid_grant' });
   });
 });

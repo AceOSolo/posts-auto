@@ -158,3 +158,12 @@ describe('publication manuelle d’une vidéo ou d’un sondage (M4)', () => {
     expect(mail?.text).toContain('Réponse 2 : Ranger');
   });
 });
+
+describe('publication manuelle d’un relais (M10)', () => {
+  it('demande de repartager le post de la page, pas de publier un post à part', () => {
+    const mail = notificationMail('publication_manuelle', { postId: 'p1', accountName: 'Jean', body: 'Fier de cette équipe.', images: 0, reshare: true, reshareUrl: 'https://www.linkedin.com/feed/update/urn:li:share:1/' }, ctx);
+    expect(mail?.text).toContain('Republier avec votre avis');
+    expect(mail?.text).toContain('https://www.linkedin.com/feed/update/urn:li:share:1/');
+    expect(mail?.text).not.toContain('Copiez le texte ci-dessous et publiez-le');
+  });
+});

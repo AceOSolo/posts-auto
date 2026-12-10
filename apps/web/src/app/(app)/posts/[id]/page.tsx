@@ -172,9 +172,9 @@ export default async function PostPage({
           : 'Visuel texte préparé à partir d’un modèle de l’espace.';
 
   // « Plus d'options » s'ouvre seul quand une de ses parties demande de l'attention ou vient de servir.
-  // M4 : une vidéo ou un sondage part seul, sans photo ni visuel.
+  // M4 : une vidéo ou un sondage part seul, sans photo ni visuel. M10 : un relais aussi.
   const video = post.media.find((item) => item.isVideo);
-  const exclusive = video !== undefined || post.poll !== null;
+  const exclusive = video !== undefined || post.poll !== null || post.reshareOf !== null;
   const showVisual = !exclusive && (visual !== null || task !== null || post.actions.canRedoVisual);
   // L'image à revoir : celui qui décide le voit au-dessus de sa décision, les autres dans « Visuel ».
   const visualReview = post.status === 'a_valider' && can.has('validate') ? post.visualReview : null;

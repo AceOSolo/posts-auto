@@ -207,7 +207,10 @@ export interface InboundEmail {
   readonly subject: string;
   readonly text: string;
   readonly spamScore: number | null;
+  /** Authentification de l'expéditeur en échec : SPF « fail » ou « softfail », ou DMARC « fail ». */
   readonly spfFailed: boolean;
+  /** Réponse automatique (absence, accusé de réception, liste de diffusion) : jamais une idée. */
+  readonly autoReply: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -227,11 +230,30 @@ function spamScoreOf(item: Record<string, unknown>): number | null {
   return typeof score === 'number' && Number.isFinite(score) ? score : null;
 }
 
-function spfFailedIn(headers: unknown): boolean {
-  if (!isRecord(headers)) return false;
-  const value = headers['Received-SPF'];
+/** Première valeur d'un en-tête (Brevo donne une chaîne ou une liste), quelle que soit sa casse. */
+function headerOf(headers: unknown, name: string): string | null {
+  if (!isRecord(headers)) return null;
+  const key = Object.keys(headers).find((k) => k.toLowerCase() === name.toLowerCase());
+  const value = key === undefined ? undefined : headers[key];
   const first = Array.isArray(value) ? value[0] : value;
-  return typeof first === 'string' && /^\s*fail\b/i.test(first);
+  return typeof first === 'string' ? first : null;
+}
+
+function spfFailedIn(headers: unknown): boolean {
+  // Le SPF seul ne dit rien de l'adresse « From » : un DMARC en échec (alignement) écarte aussi.
+  if (/\bdmarc\s*=\s*fail\b/i.test(headerOf(headers, 'Authentication-Results') ?? '')) return true;
+  return /^\s*(soft)?fail\b/i.test(headerOf(headers, 'Received-SPF') ?? '');
+}
+
+const AUTO_SUBJECT = /^\s*(absence|absent|out of (the )?office|automatic reply|auto(matic)?[- ]?reply|autoreply|r[ée]ponse automatique|accus[ée] de r[ée]ception|delivery status notification|undeliverable|non remis)\b/i;
+
+export function isAutoReply(headers: unknown, subject: string): boolean {
+  const submitted = headerOf(headers, 'Auto-Submitted');
+  if (submitted !== null && submitted.trim().toLowerCase() !== 'no') return true;
+  if (headerOf(headers, 'X-Autoreply') !== null || headerOf(headers, 'X-Autorespond') !== null || headerOf(headers, 'X-Auto-Response-Suppress') !== null) return true;
+  if (/^\s*(bulk|junk|list|auto_reply)\b/i.test(headerOf(headers, 'Precedence') ?? '')) return true;
+  if (headerOf(headers, 'List-Id') !== null || headerOf(headers, 'List-Unsubscribe') !== null) return true;
+  return AUTO_SUBJECT.test(subject.replace(/^(\s*(re|fw|fwd|tr)\s*:\s*)+/i, ''));
 }
 
 export function parseBrevoInbound(payload: unknown): InboundEmail[] {
@@ -244,6 +266,7 @@ export function parseBrevoInbound(payload: unknown): InboundEmail[] {
     text: (asString(item['ExtractedMarkdownMessage']) || asString(item['RawTextBody'])).trim(),
     spamScore: spamScoreOf(item),
     spfFailed: spfFailedIn(item['Headers']),
+    autoReply: isAutoReply(item['Headers'], asString(item['Subject'])),
   }));
 }
 
@@ -340,6 +363,7 @@ export async function processInboundEmail(db: Database, media: MediaWriter, conf
   try {
     if (email.spamScore !== null && email.spamScore >= INBOUND_SPAM_THRESHOLD) return await finish({ kind: 'ignored', reason: 'indesirable' });
     if (email.spfFailed) return await finish({ kind: 'ignored', reason: 'spf' });
+    if (email.autoReply) return await finish({ kind: 'ignored', reason: 'reponse_automatique' });
     if (reserved.recent >= INBOUND_DAILY_LIMIT) return await finish({ kind: 'ignored', reason: 'limite' });
 
     const sender = normalizeEmail(email.from ?? '');
