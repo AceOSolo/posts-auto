@@ -58,7 +58,11 @@ export default function PostTesterPage() {
         </div>
       </section>
 
-      <FinalCta title="Des posts qui sonnent comme vous, chaque semaine" text="Rostra apprend la voix de chacun à partir de ses anciens posts, rédige, fait valider en un geste et publie au bon moment." />
+      <FinalCta
+        title="Des posts qui sonnent comme vous, chaque semaine"
+        text="Rostra apprend la voix de chacun à partir de ses anciens posts, rédige, fait valider en un geste et publie au bon moment."
+        signupHref="/inscription?depuis=testeur"
+      />
     </main>
   );
 }

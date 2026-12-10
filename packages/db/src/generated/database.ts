@@ -517,6 +517,7 @@ export interface Organizations {
   name: string;
   payment_pending_until: Timestamp | null;
   referral_code: string | null;
+  signup_source: string | null;
   status: Generated<string>;
   stripe_customer_id: string | null;
   stripe_email_pending: string | null;
@@ -861,10 +862,12 @@ export interface SignupRequests {
   org_name: string;
   referral_code: string | null;
   requested_ip: string | null;
+  source: string | null;
   terms_accepted_at: Timestamp | null;
   terms_version: string | null;
   token_hash: string;
   used_at: Timestamp | null;
+  website: string | null;
 }
 
 export interface SocialAccounts {

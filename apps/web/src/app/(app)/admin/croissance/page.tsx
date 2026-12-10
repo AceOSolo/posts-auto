@@ -1,4 +1,4 @@
-import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, npsSummary, referralsToCredit, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
+import { ACTIVATION_DAYS, CANCELLATION_REASON_LABELS, SIGNUP_ORIGIN_LABELS, npsSummary, referralsToCredit, ACTIVATION_POSTS, FUNNEL_LABELS, FUNNEL_STEPS, type FunnelStep, type Health, growthReport } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { requireAdmin } from '../../../../server/admin.ts';
@@ -105,6 +105,41 @@ export default async function GrowthPage({ searchParams }: { searchParams: Promi
             </table>
           </div>
         )}
+      </section>
+
+      <section aria-labelledby="origines">
+        <h2 id="origines">D’où viennent les inscrits</h2>
+        <p className="hint">Les liens « Essai gratuit » des outils gratuits portent leur origine, sans cookie ni traceur ; un filleul compte dans « Parrainage ».</p>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Inscrits par origine, tableau défilable horizontalement">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Origine</th>
+                <th scope="col">{FUNNEL_LABELS.inscrits}</th>
+                <th scope="col">{FUNNEL_LABELS.connecte}</th>
+                <th scope="col">Activés</th>
+                <th scope="col">{FUNNEL_LABELS.abonne}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {report.origins.map((row) => (
+                <tr key={row.origin}>
+                  <th scope="row">{SIGNUP_ORIGIN_LABELS[row.origin]}</th>
+                  <td>{row.signups}</td>
+                  <td>
+                    {row.connected} <span className="muted">({percent(row.connected, row.signups)})</span>
+                  </td>
+                  <td>
+                    {row.active} <span className="muted">({percent(row.active, row.signups)})</span>
+                  </td>
+                  <td>
+                    {row.subscribed} <span className="muted">({percent(row.subscribed, row.signups)})</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section aria-labelledby="avis-titre">

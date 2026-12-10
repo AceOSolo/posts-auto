@@ -19,6 +19,7 @@ import { workspaceDefaults } from '../admin/platform.ts';
 import { attachReferral, cleanReferralCode } from '../billing/referral.ts';
 import { once } from '../guards.ts';
 import { SIGNUP_TERMS_VERSION, recordTermsAcceptance } from '../rgpd/terms.ts';
+import { expressSample } from '../site/express-sample.ts';
 
 export const SIGNUP_LINK_TTL_MINUTES = 60;
 export const SIGNUPS_PER_IP_PER_HOUR = 10;
@@ -40,7 +41,21 @@ export interface SignupInput {
   readonly termsAccepted: boolean;
   /** M15 : code du lien de parrainage par lequel la personne est arrivée. */
   readonly referralCode?: string | null;
+  /** M16 : outil gratuit du site d'où vient la personne (« testeur » ou « exemple »). */
+  readonly source?: string | null;
+  /** M16 : post d'exemple rédigé par l'outil ; son site devient celui du premier espace. */
+  readonly expressSampleId?: string | null;
 }
+
+/** M16 : outils gratuits du site dont on mesure les inscriptions. */
+export const SIGNUP_SOURCES = ['exemple', 'testeur'] as const;
+export type SignupSource = (typeof SIGNUP_SOURCES)[number];
+
+export function cleanSignupSource(value: string | null | undefined): SignupSource | null {
+  return SIGNUP_SOURCES.find((source) => source === value) ?? null;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type SignupRequest =
   /** Même formulaire déjà reçu : l'e-mail est parti, rien à refaire. */
@@ -80,6 +95,10 @@ export async function requestSignup(db: Database, input: SignupInput, now: Date,
     return login.kind === 'send' ? { kind: 'login', email, token: login.token } : { kind: 'rate_limited' };
   }
 
+  // Le site vient de l'exemple enregistré par l'outil (déjà lu une fois), jamais de l'adresse de la page.
+  const sample = typeof input.expressSampleId === 'string' && UUID.test(input.expressSampleId) ? await expressSample(db, input.expressSampleId, now) : null;
+  const source = sample !== null ? 'exemple' : cleanSignupSource(input.source);
+
   return asSystem(db, async (trx) => {
     const since = addMinutes(now, -LOGIN_RATE_WINDOW_MINUTES);
     const byEmail = await trx.selectFrom('signup_requests').select((eb) => eb.fn.countAll<string>().as('n')).where('email', '=', email).where('created_at', '>', since).executeTakeFirstOrThrow();
@@ -97,7 +116,7 @@ export async function requestSignup(db: Database, input: SignupInput, now: Date,
     const expiresAt = addMinutes(now, SIGNUP_LINK_TTL_MINUTES);
     await trx
       .insertInto('signup_requests')
-      .values({ token_hash: hashToken(token), email, full_name: fullName, org_name: orgName, org_kind: input.orgKind as OrgKind, expires_at: expiresAt, requested_ip: ip ?? null, created_at: now, terms_version: SIGNUP_TERMS_VERSION, terms_accepted_at: now, referral_code: cleanReferralCode(input.referralCode) })
+      .values({ token_hash: hashToken(token), email, full_name: fullName, org_name: orgName, org_kind: input.orgKind as OrgKind, expires_at: expiresAt, requested_ip: ip ?? null, created_at: now, terms_version: SIGNUP_TERMS_VERSION, terms_accepted_at: now, referral_code: cleanReferralCode(input.referralCode), source, website: sample?.website ?? null })
       .execute();
     return { kind: 'confirm', email, fullName, token, expiresAt };
   });
@@ -145,7 +164,7 @@ export async function renewSignup(db: Database, token: string, now: Date, ip?: s
       .where('used_at', 'is', null)
       .where('expires_at', '<=', now)
       .where('expires_at', '>', addMinutes(now, -SIGNUP_RENEWAL_DAYS * 24 * 60))
-      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_version', 'terms_accepted_at', 'referral_code'])
+      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_version', 'terms_accepted_at', 'referral_code', 'source', 'website'])
       .executeTakeFirst(),
   );
   if (request === undefined) return { kind: 'invalid', field: 'email' };
@@ -153,7 +172,11 @@ export async function renewSignup(db: Database, token: string, now: Date, ip?: s
   // L'acceptation reste celle donnée par la personne : même version, même date.
   if (renewed.kind === 'confirm') {
     await asSystem(db, (trx) =>
-      trx.updateTable('signup_requests').set({ terms_version: request.terms_version, terms_accepted_at: request.terms_accepted_at }).where('token_hash', '=', hashToken(renewed.token)).execute(),
+      trx
+        .updateTable('signup_requests')
+        .set({ terms_version: request.terms_version, terms_accepted_at: request.terms_accepted_at, source: request.source, website: request.website })
+        .where('token_hash', '=', hashToken(renewed.token))
+        .execute(),
     );
   }
   // Limite atteinte : aucun e-mail n'est parti, l'ancien lien reste utilisable pour réessayer.
@@ -204,7 +227,7 @@ export async function confirmSignup(db: Database, token: string, now: Date, meta
       .where('token_hash', '=', hashToken(token))
       .where('used_at', 'is', null)
       .where('expires_at', '>', now)
-      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_accepted_at', 'requested_ip', 'referral_code'])
+      .returning(['email', 'full_name', 'org_name', 'org_kind', 'terms_accepted_at', 'requested_ip', 'referral_code', 'source', 'website'])
       .executeTakeFirst();
     if (request === undefined) return { ok: false };
 
@@ -218,14 +241,21 @@ export async function confirmSignup(db: Database, token: string, now: Date, meta
     const user = await trx.insertInto('users').values({ email: request.email, full_name: request.full_name, created_at: now }).returning('id').executeTakeFirstOrThrow();
     const org = await trx
       .insertInto('organizations')
-      .values({ name: request.org_name, kind: request.org_kind, trial_ends_at: addMinutes(now, TRIAL_DAYS * 24 * 60), created_at: now })
+      .values({ name: request.org_name, kind: request.org_kind, trial_ends_at: addMinutes(now, TRIAL_DAYS * 24 * 60), created_at: now, signup_source: request.source })
       .returning('id')
       .executeTakeFirstOrThrow();
     await trx.insertInto('org_members').values({ org_id: org.id, user_id: user.id, role: 'owner', created_at: now }).execute();
     // ONB-02 : le premier espace ; pour une agence, celui de son premier client, à renommer.
     const workspace = await trx
       .insertInto('workspaces')
-      .values({ org_id: org.id, name: request.org_kind === 'agence' ? 'Premier client' : request.org_name, created_at: now, ...(await workspaceDefaults(trx)) })
+      .values({
+        org_id: org.id,
+        name: request.org_kind === 'agence' ? 'Premier client' : request.org_name,
+        // M16 : le site lu par l'outil « Exemple de post » ; pour une agence, ce n'est pas celui du client.
+        website: request.org_kind === 'entreprise' ? request.website : null,
+        created_at: now,
+        ...(await workspaceDefaults(trx)),
+      })
       .returning('id')
       .executeTakeFirstOrThrow();
     await trx.insertInto('workspace_members').values({ workspace_id: workspace.id, user_id: user.id, role: 'admin', created_at: now }).execute();

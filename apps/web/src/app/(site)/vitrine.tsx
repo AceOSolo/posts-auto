@@ -98,11 +98,12 @@ export function PageIntro({ crumb, title, lead, children }: { crumb: string; tit
   );
 }
 
-export function TrialActions() {
+/** `signupHref` : lien d'inscription qui porte l'origine (M16, outils gratuits). */
+export function TrialActions({ signupHref = '/inscription' }: { signupHref?: string | undefined }) {
   return (
     <>
       <div className="actions">
-        <Link href="/inscription" className="button primary">
+        <Link href={signupHref} className="button primary">
           Essai gratuit 14 jours
         </Link>
         <Link href="/#demo" className="button">
@@ -228,14 +229,14 @@ export function FaqList({ items }: { items: readonly FaqItem[] }) {
   );
 }
 
-export function FinalCta({ title, text }: { title: string; text: string }) {
+export function FinalCta({ title, text, signupHref }: { title: string; text: string; signupHref?: string | undefined }) {
   return (
     <section className="bloc final" aria-labelledby="final-titre">
       <Tesselles nombre={18} />
       <div className="wrap">
         <h2 id="final-titre">{title}</h2>
         <p>{text}</p>
-        <TrialActions />
+        <TrialActions signupHref={signupHref} />
       </div>
     </section>
   );

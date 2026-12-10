@@ -71,7 +71,7 @@ export default async function ExpressSamplePage({ searchParams }: { searchParams
             <p className="hint">
               Rédigé à partir de {sample.website}.{sample.body.includes('[À COMPLÉTER') && ' Les passages [À COMPLÉTER] sont des informations absentes du site, que Rostra n’invente jamais.'}
             </p>
-            <TrialActions />
+            <TrialActions signupHref={`/inscription?depuis=exemple&exemple=${sample.id}`} />
           </div>
         </section>
       )}
@@ -83,7 +83,11 @@ export default async function ExpressSamplePage({ searchParams }: { searchParams
         </div>
       </section>
 
-      <FinalCta title="Des posts comme celui-ci, chaque semaine" text="Rostra rédige les posts de votre entreprise et de vos collaborateurs, les fait valider en un geste et les publie au bon moment." />
+      <FinalCta
+        title="Des posts comme celui-ci, chaque semaine"
+        text="Rostra rédige les posts de votre entreprise et de vos collaborateurs, les fait valider en un geste et les publie au bon moment."
+        signupHref={sample === null ? '/inscription?depuis=exemple' : `/inscription?depuis=exemple&exemple=${sample.id}`}
+      />
     </main>
   );
 }

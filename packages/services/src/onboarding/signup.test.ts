@@ -170,3 +170,55 @@ describe('inscription en libre-service (ONB-01, ONB-02, ONB-06)', () => {
     await expect(asUser(db, someone, (trx) => trx.selectFrom('signup_requests').select('email').execute())).rejects.toThrow(/permission denied/);
   });
 });
+
+describe('origine de l’inscription (M16)', () => {
+  const sampleRun = (website: string, company: string | null, createdAt = NOW) =>
+    asSystem(db, async (trx) =>
+      (await trx.insertInto('public_sample_runs').values({ ip_hash: 'h'.repeat(64), website, company, body: 'Un post d’exemple.', created_at: createdAt }).returning('id').executeTakeFirstOrThrow()).id,
+    );
+  const created = async (email: string, extra: Record<string, unknown>, kind = 'entreprise') => {
+    const request = await requestSignup(db, { ...input(email, { orgKind: kind }), ...extra }, NOW);
+    if (request.kind !== 'confirm') throw new Error(request.kind);
+    const outcome = await confirmSignup(db, request.token, later(1));
+    if (!outcome.ok) throw new Error('confirmation');
+    return asSystem(db, (trx) =>
+      trx
+        .selectFrom('workspaces as w')
+        .innerJoin('organizations as o', 'o.id', 'w.org_id')
+        .select(['o.signup_source', 'w.website'])
+        .where('w.id', '=', outcome.workspaceId)
+        .executeTakeFirstOrThrow(),
+    );
+  };
+
+  it('depuis l’outil « Exemple de post » : l’origine et le site lu par l’outil suivent jusqu’à l’espace', async () => {
+    const id = await sampleRun('https://atelier-sur.example/', 'Atelier Sûr');
+    expect(await created('exemple@origine.fr', { source: 'testeur', expressSampleId: id })).toEqual({ signup_source: 'exemple', website: 'https://atelier-sur.example/' });
+  });
+
+  it('depuis le testeur : l’origine seule ; une origine inconnue ou un exemple périmé ne comptent pas', async () => {
+    expect(await created('testeur@origine.fr', { source: 'testeur' })).toEqual({ signup_source: 'testeur', website: null });
+    expect(await created('inconnue@origine.fr', { source: 'publicite', expressSampleId: 'pas-un-identifiant' })).toEqual({ signup_source: null, website: null });
+    const old = await sampleRun('https://perime.example/', null, new Date(NOW.getTime() - 8 * 86_400_000));
+    expect(await created('perime@origine.fr', { expressSampleId: old })).toEqual({ signup_source: null, website: null });
+  });
+
+  it('une agence garde l’origine, mais pas le site : son premier espace est celui d’un client', async () => {
+    const id = await sampleRun('https://agence.example/', 'Agence');
+    expect(await created('agence@origine.fr', { expressSampleId: id }, 'agence')).toEqual({ signup_source: 'exemple', website: null });
+  });
+
+  it('un lien renouvelé garde l’origine et le site', async () => {
+    const id = await sampleRun('https://renouvele.example/', null);
+    const request = await requestSignup(db, { ...input('renouvele@origine.fr'), expressSampleId: id }, NOW);
+    if (request.kind !== 'confirm') throw new Error(request.kind);
+    const renewed = await renewSignup(db, request.token, later(61));
+    if (renewed.kind !== 'confirm') throw new Error(renewed.kind);
+    const outcome = await confirmSignup(db, renewed.token, later(62));
+    if (!outcome.ok) throw new Error('confirmation');
+    const row = await asSystem(db, (trx) =>
+      trx.selectFrom('workspaces as w').innerJoin('organizations as o', 'o.id', 'w.org_id').select(['o.signup_source', 'w.website']).where('w.id', '=', outcome.workspaceId).executeTakeFirstOrThrow(),
+    );
+    expect(row).toEqual({ signup_source: 'exemple', website: 'https://renouvele.example/' });
+  });
+});

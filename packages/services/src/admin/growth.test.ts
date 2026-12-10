@@ -45,6 +45,26 @@ describe('entonnoir et santé, sans base (M8)', () => {
     expect(report.medianHoursToFirstPost).toBe(36);
     expect(report.trialsEnded).toBe(2);
     expect(report.trialConversion).toBe(0.5);
+    // Sans origine connue, tout compte dans « autre ».
+    expect(report.origins.find((row) => row.origin === 'autre')).toEqual({ origin: 'autre', signups: 3, connected: 2, active: 1, subscribed: 1 });
+  });
+
+  it('inscrits par origine (M16), dans un ordre fixe, même à zéro', () => {
+    const report = summarizeGrowth(
+      [
+        base({ orgId: 'e1', origin: 'exemple', connectedAt: days(-19) }),
+        base({ orgId: 'e2', origin: 'exemple', subscribed: true }),
+        base({ orgId: 't', origin: 'testeur' }),
+        base({ orgId: 'p', origin: 'parrainage', publishedInWindow: 3 }),
+      ],
+      NOW,
+    );
+    expect(report.origins).toEqual([
+      { origin: 'exemple', signups: 2, connected: 1, active: 0, subscribed: 1 },
+      { origin: 'testeur', signups: 1, connected: 0, active: 0, subscribed: 0 },
+      { origin: 'parrainage', signups: 1, connected: 0, active: 1, subscribed: 0 },
+      { origin: 'autre', signups: 0, connected: 0, active: 0, subscribed: 0 },
+    ]);
   });
 
   it('santé : un impayé ou un compte muet sont à risque, une validation en retard est à surveiller', () => {
@@ -88,6 +108,19 @@ describe('jalons lus dans la base (M8)', () => {
     expect(report.medianHoursToFirstPost).toBe(24);
     expect(report.trialConversion).toBeNull();
     expect(report.health).toEqual([expect.objectContaining({ orgId: trialOrg, health: 'a_surveiller', reasons: expect.arrayContaining(['1 post à valider en retard']) })]);
+    expect(report.origins.find((row) => row.origin === 'autre')?.signups).toBe(1);
+  });
+
+  it('origine lue dans la base : outil gratuit, sinon parrainage, sinon « autre » (M16)', async () => {
+    const fromTool = await createOrganization(db, { name: 'Depuis l’outil' });
+    const referred = await createOrganization(db, { name: 'Filleul' });
+    await asSystem(db, async (trx) => {
+      await trx.updateTable('organizations').set({ created_at: days(-3), trial_ends_at: days(11), signup_source: 'testeur' }).where('id', '=', fromTool.orgId).execute();
+      await trx.updateTable('organizations').set({ created_at: days(-3), trial_ends_at: days(11) }).where('id', '=', referred.orgId).execute();
+      await trx.insertInto('referrals').values({ referrer_org_id: trialOrg, referred_org_id: referred.orgId }).execute();
+    });
+    const report = await growthReport(db, admin, NOW);
+    expect(Object.fromEntries(report.origins.map((row) => [row.origin, row.signups]))).toEqual({ exemple: 0, testeur: 1, parrainage: 1, autre: 1 });
   });
 
   it('réservé au back-office', async () => {

@@ -34,11 +34,32 @@ export const FUNNEL_LABELS: Readonly<Record<FunnelStep, string>> = {
   abonne: 'Abonnés',
 };
 
+/** M16 : d'où vient une organisation inscrite (lien d'un outil gratuit, parrainage, le reste). */
+export const SIGNUP_ORIGINS = ['exemple', 'testeur', 'parrainage', 'autre'] as const;
+export type SignupOrigin = (typeof SIGNUP_ORIGINS)[number];
+
+export const SIGNUP_ORIGIN_LABELS: Readonly<Record<SignupOrigin, string>> = {
+  exemple: 'Outil « Exemple de post LinkedIn »',
+  testeur: 'Outil « Testeur de post LinkedIn »',
+  parrainage: 'Parrainage',
+  autre: 'Site, démonstration ou accès direct',
+};
+
+export interface OriginRow {
+  readonly origin: SignupOrigin;
+  readonly signups: number;
+  readonly connected: number;
+  readonly active: number;
+  readonly subscribed: number;
+}
+
 /** Jalons d'une organisation, lus dans les données du service. */
 export interface OrgMilestones {
   readonly orgId: string;
   readonly name: string;
   readonly signedUpAt: Date;
+  /** M16 : origine de l'inscription ; absente, l'organisation compte dans « autre ». */
+  readonly origin?: SignupOrigin;
   readonly trialEndsAt: Date | null;
   readonly lineAt: Date | null;
   readonly connectedAt: Date | null;
@@ -80,6 +101,8 @@ export interface GrowthReport {
   readonly trialsEnded: number;
   readonly trialConversion: number | null;
   readonly health: readonly OrgHealth[];
+  /** M16 : inscrits par origine, avec leur suite (LinkedIn connecté, activés, abonnés). */
+  readonly origins: readonly OriginRow[];
   /** M13 : motifs donnés avant une résiliation, sur la même période. */
   readonly cancellations?: readonly { readonly reason: CancellationReason; readonly count: number; readonly comments: readonly string[] }[];
 }
@@ -152,6 +175,11 @@ export function summarizeGrowth(orgs: readonly OrgMilestones[], now: Date): Grow
     medianHoursToFirstPost: median(orgs.map(hoursToFirstPost).filter((h): h is number => h !== null)),
     trialsEnded: ended.length,
     trialConversion: ended.length === 0 ? null : ended.filter((o) => o.subscribed).length / ended.length,
+    origins: SIGNUP_ORIGINS.map((origin) => {
+      const members = orgs.filter((o) => (o.origin ?? 'autre') === origin);
+      const counts = countSteps(members);
+      return { origin, signups: counts.inscrits, connected: counts.connecte, active: counts.active, subscribed: counts.abonne };
+    }),
     health: orgs
       .map((o) => healthOf(o, now))
       .sort((a, b) => order[a.health] - order[b.health] || a.name.localeCompare(b.name, 'fr')),
@@ -170,6 +198,8 @@ export async function loadMilestones(db: Database, since: Date, now: Date): Prom
         'o.name',
         'o.created_at',
         'o.trial_ends_at',
+        'o.signup_source',
+        sql<boolean>`exists (select 1 from referrals r where r.referred_org_id = o.id)`.as('referred'),
         's.status as sub_status',
         sql<Date | null>`(select min(l.created_at) from editorial_lines l join workspaces w on w.id = l.workspace_id where w.org_id = o.id and l.created_by is not null)`.as('line_at'),
         sql<Date | null>`(select min(a.created_at) from social_accounts a join workspaces w on w.id = a.workspace_id where w.org_id = o.id)`.as('connected_at'),
@@ -195,6 +225,7 @@ export async function loadMilestones(db: Database, since: Date, now: Date): Prom
     orgId: r.id,
     name: r.name,
     signedUpAt: r.created_at,
+    origin: r.signup_source === 'exemple' || r.signup_source === 'testeur' ? r.signup_source : r.referred ? 'parrainage' : 'autre',
     trialEndsAt: r.trial_ends_at,
     lineAt: r.line_at,
     connectedAt: r.connected_at,
