@@ -9,6 +9,8 @@ import {
   createWorkspace,
   requestOrgClosure,
   requestWorkspaceDeletion,
+  BRAND_LOGO_MAX_BYTES,
+  setWhiteLabelBrand,
   setWhiteLabelName,
   syncBillingEmails,
   transferOwnership,
@@ -67,6 +69,22 @@ export async function whiteLabelAction(workspaceId: string, form: FormData): Pro
   await run(workspaceId, async (userId) => {
     await setWhiteLabelName(database(), userId, workspaceId, String(form.get('marque') ?? ''));
     return 'marque-blanche-enregistree';
+  });
+}
+
+/** M12 / ROL-03 : couleur et logo vus par les clients de l'agence. */
+export async function whiteLabelBrandAction(workspaceId: string, form: FormData): Promise<void> {
+  await run(workspaceId, async (userId, now) => {
+    const file = form.get('logo');
+    let logo: Uint8Array | null = null;
+    if (file instanceof File && file.size > 0) {
+      // Un fichier trop lourd est refusé sans être lu en entier.
+      if (file.size > BRAND_LOGO_MAX_BYTES) return 'logo_marque_trop_lourd';
+      logo = new Uint8Array(await file.arrayBuffer());
+    }
+    const color = form.get('sans-couleur') === 'oui' ? '' : String(form.get('couleur') ?? '');
+    await setWhiteLabelBrand(database(), userId, workspaceId, { color, logo, removeLogo: form.get('retirer-logo') === 'oui' }, now);
+    return 'marque-agence-enregistree';
   });
 }
 

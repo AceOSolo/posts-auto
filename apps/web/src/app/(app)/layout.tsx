@@ -1,15 +1,25 @@
-import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, myPendingErasures, ownedOrganizations, paymentAlerts, pendingOnboardings, publicationSuspensions, trialBanners } from '@posts-auto/services';
+import { TRIAL_MAX_ACCOUNTS, TRIAL_MAX_POSTS, activeAnnouncements, appBrandFor, countPostsToValidate, isPlatformAdmin, listMyWorkspaces, listNotifications, mfaStatus, myPendingErasures, ownedOrganizations, paymentAlerts, pendingOnboardings, publicationSuspensions, trialBanners } from '@posts-auto/services';
 import { cookies } from 'next/headers';
 import Link from 'next/link';
+import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import type { Reminder } from '../../components/app-nav-model.ts';
 import { AppNav } from '../../components/app-nav.tsx';
+import { BrandMark, brandClassName, brandStyle } from '../../components/brand-mark.tsx';
 import { Logo } from '../../components/logo.tsx';
 import { SessionDraftGuard } from '../../components/session-draft.tsx';
 import { database } from '../../server/context.ts';
 import { currentSession, requireUserId } from '../../server/session.ts';
 import { logout } from '../connexion/actions.ts';
 import { OnboardingReturnBar } from './demarrage/return-bar.tsx';
+import '../marque.css';
+
+/** M12 / ROL-03 : un contact de client d'agence voit le nom de l'agence dans l'onglet du navigateur. */
+export async function generateMetadata(): Promise<Metadata> {
+  const session = await currentSession();
+  const brand = session === null ? null : await appBrandFor(database(), session.userId);
+  return brand === null ? {} : { title: { template: `%s · ${brand.name}`, default: brand.name } };
+}
 
 /** Pages réservées aux personnes connectées. */
 export default async function AppLayout({ children }: { children: ReactNode }) {
@@ -30,6 +40,8 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const support = (await currentSession())?.supportAdminId ?? null;
   const rememberedWorkspace = (await cookies()).get('rostra_espace')?.value;
   const erasures = await myPendingErasures(database(), userId);
+  // M12 / ROL-03 : logo et couleur de l'agence pour les contacts de ses clients.
+  const agencyBrand = await appBrandFor(database(), userId);
   const longDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', year: 'numeric' });
   const plural = (count: number, word: string) => `${count} ${word}${count > 1 ? 's' : ''}`;
 
@@ -64,9 +76,10 @@ export default async function AppLayout({ children }: { children: ReactNode }) {
   const hasNotices = support !== null || maintenance.length > 0 || expiredTrials.length > 0 || suspensions.length > 0 || failedPayments.length > 0 || erasures.length > 0 || mfa.overdue;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${brandClassName(agencyBrand)}`.trim()} style={brandStyle(agencyBrand)}>
       <AppNav
-        brand={<Logo title="Rostra" />}
+        brand={agencyBrand === null ? <Logo title="Rostra" /> : <BrandMark brand={agencyBrand} />}
+        brandLabel={agencyBrand === null ? 'Rostra, accueil' : `${agencyBrand.name}, accueil`}
         workspaces={workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name, role: workspace.role, agency: workspace.orgKind === 'agence', setupPending: setupPending.has(workspace.id) }))}
         initialWorkspaceId={workspaces.find((workspace) => workspace.id === rememberedWorkspace)?.id ?? workspaces[0]?.id ?? null}
         owned={owned.map((org) => ({ label: org.kind === 'agence' ? 'Clients' : 'Espaces', workspaceId: org.workspaceId, workspaceIds: org.workspaceIds }))}

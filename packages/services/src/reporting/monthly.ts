@@ -14,6 +14,7 @@ import { PDFDocument, type PDFFont, type PDFPage, StandardFonts, rgb } from 'pdf
 import { canManageContent, statsVisibleAccounts, workspaceRole } from '../access.ts';
 import { learningConsented } from '../accounts/learning-consent.ts';
 import { hasPlanFeature, requirePlanFeature, workspaceFeatures } from '../billing/entitlements.ts';
+import { agencyBrandFor } from '../billing/white-label.ts';
 import { ForbiddenError, NotFoundError } from '../errors.ts';
 
 export interface Insight {
@@ -60,6 +61,14 @@ export interface MonthlyReportData {
   readonly validated: number;
   readonly refused: number;
   readonly insights: readonly Insight[];
+  /** M12 / ROL-03 : le rapport d'un client d'agence porte le nom, la couleur et le logo de l'agence. */
+  readonly brand?: ReportBrand | null;
+}
+
+export interface ReportBrand {
+  readonly name: string;
+  readonly color: string | null;
+  readonly logo: { readonly bytes: Uint8Array; readonly type: string } | null;
 }
 
 /** Origine des sujets, avec sa préposition (« tirés du planning », « des événements »…). */
@@ -252,7 +261,17 @@ export async function monthlyReportData(trx: Tx, workspaceId: string, monthStart
   const refusals = countRefusals(decisions);
   // LNK-09 : les enseignements sont réinjectés dans la rédaction, ils n'utilisent que les comptes qui l'acceptent.
   const base = { posts: posts.filter((p) => p.learningAllowed !== false), refusals: countRefusals(decisions.filter((d) => d.learning_allowed)) };
+  const agency = await agencyBrandFor(trx, workspaceId, null);
+  const logo =
+    agency?.logoVersion != null
+      ? await trx.selectFrom('organizations').select(['white_label_logo', 'white_label_logo_type']).where('id', '=', agency.orgId).executeTakeFirst()
+      : undefined;
+  const brand: ReportBrand | null =
+    agency === null
+      ? null
+      : { name: agency.name, color: agency.color, logo: logo?.white_label_logo != null && logo.white_label_logo_type != null ? { bytes: new Uint8Array(logo.white_label_logo), type: logo.white_label_logo_type } : null };
   return {
+    brand,
     workspaceName: ws.name,
     orgName: ws.org,
     monthStart,
@@ -343,10 +362,20 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
   const doc = await PDFDocument.create();
   const month = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', month: 'long', year: 'numeric' }).format(data.monthStart);
   doc.setTitle(`Rapport LinkedIn ${month} - ${data.workspaceName}`);
-  doc.setProducer('Rostra');
+  const brand = data.brand ?? null;
+  // Le nom du produit s'efface derrière celui de l'agence pour ses clients.
+  const product = brand === null ? 'Rostra' : 'l’application';
+  doc.setProducer(brand?.name ?? 'Rostra');
   doc.setCreationDate(new Date(data.monthEnd.getTime() - 1));
   const w = new Writer(doc, await doc.embedFont(StandardFonts.Helvetica), await doc.embedFont(StandardFonts.HelveticaBold));
-  const primary: [number, number, number] = [0.06, 0.24, 0.37];
+  const primary: [number, number, number] = brand?.color ? [1, 3, 5].map((i) => Number.parseInt((brand.color as string).slice(i, i + 2), 16) / 255) as [number, number, number] : [0.06, 0.24, 0.37];
+  if (brand?.logo) {
+    const image = brand.logo.type === 'image/png' ? await doc.embedPng(brand.logo.bytes) : await doc.embedJpg(brand.logo.bytes);
+    const scale = Math.min(140 / image.width, 44 / image.height, 1);
+    w.page.drawImage(image, { x: 545 - image.width * scale, y: 800 - image.height * scale, width: image.width * scale, height: image.height * scale });
+    // Le titre commence sous le logo : un nom d'espace long ne passe jamais dessous.
+    w.y = 800 - image.height * scale - 26;
+  }
 
   w.text(`Rapport LinkedIn · ${month}`, { size: 20, bold: true, color: primary });
   w.text(`${data.workspaceName} (${data.orgName})`, { size: 12 });
@@ -358,9 +387,9 @@ export async function renderMonthlyReportPdf(data: MonthlyReportData): Promise<U
     w.text(
       `Sur ${data.totals.withStats} post${data.totals.withStats > 1 ? 's' : ''} mesuré${data.totals.withStats > 1 ? 's' : ''} : ${nf(data.totals.impressions)} impressions, ${nf(data.totals.reactions)} réactions, ${nf(data.totals.comments)} commentaire${data.totals.comments > 1 ? 's' : ''}, ${nf(data.totals.shares)} partage${data.totals.shares > 1 ? 's' : ''}.`,
     );
-    if ((data.totals.profilesUnavailable ?? 0) > 0) w.text('Ces chiffres portent sur les pages. LinkedIn n’autorise pas à conserver ceux des profils : ils se consultent en direct dans Rostra.');
+    if ((data.totals.profilesUnavailable ?? 0) > 0) w.text(`Ces chiffres portent sur les pages. LinkedIn n’autorise pas à conserver ceux des profils : ils se consultent en direct dans ${product}.`);
   } else if ((data.totals.profilesUnavailable ?? 0) > 0) {
-    w.text('LinkedIn n’autorise pas à conserver les statistiques des profils : elles se consultent en direct dans Rostra.');
+    w.text(`LinkedIn n’autorise pas à conserver les statistiques des profils : elles se consultent en direct dans ${product}.`);
   } else {
     w.text('Statistiques LinkedIn non disponibles pour ce mois (permission de lecture des statistiques non accordée, ou posts trop récents).');
   }

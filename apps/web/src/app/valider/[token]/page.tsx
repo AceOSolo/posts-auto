@@ -1,12 +1,19 @@
-import { confirmApprovalLink, previewApprovalLink } from '@posts-auto/services';
+import { approvalLinkBrand, confirmApprovalLink, previewApprovalLink } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
+import { BrandMark, brandClassName, brandStyle } from '../../../components/brand-mark.tsx';
 import { PostPreview } from '../../../components/post-preview.tsx';
 import { SubmitOnce } from '../../../components/submit-once.tsx';
 import { database } from '../../../server/context.ts';
+import '../../marque.css';
 
-export const metadata: Metadata = { title: 'Valider un post' };
+/** M12 / ROL-03 : pour un contact de client d'agence, l'onglet porte le nom de l'agence. */
+export async function generateMetadata({ params }: { params: Promise<{ token: string }> }): Promise<Metadata> {
+  const { token } = await params;
+  const brand = TOKEN.test(token) ? await approvalLinkBrand(database(), token, new Date()) : null;
+  return { title: brand === null ? 'Valider un post' : { absolute: `Valider un post · ${brand.name}` } };
+}
 export const dynamic = 'force-dynamic';
 
 const TOKEN = /^[A-Za-z0-9_-]{20,100}$/;
@@ -73,8 +80,14 @@ export default async function ApprovalPage({
     );
   }
 
+  const brand = await approvalLinkBrand(database(), token, new Date());
   return (
-    <main>
+    <main className={brandClassName(brand) || undefined} style={brandStyle(brand)}>
+      {brand !== null && (
+        <p className="marque-entete">
+          <BrandMark brand={brand} />
+        </p>
+      )}
       <h1>Valider ce post ?</h1>
       {(r === 'contenu_change' || r === 'visuel_a_revoir') && (
         <p className="flash error" role="alert">

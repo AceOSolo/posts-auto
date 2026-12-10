@@ -523,6 +523,10 @@ export interface Organizations {
   trial_ends_at: Timestamp | null;
   trial_reminders_sent: Generated<string[]>;
   updated_at: Generated<Timestamp>;
+  white_label_color: string | null;
+  white_label_logo: Buffer | null;
+  white_label_logo_at: Timestamp | null;
+  white_label_logo_type: string | null;
   white_label_name: string | null;
 }
 

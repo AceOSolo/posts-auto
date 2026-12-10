@@ -1,4 +1,4 @@
-import { ForbiddenError, NotFoundError, ORG_CLOSURE_GRACE_DAYS, WORKSPACE_DELETION_GRACE_DAYS, WORKSPACE_NAME_MAX, listOrgWorkspaces, mfaStatus, orgErasureStatus, ownershipCandidates, whiteLabelName } from '@posts-auto/services';
+import { ForbiddenError, NotFoundError, ORG_CLOSURE_GRACE_DAYS, WORKSPACE_DELETION_GRACE_DAYS, WORKSPACE_NAME_MAX, listOrgWorkspaces, mfaStatus, orgErasureStatus, ownershipCandidates, whiteLabelSettings } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -13,6 +13,7 @@ import {
   requestWorkspaceDeletionAction,
   transferOwnershipAction,
   whiteLabelAction,
+  whiteLabelBrandAction,
 } from '../actions.ts';
 
 export const metadata: Metadata = { title: 'Espaces' };
@@ -47,8 +48,8 @@ export default async function WorkspacesPage({
   const current = data.workspaces.find((w) => w.id === workspaceId);
   const remaining = data.workspaces.filter((w) => w.deletionDueAt === null).length;
   const mfaOverdue = (await mfaStatus(database(), userId, new Date())).overdue;
-  // M12 : le nom affiché aux clients, pour le propriétaire d'une agence.
-  const brand = agency ? await whiteLabelName(database(), userId, workspaceId).then((name) => ({ name }), () => null) : null;
+  // M12 : le nom, la couleur et le logo vus par les clients, pour le propriétaire d'une agence.
+  const brand = agency ? await whiteLabelSettings(database(), userId, workspaceId).catch(() => null) : null;
 
   return (
     <>
@@ -140,10 +141,10 @@ export default async function WorkspacesPage({
 
       {brand !== null && (
         <section aria-labelledby="marque-titre" id="marque">
-          <h2 id="marque-titre">Votre nom auprès de vos clients</h2>
-          {message === 'marque-blanche-enregistree' && (
+          <h2 id="marque-titre">Votre marque auprès de vos clients</h2>
+          {(message === 'marque-blanche-enregistree' || message === 'marque-agence-enregistree') && (
             <p className="flash success" role="status">
-              Enregistré : vos clients reçoivent leurs e-mails sous ce nom.
+              {message === 'marque-agence-enregistree' ? 'Enregistré : vos clients voient votre logo et votre couleur.' : 'Enregistré : vos clients reçoivent leurs e-mails sous ce nom.'}
             </p>
           )}
           <form action={whiteLabelAction.bind(null, workspaceId)} className="stack">
@@ -151,6 +152,29 @@ export default async function WorkspacesPage({
             <input id="marque" name="marque" maxLength={60} defaultValue={brand.name ?? ''} placeholder={data.orgName} />
             <p className="hint">Vos clients reçoivent les rappels et les récapitulatifs sous ce nom. Votre équipe garde le nom Rostra. Laissez vide pour revenir à Rostra.</p>
             <button type="submit">Enregistrer</button>
+          </form>
+          {/* ROL-03 : dans l'application, sur la page de validation et dans le rapport mensuel. */}
+          <form action={whiteLabelBrandAction.bind(null, workspaceId)} className="stack">
+            <p className="hint">Vos clients voient aussi votre logo et votre couleur : dans l’application, sur la page de validation ouverte depuis un e-mail et dans le rapport mensuel.</p>
+            {brand.logoVersion !== null && (
+              <div className="inline-fields">
+                <span className="marque-logo">
+                  <img src={`/logo-agence/${brand.orgId}?v=${brand.logoVersion}`} alt="Votre logo actuel" />
+                </span>
+                <label className="check">
+                  <input type="checkbox" name="retirer-logo" value="oui" /> Retirer le logo
+                </label>
+              </div>
+            )}
+            <label htmlFor="marque-logo">{brand.logoVersion === null ? 'Logo' : 'Nouveau logo'} (PNG ou JPEG, 300 Ko au plus)</label>
+            <input id="marque-logo" name="logo" type="file" accept="image/png,image/jpeg" />
+            <label htmlFor="marque-couleur">Couleur des boutons et des liens</label>
+            <input id="marque-couleur" name="couleur" type="color" defaultValue={brand.color ?? '#b0154c'} />
+            <label className="check">
+              <input type="checkbox" name="sans-couleur" value="oui" defaultChecked={brand.color === null} /> Garder la couleur de Rostra
+            </label>
+            <p className="hint">Les boutons portent un texte blanc : une couleur trop claire est refusée.</p>
+            <button type="submit">Enregistrer le logo et la couleur</button>
           </form>
         </section>
       )}

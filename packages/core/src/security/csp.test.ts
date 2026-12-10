@@ -36,10 +36,10 @@ describe('politique de sécurité du contenu', () => {
     }
   });
 
-  it.each(['/media/abc', '/valider/jeton/media/abc', '/admin/galerie/apercu', '/visuels/w/modeles/t/apercu', '/tableau/w/export', '/tableau/w/rapport', '/planning/w/export', '/abonnement/w/export', '/moi/export', '/sante', '/sante/stockage', '/llms.txt', '/mcp', '/.well-known/oauth-authorization-server', '/oauth/token', '/oauth/register', '/oauth/authorize/decision'])(
+  it.each(['/media/abc', '/valider/jeton/media/abc', '/admin/galerie/apercu', '/visuels/w/modeles/t/apercu', '/tableau/w/export', '/tableau/w/rapport', '/planning/w/export', '/abonnement/w/export', '/moi/export', '/sante', '/sante/stockage', '/llms.txt', '/mcp', '/.well-known/oauth-authorization-server', '/oauth/token', '/oauth/register', '/oauth/authorize/decision', '/logo-agence/0b5e5a52-2d1c-4c4e-9d3b-0f6f1a2b3c4d'])(
     '%s garde ses propres en-têtes',
     (pathname) => expect(isPageRoute(pathname)).toBe(false),
   );
 
-  it.each(['/', '/site', '/connexion', '/valider/jeton', '/tableau/w', '/planning/w', '/moi', '/visuels/w/modeles/t', '/santemoi', '/oauth/authorize', '/mcpx'])('%s est une page', (pathname) => expect(isPageRoute(pathname)).toBe(true));
+  it.each(['/', '/site', '/connexion', '/valider/jeton', '/tableau/w', '/planning/w', '/moi', '/visuels/w/modeles/t', '/santemoi', '/oauth/authorize', '/mcpx', '/logo-agence'])('%s est une page', (pathname) => expect(isPageRoute(pathname)).toBe(true));
 });

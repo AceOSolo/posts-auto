@@ -20,6 +20,7 @@ import { contentStamp } from './content-stamp.ts';
 import { SAME_DECISION_WINDOW_MS, decidePostInTransaction } from './post-actions.ts';
 import { type PostMedia, type PostPoll, mediaOfPost, pollOf, workspaceBlocks } from './post-queries.ts';
 import { type VisualReview, visualReviewOf } from './visual-review.ts';
+import { type AgencyBrand, agencyBrandFor } from '../billing/white-label.ts';
 
 export const APPROVAL_LINK_MAX_DAYS = 7;
 /** Deux clics aussi proches sont le même geste : c'est l'heure du premier qui compte pour l'échéance. */
@@ -158,6 +159,13 @@ export async function previewApprovalLink(db: Database, token: string, now: Date
     visualHeld: request !== undefined && request.failed_at === null && request.held_at !== null,
     visualFailed: request !== undefined && request.failed_at !== null,
   };
+}
+
+/** M12 / ROL-03 : la page ouverte par un contact de client d'agence porte la marque de l'agence. */
+export async function approvalLinkBrand(db: Database, token: string, now: Date): Promise<AgencyBrand | null> {
+  const link = await loadLink(db, token, now);
+  if (link === null) return null;
+  return asSystem(db, (trx) => agencyBrandFor(trx, link.workspace_id, link.user_id));
 }
 
 /** Image d'un post, pour la page ouverte depuis l'e-mail : seulement celles de ce post, tant que le lien vit. */

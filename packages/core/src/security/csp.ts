@@ -50,6 +50,8 @@ const NON_PAGE_ROUTES = [
   /^\/moi\/export\/?$/,
   /^\/sante(\/|$)/,
   /^\/llms\.txt$/,
+  // M12 : logo d'une agence, servi avec ses propres en-têtes.
+  /^\/logo-agence\/[^/]+\/?$/,
   // M17 : connecteur MCP et serveur d'autorisation, qui posent leurs propres en-têtes.
   /^\/mcp\/?$/,
   /^\/\.well-known\//,

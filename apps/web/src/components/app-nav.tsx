@@ -18,6 +18,8 @@ const ICONS: Record<SectionId, ReactNode> = {
 
 interface AppNavProps {
   readonly brand: ReactNode;
+  /** M12 : nom du lien de marque quand c'est celle d'une agence. */
+  readonly brandLabel?: string;
   readonly workspaces: readonly { readonly id: string; readonly name: string; readonly role: string | null; readonly agency: boolean; readonly setupPending: boolean }[];
   readonly initialWorkspaceId: string | null;
   readonly owned: NavContext['owned'];
@@ -33,7 +35,7 @@ interface AppNavProps {
  * Le seul menu de l'application : cinq rubriques, les pages de la rubrique ouverte juste dessous.
  * Sur téléphone, les rubriques passent en barre fixe et leurs pages en onglets sous le logo.
  */
-export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformAdmin, unread, toValidate, reminders, logoutAction }: AppNavProps) {
+export function AppNav({ brand, brandLabel = 'Rostra, accueil', workspaces, initialWorkspaceId, owned, platformAdmin, unread, toValidate, reminders, logoutAction }: AppNavProps) {
   const pathname = usePathname();
   const router = useRouter();
   const workspaceIds = useMemo(() => workspaces.map((w) => w.id), [workspaces]);
@@ -102,7 +104,7 @@ export function AppNav({ brand, workspaces, initialWorkspaceId, owned, platformA
 
   return (
     <header className="app-side">
-      <Link href="/" className="brand" aria-label="Rostra, accueil">
+      <Link href="/" className="brand" aria-label={brandLabel}>
         {brand}
       </Link>
 

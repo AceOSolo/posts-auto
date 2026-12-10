@@ -1,0 +1,25 @@
+/*
+ * M12 / ROL-03 : marque d'une agence, vue par les contacts de ses clients (application et page de
+ * validation ouverte depuis un e-mail). La couleur a un contraste AA sous un texte blanc, vérifié à
+ * l'enregistrement : boutons et liens restent lisibles.
+ */
+.marque-couleur {
+  --primary: var(--marque);
+  --primary-hover: var(--marque-fonce);
+  --primary-text: #fff;
+  --logo-tile: var(--marque);
+  /* Les écrans qui citent le rose de Rostra directement prennent aussi la couleur de l'agence. */
+  --rose: var(--marque);
+  --rose-fonce: var(--marque-fonce);
+}
+@media (prefers-color-scheme: light) {
+  .marque-couleur { --link: var(--marque-fonce); }
+}
+
+/* Le logo sur une pastille blanche : lisible sur le menu bleu nuit comme sur un fond clair. */
+.marque-logo { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 8px; background: #fff; }
+.marque-logo img { display: block; width: auto; height: auto; max-width: 160px; max-height: 32px; }
+.marque-nom { font-size: 1.05rem; font-weight: 700; line-height: 1.2; }
+
+/* Page de validation : la marque au-dessus du post. */
+.marque-entete { display: flex; align-items: center; gap: 12px; margin: 0 0 16px; }

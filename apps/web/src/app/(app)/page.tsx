@@ -22,6 +22,7 @@ import decision from '../../components/post-decision.module.css';
 import { PostPreview } from '../../components/post-preview.tsx';
 import { StatusBadge } from '../../components/status-badge.tsx';
 import { SubmitOnce } from '../../components/submit-once.tsx';
+import { brandedTitle } from '../../server/brand.ts';
 import { database } from '../../server/context.ts';
 import { requireUserId } from '../../server/session.ts';
 import styles from './accueil.module.css';
@@ -31,7 +32,9 @@ import { NpsCard } from './avis-nps.tsx';
 import { WeeklyQuestionCard } from './question-semaine.tsx';
 import { MonthlyStats } from './statistiques.tsx';
 
-export const metadata: Metadata = { title: 'Accueil' };
+export function generateMetadata(): Promise<Metadata> {
+  return brandedTitle('Accueil');
+}
 export const dynamic = 'force-dynamic';
 
 const TIME_ZONE = 'Europe/Paris';
