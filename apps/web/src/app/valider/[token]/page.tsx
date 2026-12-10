@@ -3,6 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { BrandMark, brandClassName, brandStyle } from '../../../components/brand-mark.tsx';
+import { InstallInvite } from '../../../components/install-invite.tsx';
 import { PostPreview } from '../../../components/post-preview.tsx';
 import { SubmitOnce } from '../../../components/submit-once.tsx';
 import { database } from '../../../server/context.ts';
@@ -60,6 +61,7 @@ export default async function ApprovalPage({
         <p className={`flash ${r === 'valide' || r === 'valide-maintenant' ? 'success' : 'error'}`} role="status">
           {text ?? RESULTS['lien_invalide']}
         </p>
+        {(r === 'valide' || r === 'valide-maintenant') && <InstallInvite />}
         <p>
           <Link href="/connexion">Ouvrir mes posts</Link>
         </p>
