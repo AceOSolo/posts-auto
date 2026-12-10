@@ -11,6 +11,8 @@ import {
   deleteSubject,
   ForbiddenError,
   googleSheetCsv,
+  startSheetSync,
+  stopSheetSync,
   importPlanning,
   importSubjects,
   movePlanningEntry,
@@ -34,7 +36,7 @@ import { revalidatePath } from 'next/cache';
 import { notFound, redirect } from 'next/navigation';
 import { database, mediaStore } from '../../../server/context.ts';
 import { requireUserId } from '../../../server/session.ts';
-import { IMPORT_MAX_BYTES, draftKey } from './import-draft.ts';
+import { IMPORT_MAX_BYTES, draftKey, draftSourceKey } from './import-draft.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -242,7 +244,8 @@ export async function previewImportAction(workspaceId: string, form: FormData): 
   const fromWizard = text(form, 'depuis') === 'demarrage' ? '&depuis=demarrage' : '';
   // ONB-09 : feuille Google Sheets partagée par lien.
   const sheet = text(form, 'feuille').trim();
-  if (content.trim() === '' && sheet !== '') {
+  const fromSheet = content.trim() === '' && sheet !== '';
+  if (fromSheet) {
     try {
       content = await googleSheetCsv(sheet);
     } catch (error) {
@@ -257,6 +260,8 @@ export async function previewImportAction(workspaceId: string, form: FormData): 
   const chosenYear = Number.isNaN(year) ? '' : `&annee=${year}`;
   const draftId = randomUUID();
   await mediaStore().write(draftKey(workspaceId, draftId), new TextEncoder().encode(content.slice(0, IMPORT_MAX_BYTES)));
+  // PLA-06 : la feuille d'origine, pour proposer de la garder synchronisée.
+  if (fromSheet) await mediaStore().write(draftSourceKey(workspaceId, draftId), new TextEncoder().encode(sheet));
   redirect(`/planning/${workspaceId}/import?brouillon=${draftId}&type=${kind}${chosenYear}${fromWizard}`);
 }
 
@@ -288,6 +293,25 @@ export async function runImportAction(workspaceId: string, draftId: string, kind
     });
     const entries: PlannedEntry[] = pamEntries(layout, targets);
     const result = await importPlanning(database(), userId, workspaceId, entries, now);
+    // PLA-06 : les nouvelles cases de la feuille arriveront ensuite toutes les heures.
+    if (text(form, 'synchro') === '1') {
+      const url = await mediaStore()
+        .read(draftSourceKey(workspaceId, draftId))
+        .then((bytes) => new TextDecoder().decode(bytes))
+        .catch(() => null);
+      if (url !== null) {
+        await startSheetSync(database(), userId, workspaceId, { url, year, targets, csv }, now);
+        return 'import-synchro';
+      }
+    }
     return result.created > 0 ? 'import-termine' : 'import-rien';
+  });
+}
+
+/** PLA-06 : arrête la synchronisation avec la feuille ; le planning garde ses sujets. */
+export async function stopSheetSyncAction(workspaceId: string): Promise<void> {
+  await run(workspaceId, `/planning/${workspaceId}/import`, async (userId, now) => {
+    await stopSheetSync(database(), userId, workspaceId, now);
+    return 'synchro-arretee';
   });
 }

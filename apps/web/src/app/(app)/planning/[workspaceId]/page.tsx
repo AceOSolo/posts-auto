@@ -1,6 +1,6 @@
 import { addDays } from '@posts-auto/core';
 import { asUser } from '@posts-auto/db';
-import { NotFoundError, aiPauseFor, canPropose, cellKey, generationStatus, getOnboarding, listWorkspaceAccounts, planningGrid, workspaceRole } from '@posts-auto/services';
+import { NotFoundError, aiPauseFor, canPropose, cellKey, generationStatus, getOnboarding, listWorkspaceAccounts, planningGrid, sheetSyncStatus, workspaceRole } from '@posts-auto/services';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -46,13 +46,16 @@ export default async function PlanningPage({
     if (error instanceof NotFoundError) notFound();
     throw error;
   }
-  const [accounts, generation, onboarding, aiPause, role] = await Promise.all([
+  const [accounts, generation, onboarding, aiPause, role, sheetSync] = await Promise.all([
     listWorkspaceAccounts(database(), userId, workspaceId),
     generationStatus(database(), userId, workspaceId, new Date()),
     getOnboarding(database(), userId, workspaceId),
     aiPauseFor(database(), userId, workspaceId, new Date()),
     asUser(database(), userId, (trx) => workspaceRole(trx, userId, workspaceId)),
+    sheetSyncStatus(database(), userId, workspaceId),
   ]);
+  // PLA-06 : la feuille synchronisée ne se lit plus, ou a des lignes à relier.
+  const syncNeedsAttention = sheetSync !== null && (sheetSync.lastError !== null || sheetSync.unmappedRows.length > 0);
   const firstRow = grid.rows[0];
   const from = grid.weeks[0]?.weekStart ?? grid.currentWeek;
   const query = (start: string) => `?depuis=${start}${accountId ? `&compte=${accountId}` : ''}`;
@@ -109,6 +112,11 @@ export default async function PlanningPage({
       />
       <Flash code={message} />
       <NextStep onboarding={onboarding} />
+      {grid.canEdit && syncNeedsAttention && (
+        <p className="notice" role="status">
+          <span>La synchronisation avec la feuille Google Sheets demande votre attention.</span> <Link href={`/planning/${workspaceId}/import`}>Voir</Link>
+        </p>
+      )}
 
       <div className="toolbar split">
         <div className="segmented" role="group" aria-label="Période affichée">

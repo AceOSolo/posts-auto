@@ -1,5 +1,5 @@
 import { isoWeekYear, parseCsv, pastWeekColumns, proposedPlanYear, readPamLayout, readSubjectSheet, subjectsOfCell } from '@posts-auto/core';
-import { canManageContent, listWorkspaceAccounts, planningGrid, workspaceRole } from '@posts-auto/services';
+import { type SheetSyncStatus, canManageContent, listWorkspaceAccounts, planningGrid, sheetSyncStatus, workspaceRole } from '@posts-auto/services';
 import { asUser } from '@posts-auto/db';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
@@ -7,8 +7,8 @@ import { Flash } from '../../../../../components/flash.tsx';
 import { SubmitButton } from '../../../../../components/submit-button.tsx';
 import { database, mediaStore } from '../../../../../server/context.ts';
 import { requireUserId } from '../../../../../server/session.ts';
-import { previewImportAction, runImportAction } from '../../actions.ts';
-import { draftKey } from '../../import-draft.ts';
+import { previewImportAction, runImportAction, stopSheetSyncAction } from '../../actions.ts';
+import { draftKey, draftSourceKey } from '../../import-draft.ts';
 import { PlanningBack, mondayWithYear } from '../../planning-ui.tsx';
 
 export const metadata: Metadata = { title: 'Importer un planning' };
@@ -27,12 +27,50 @@ function guessAccount(label: string, accounts: readonly { id: string; name: stri
   return (accounts.find((a) => normalize(a.name) === l) ?? accounts.find((a) => normalize(a.name).includes(l) || l.includes(normalize(a.name))))?.id ?? '';
 }
 
-async function readDraft(workspaceId: string, draftId: string): Promise<string | null> {
+async function readStored(key: string): Promise<string | null> {
   try {
-    return new TextDecoder().decode(await mediaStore().read(draftKey(workspaceId, draftId)));
+    return new TextDecoder().decode(await mediaStore().read(key));
   } catch {
     return null;
   }
+}
+
+const SYNC_ERRORS: Record<string, string> = {
+  feuille_privee: 'la feuille n’est plus partagée par lien',
+  feuille_illisible: 'la feuille n’a pas pu être lue',
+  feuille_invalide: 'l’adresse de la feuille n’est plus valable',
+  format_non_reconnu: 'les colonnes de semaine ne sont plus reconnues',
+  droits: 'la personne qui l’a activée ne peut plus modifier le planning',
+};
+const syncTime = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+
+/** PLA-06 : état de la synchronisation avec la feuille, et de quoi l'arrêter. */
+function SheetSync({ workspaceId, sync, canEdit }: { workspaceId: string; sync: SheetSyncStatus; canEdit: boolean }) {
+  return (
+    <section aria-labelledby="synchro-titre" className="card stack">
+      <h2 id="synchro-titre">Synchronisé avec la feuille Google Sheets</h2>
+      <p>
+        Les nouvelles cases de <a href={sync.url}>la feuille</a> arrivent dans le planning toutes les heures. Un sujet modifié ou supprimé ici n’est pas repris de la feuille.
+      </p>
+      {sync.lastSyncedAt !== null && (
+        <p className="muted">
+          Dernière lecture le {syncTime.format(sync.lastSyncedAt)}
+          {sync.lastError === null && ` : ${sync.lastCreated === 0 ? 'rien de nouveau' : `${sync.lastCreated} sujet${sync.lastCreated > 1 ? 's' : ''} ajouté${sync.lastCreated > 1 ? 's' : ''}`}`}.
+        </p>
+      )}
+      {sync.lastError !== null && <p className="flash error">Lecture impossible : {SYNC_ERRORS[sync.lastError] ?? 'erreur inconnue'}.</p>}
+      {sync.unmappedRows.length > 0 && (
+        <p className="notice">
+          Lignes nouvelles dans la feuille, à relier par un nouvel import : {sync.unmappedRows.join(', ')}.
+        </p>
+      )}
+      {canEdit && (
+        <form action={stopSheetSyncAction.bind(null, workspaceId)}>
+          <SubmitButton className="link">Arrêter la synchronisation</SubmitButton>
+        </form>
+      )}
+    </section>
+  );
 }
 
 /** PLA-05 : import d'un CSV (export d'un Google Sheet ou d'Excel), avec aperçu et choix du compte de chaque ligne. */
@@ -54,7 +92,9 @@ export default async function ImportPage({
   const fromWizard = query['depuis'] === 'demarrage';
   const draftId = typeof query['brouillon'] === 'string' && UUID.test(query['brouillon']) ? query['brouillon'] : null;
   const kind = query['type'] === 'banque' ? 'banque' : 'planning';
-  const csv = canEdit && draftId !== null ? await readDraft(workspaceId, draftId) : null;
+  const csv = canEdit && draftId !== null ? await readStored(draftKey(workspaceId, draftId)) : null;
+  const sheetUrl = canEdit && draftId !== null && kind === 'planning' ? await readStored(draftSourceKey(workspaceId, draftId)) : null;
+  const sync = await sheetSyncStatus(database(), userId, workspaceId);
   const table = csv === null ? null : parseCsv(csv);
   const { currentWeek } = await planningGrid(database(), userId, workspaceId, { weeks: 1 }, new Date());
   const chosenYear = Number.parseInt(typeof query['annee'] === 'string' ? query['annee'] : '', 10);
@@ -73,6 +113,7 @@ export default async function ImportPage({
       <h1>Importer un planning</h1>
       <Flash code={query['message']} />
       {!canEdit && <p>Seuls les administrateurs et les éditeurs peuvent importer un planning.</p>}
+      {sync !== null && csv === null && <SheetSync workspaceId={workspaceId} sync={sync} canEdit={canEdit} />}
 
       {canEdit && csv === null && (
         <form action={previewImportAction.bind(null, workspaceId)} className="stack">
@@ -163,6 +204,11 @@ export default async function ImportPage({
               </div>
             );
           })}
+          {sheetUrl !== null && (
+            <label className="check">
+              <input type="checkbox" name="synchro" value="1" defaultChecked /> Garder le planning à jour avec la feuille : ses nouvelles cases arrivent toutes les heures
+            </label>
+          )}
           <SubmitButton className="primary" pendingLabel="Import en cours…">
             Importer
           </SubmitButton>

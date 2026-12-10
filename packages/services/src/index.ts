@@ -51,6 +51,7 @@ export * from './audit.ts';
 export * from './editorial/editorial-line.ts';
 export * from './editorial/account-profiles.ts';
 export * from './planning/planning.ts';
+export * from './planning/sheet-sync.ts';
 export * from './planning/subjects-events.ts';
 export * from './planning/world-days.ts';
 export * from './requests/ideas-requests.ts';

@@ -49,6 +49,13 @@ Tout ce qui ne dépend ni de vos comptes ni de vos décisions est fait et testé
 - **Fonctionnement** : on colle l'adresse d'un article (blog, média, page du site). L'IA en tire trois angles distincts : un conseil, un fait marquant, une question… Ils deviennent des idées pour tous les comptes, avec le lien de l'article.
 - **Règles** : rien d'inventé au-delà de l'article, et la lecture de la page est protégée (réseau interne refusé). 10 déclinaisons par heure et par personne.
 
+## Synchronisation avec la feuille Google Sheets (fait, 10 décembre 2026)
+
+- **Où** : Planning › Importer. À l'import d'une feuille partagée par lien, « Garder le planning à jour avec la feuille » est coché d'office.
+- **Fonctionnement** : toutes les heures, les cases apparues dans la feuille arrivent dans le planning, pour la semaine en cours et les suivantes, avec la correspondance des lignes choisie à l'import. Une case déjà vue n'est jamais reprise : un sujet modifié ou supprimé dans Rostra n'est pas recréé.
+- **Signalements** : une feuille qui ne se lit plus (partage retiré, colonnes changées) ou une ligne nouvelle à relier s'affiche sur la page d'import, et le planning invite à la consulter. « Arrêter la synchronisation » garde les sujets déjà importés.
+- **Pas fait** : le sens inverse du cahier des charges (case passée en vert, ligne de la banque cochée dans la feuille). Il demande une connexion Google avec droit d'écriture, donc une application Google vérifiée par Google. À reprendre si le pilote garde la feuille comme référence.
+
 ## Écarté pour l'instant : suivi et réponse aux commentaires
 
 LinkedIn ne permet ce suivi qu'en partie :

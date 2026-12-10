@@ -587,6 +587,20 @@ export interface PlanningCells {
   workspace_id: string;
 }
 
+export interface PlanningSheetSyncs {
+  created_at: Generated<Timestamp>;
+  created_by: string | null;
+  last_created: Generated<number>;
+  last_error: string | null;
+  last_synced_at: Timestamp | null;
+  plan_year: number;
+  row_targets: Json;
+  seen_refs: Generated<string[]>;
+  unmapped_rows: Generated<string[]>;
+  url: string;
+  workspace_id: string;
+}
+
 export interface Plans {
   active: Generated<boolean>;
   features: Generated<string[]>;
@@ -1211,6 +1225,7 @@ export interface DB {
   page_connections: PageConnections;
   password_login_failures: PasswordLoginFailures;
   planning_cells: PlanningCells;
+  planning_sheet_syncs: PlanningSheetSyncs;
   plans: Plans;
   platform_admins: PlatformAdmins;
   platform_settings: PlatformSettings;

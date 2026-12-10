@@ -8,3 +8,8 @@ export const IMPORT_MAX_BYTES = 1_000_000;
 export function draftKey(workspaceId: string, draftId: string): string {
   return `imports/${workspaceId}/${draftId}.csv`;
 }
+
+/** PLA-06 : adresse de la feuille Google Sheets d'où vient le brouillon, pour la synchroniser ensuite. */
+export function draftSourceKey(workspaceId: string, draftId: string): string {
+  return `imports/${workspaceId}/${draftId}.feuille`;
+}

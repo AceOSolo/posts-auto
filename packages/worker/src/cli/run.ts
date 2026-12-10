@@ -50,7 +50,7 @@ import {
   type LinkedInStats,
   LinkedInStatsClient,
 } from '@posts-auto/linkedin';
-import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleError, assertLeastPrivilegeDatabase, adoptStarterSamples, assertProductionConfig, inboundConfigFromEnv, mailerFromEnv, recordHeartbeat, writeStarterSamples } from '@posts-auto/services';
+import { type BillingProvider, FakeBilling, StripeBilling, UnsafeDatabaseRoleError, assertLeastPrivilegeDatabase, adoptStarterSamples, assertProductionConfig, inboundConfigFromEnv, mailerFromEnv, recordHeartbeat, runSheetSyncs, writeStarterSamples } from '@posts-auto/services';
 import { type CanvaApi, CanvaConnectClient, FakeCanvaApi, imageGeneratorFromEnv } from '@posts-auto/visuals';
 import { runTokenCheck } from '../accounts/token-check.ts';
 import { runBillingTick } from '../billing/billing-job.ts';
@@ -200,6 +200,8 @@ const scheduler = startScheduler(
     { name: 'bilan-mensuel', intervalMs: 6 * 3_600_000, run: () => runMonthlyTick({ db }) },
     { name: 'veille', intervalMs: 60 * 60_000, run: () => runSourcesTick({ db }) },
     { name: 'evenements', intervalMs: 24 * 3_600_000, run: async () => ({ crees: await materializeRecurringEvents(db, new Date()) }) },
+    // PLA-06 : nouvelles cases des feuilles Google Sheets synchronisées (chacune au plus une fois par heure).
+    { name: 'synchro-feuilles', intervalMs: 15 * 60_000, run: () => runSheetSyncs(db, new Date()) },
   ],
   { info: (event, details) => log('info', event, details), error: (event, details) => log('error', event, details) },
 );

@@ -94,6 +94,8 @@ const MESSAGES: Record<string, { tone: 'success' | 'error'; text: string }> = {
   'membre-retire': { tone: 'success', text: 'Personne retirée de l’espace.' },
   'membre-retire-profil': { tone: 'success', text: 'Personne retirée de l’espace : son profil LinkedIn est déconnecté et ses posts non partis sont sortis du circuit.' },
   'invitation-renvoyee': { tone: 'success', text: 'Invitation renvoyée : le nouveau lien est valable 7 jours.' },
+  'import-synchro': { tone: 'success', text: 'Planning importé : les nouvelles cases de la feuille arriveront toutes les heures.' },
+  'synchro-arretee': { tone: 'success', text: 'Synchronisation arrêtée : le planning garde ses sujets, la feuille n’est plus lue.' },
   'defi-fixe': { tone: 'success', text: 'Défi du mois enregistré : il vaut pour chaque mois, jusqu’à ce que vous le changiez.' },
   'defi-retire': { tone: 'success', text: 'Défi du mois retiré.' },
   objectif_invalide: { tone: 'error', text: 'L’objectif va de 1 à 500 posts.' },

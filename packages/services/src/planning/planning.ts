@@ -520,8 +520,15 @@ export async function importPlanning(db: Database, userId: string, workspaceId: 
  * disposant du lien peut consulter »). L'onglet est celui de l'adresse (gid). Lecture protégée
  * comme les flux RSS.
  */
+const SHEET_URL = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,})(?:\/[^?#]*)?(?:\?[^#]*)?(?:#gid=(\d+))?$/;
+
+/** Adresse d'une feuille Google Sheets (docs.google.com/spreadsheets/d/…). */
+export function isGoogleSheetUrl(rawUrl: string): boolean {
+  return SHEET_URL.test(rawUrl.trim());
+}
+
 export async function googleSheetCsv(rawUrl: string, fetchText: typeof safeFetchText = safeFetchText): Promise<string> {
-  const match = /^https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,})(?:\/[^?#]*)?(?:\?[^#]*)?(?:#gid=(\d+))?$/.exec(rawUrl.trim());
+  const match = SHEET_URL.exec(rawUrl.trim());
   if (match === null) throw new RefusedError('feuille_invalide', 'Collez l’adresse d’une feuille Google Sheets (docs.google.com/spreadsheets/…).');
   const gid = match[2] ?? /[?&]gid=(\d+)/.exec(rawUrl)?.[1] ?? '0';
   let result: { text: string };

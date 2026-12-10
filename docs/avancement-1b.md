@@ -56,5 +56,5 @@ Périmètre et critères : cahier des charges v1.1, sections 5.4 à 5.7 et 11. C
 ## Hors de l'incrément ou reporté
 
 - **Quotas et plafonds d'usage IA** (GEN-11 « plafonné », FAC-04, RÈG-19, RÈG-20) : le coût est mesuré par espace et par compte, mais le plafond dépend des abonnements (lot 2).
-- **Synchronisation avec le Google Sheet** (PLA-06, S) : demande la connexion Google du client ; l'import CSV couvre la reprise.
+- **Synchronisation avec le Google Sheet** (PLA-06, S) : sens feuille → Rostra fait le 10 décembre 2026, sans connexion Google (voir avancement-3.md) ; le sens Rostra → feuille demande la connexion Google du client.
 - **Création d'idée ou de demande par e-mail** (IDE-07, C), **journées mondiales suggérées** (PLA-10, C).
